@@ -60,6 +60,14 @@ fn main() { let text="const TEXT_PRINTABLE fn native_float_divmod"; }
         self.assertEqual(combined.count(PSF),1)
         self.assertIn('CPython-derived fallible heaps',combined)
 
+    def test_python_notice_is_only_the_psf_agreement(self):
+        result = transpile("print({3, 1, 2})\n", TranspileOptions(license="none"))
+        self.assertTrue(result.success, result.diagnostics)
+        self.assertEqual(result.rust_source.count(PSF), 1)
+        self.assertIn('"Copyright (c) 2001 Python Software Foundation; All Rights Reserved"', result.rust_source)
+        for unrelated in ("HISTORY OF THE SOFTWARE", "BEOPEN", "CNRI", "STICHTING MATHEMATISCH CENTRUM", "ZERO-CLAUSE BSD"):
+            self.assertNotIn(unrelated, result.rust_source)
+
     def test_public_pruned_output_and_no_optimize_keep_required_notices(self):
         cases = (
             ("print(3)\n", True, False, False),

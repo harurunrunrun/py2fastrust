@@ -12,6 +12,19 @@ from .native_unicode_tables import compact_unicode_tables, attach_unicode_notice
 from .native_unicode_dependencies import select_unicode_dependencies
 
 
+def psf_license_agreement(text: str) -> str:
+    """The PSF License Agreement section of CPython's LICENSE file.
+
+    Emitted code derived from CPython must retain PSF's License Agreement and
+    its copyright notice (clause 2). The history section, the historical
+    BeOpen/CNRI/CWI agreements and the documentation-examples license do not
+    apply to the derived Rust code and are left out.
+    """
+    start = text.index("PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2")
+    end = text.index("BEOPEN.COM LICENSE AGREEMENT", start)
+    return text[start:end].strip()
+
+
 def retain_native_notices(source: str) -> str:
     """Replace assembly-time notice bundles after helper reachability pruning."""
     source = select_unicode_dependencies(source)
@@ -22,6 +35,8 @@ def retain_native_notices(source: str) -> str:
     licenses = {}
     for name in ("PYTHON_LICENSE.txt", "UNICODE_LICENSE.txt"):
         text = resources.joinpath("stdlib", name).read_text(encoding="utf-8")
+        if name == "PYTHON_LICENSE.txt":
+            text = psf_license_agreement(text)
         block = "\n".join("// " + line for line in text.splitlines())
         licenses[name] = block
 
