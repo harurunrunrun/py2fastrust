@@ -774,6 +774,47 @@ impl Int {
         Self::nat_decimal_chunks(&q, &powers[..=index], output);
     }
 
+    // Combine base-`base` chunks (most significant first) by divide and conquer:
+    // left * base^len(right) + right with cached base^(2^k) powers, so decimal
+    // parsing is subquadratic like CPython's large-int conversion.
+    fn nat_from_chunks(chunks: &[u32], base: u32) -> Vec<u32> {
+        fn build(chunks: &[u32], powers: &mut Vec<Vec<u32>>, base: u32) -> Vec<u32> {
+            if chunks.len() <= 32 {
+                let mut digits = Vec::<u32>::new();
+                for &chunk in chunks {
+                    let mut carry = chunk as u64;
+                    for word in digits.iter_mut() {
+                        let result = *word as u64 * base as u64 + carry;
+                        *word = result as u32;
+                        carry = result >> 32;
+                    }
+                    if carry != 0 { digits.push(carry as u32); }
+                }
+                return digits;
+            }
+            let mut level = 0usize;
+            while (2usize << level) < chunks.len() { level += 1; }
+            while powers.len() <= level {
+                let next = match powers.last() {
+                    None => vec![base],
+                    Some(previous) => Int::nat_mul(previous, previous),
+                };
+                powers.push(next);
+            }
+            let right = 1usize << level;
+            let (high, low) = chunks.split_at(chunks.len() - right);
+            let high = build(high, powers, base);
+            let low = build(low, powers, base);
+            let mut result = Int::nat_mul(&high, &powers[level]);
+            if result.len() < low.len() { result.resize(low.len(), 0); }
+            let result = Int::nat_add(&result, &low);
+            let mut result = result;
+            Int::trim(&mut result);
+            result
+        }
+        build(chunks, &mut Vec::new(), base)
+    }
+
     fn accumulate_digits(digits: &mut Vec<u32>, small: &mut u128, base: u32, value: u32) {
         if INT_BITS != 0 {
             *small = small.wrapping_mul(base as u128).wrapping_add(value as u128);
@@ -1829,6 +1870,8 @@ impl Int {
         }
         let mut chunk_word = 0u32;
         let mut chunk_count = 0u32;
+        // Full chunks of an unbounded result are combined after the scan.
+        let mut chunks = Vec::<u32>::new();
         let mut previous_digit = false;
         let mut first_zero = false;
         let mut any_nonzero = false;
@@ -1864,7 +1907,11 @@ impl Int {
                 chunk_word = chunk_word * base + d;
                 chunk_count += 1;
                 if chunk_count == chunk_size {
-                    Self::accumulate_digits(&mut digits, &mut bounded_word, chunk_base, chunk_word);
+                    if INT_BITS != 0 {
+                        Self::accumulate_digits(&mut digits, &mut bounded_word, chunk_base, chunk_word);
+                    } else {
+                        chunks.push(chunk_word);
+                    }
                     chunk_word = 0;
                     chunk_count = 0;
                 }
@@ -1876,6 +1923,13 @@ impl Int {
             return Err(invalid());
         }
         if packed_bits == 0 {
+            if chunks.len() <= 64 {
+                for &chunk in &chunks {
+                    Self::accumulate_digits(&mut digits, &mut bounded_word, chunk_base, chunk);
+                }
+            } else {
+                digits = Self::nat_from_chunks(&chunks, chunk_base);
+            }
             if chunk_count != 0 {
                 let mut factor = 1u32;
                 for _ in 0..chunk_count { factor *= base; }
