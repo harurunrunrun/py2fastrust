@@ -292,5 +292,5 @@ def runtime(model,owner,emitter):
             result.append(f'fn {name}_get(owner:{handle},index:&NativeInt)->Result<{element},String>{{let result={{let owner=owner.borrow();let values={shared};class_slice_get(values,index)?.clone()}};Ok(result)}}')
         from .native_owned_object_places import selected as owned_object
         mutable_handle=f'&mut ClassHandle_{number}'if owned_object(model,owner)else handle
-        result.append(f'fn {name}_set(owner:{mutable_handle},index:&NativeInt,value:{element})->Result<(),String>{{let previous={{let mut owner=owner.borrow_mut();let values={mutable};std::mem::replace(class_slice_get_mut(values,index)?,value)}};drop(previous);Ok(())}}')
+        result.append(f'fn {name}_set(owner:{mutable_handle},index:&NativeInt,value:{element})->Result<(),String>{{let previous={{let mut owner=owner.borrow_mut();let values={mutable};std::mem::replace(class_slice_get_mut(values,index)?,value)}};let _=previous;Ok(())}}')
     return '\n'.join(result)
