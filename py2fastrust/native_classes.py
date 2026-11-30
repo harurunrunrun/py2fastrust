@@ -3549,12 +3549,17 @@ def _structural_helpers(integer):
         count="if count.is_negative(){return Ok(0);}let count=count.to_i128().ok_or_else(||\"OverflowError: cannot fit 'int' into an index-sized integer\".to_string())?;"
         recursion="let value=value.to_i128().ok_or_else(||\"OverflowError: Python int too large to convert to C int\".to_string())?;"
         from_usize="Int::from_i128(value as i128)"
+        offset="index.to_i128().and_then(|index|usize::try_from(index).ok())"
     else:
         index="let index=*index;"
         count="let count=*count as i128;if count<0{return Ok(0);}"
         recursion="let value=*value as i128;"
         from_usize="value as NativeInt"
+        offset="usize::try_from(*index).ok()"
     return """
+// A nonnegative index as an offset; negative and huge indexes take the full rules.
+#[inline(always)]
+fn class_fast_offset(index:&NativeInt)->Option<usize> {"""+offset+"""}
 fn class_normalize_index(index:&NativeInt,length:usize)->Option<usize> {
     """+index+"""
     if index<0{usize::try_from(index.unsigned_abs()).ok().and_then(|distance|length.checked_sub(distance))}

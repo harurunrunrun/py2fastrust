@@ -132,11 +132,16 @@ fn class_slice_get_mut<'a,T>(values:&'a mut[T],index:&NativeInt)->Result<&'a mut
     class_normalize_index(index,values.len()).and_then(|offset|values.get_mut(offset))
         .ok_or_else(||"IndexError: list assignment index out of range".into())
 }
+#[inline(always)]
 fn class_list_get<T:Clone>(values:&ClassList<T>,index:&NativeInt)->Result<T,String> {
-    let values=values.borrow();Ok(class_slice_get(&values,index)?.clone())
+    let values=values.borrow();
+    if let Some(value)=class_fast_offset(index).and_then(|offset|values.get(offset)){return Ok(value.clone());}
+    class_slice_get(&values,index).cloned()
 }
+#[inline(always)]
 fn class_list_set<T>(values:&ClassList<T>,index:&NativeInt,value:T)->Result<(),String> {
     let mut values=values.borrow_mut();
+    if let Some(slot)=class_fast_offset(index).and_then(|offset|values.get_mut(offset)){*slot=value;return Ok(());}
     *class_slice_get_mut(&mut values,index)?=value;Ok(())
 }
 fn class_list_pop<T>(values:&ClassList<T>,index:&NativeInt)->Result<T,String> {
