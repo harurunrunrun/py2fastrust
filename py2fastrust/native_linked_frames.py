@@ -383,8 +383,24 @@ class LinkedEmitter(Emitter):
         if constructor is None and callee is not None and not incoming_module(self.model,callee):return ""
         if defining_module is not None:return f"let class_scope=class_scope.with_module({defining_module});"
         if receiver is not None and isinstance(receiver.kind,InstanceType):
+            if constructor is None and self.own_module_method(callee):return ""
             return f"let class_scope=class_scope.with_module({receiver.code}.borrow().class_definition.module.clone());"
         return ""
+
+    def own_module_method(self,callee):
+        """A method defined in the caller's own source module already has its module view.
+
+        Each linked source unit executes as exactly one module, and a class
+        statement in that unit records that module.  A module body, and a body
+        whose callers always supply its defining module, therefore already
+        hold the method's module, so the receiver's class need not be read.
+        """
+        from .native_call_context_effects import incoming_module,source_plan
+        if callee is None or getattr(self,'iterator_callback_context',None)is not None:return False
+        unit=getattr(self.plan,'source_unit',None)
+        if unit is None or getattr(source_plan(callee),'source_unit',None)is not unit:return False
+        caller=source_plan(self.plan)
+        return caller is not None and(self.model.is_module_plan(self.plan)or incoming_module(self.model,caller))
 
     def constructor_context_arguments(self,constructor,defining_class):
         if defining_class is None:raise ClassUnsupported(constructor.node,"a linked class call needs its captured defining class object")
