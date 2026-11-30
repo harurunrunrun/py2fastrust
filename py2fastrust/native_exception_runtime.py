@@ -77,7 +77,17 @@ fn class_exception_current(error:&NativeError)->NativeError{
  error.clone()
 }
 impl NativeError{
- fn class_exception_push_frame(&mut self,frame:(usize,__LOCATION__)){self.frames.push(frame);class_exception_sync(self);}
+ fn class_exception_push_frame(&mut self,frame:(usize,__LOCATION__)){
+  self.frames.push(frame);
+  // The shared snapshot already mirrors every earlier frame: extend it in
+  // place instead of copying the whole traceback at each unwound level.
+  if let Some(state)=&self.origin{
+   if let Some(snapshot)=state.borrow_mut().as_mut(){
+    let length=self.frames.len();if snapshot.frames.len()+1==length&&(length<2||snapshot.frames.last()==self.frames.get(length-2)){snapshot.frames.push(frame);return;}
+   }
+  }
+  class_exception_sync(self);
+ }
 }
 fn class_exception_raise(payload:Rc<dyn ClassExceptionPayload>,origin:Rc<RefCell<Option<NativeError>>>,line:usize,function:__LOCATION__)->NativeError{
  let previous={origin.borrow().clone()};
