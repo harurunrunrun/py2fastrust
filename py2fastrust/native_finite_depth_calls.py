@@ -111,8 +111,23 @@ def _model_proof(model):
         raise Unproved('collection or a finalizer can reenter source calls')
     if getattr(getattr(model,'retained_generators',None),'records',None):
         raise Unproved('a retained generator expression keeps cursor/capture state outside ordinary call-frame lifetime proofs')
-    if model.generators.records:
-        raise Unproved('a generator can contribute suspended logical depth')
+    # An immediate generator expression runs as a direct loop inside its
+    # eager consumer and never suspends. Without source calls in it, its one
+    # frame sits above every source frame of its plan, so it only adds one
+    # level to that plan's height.
+    leaf_generators = {}
+    generator_nodes = {id(getattr(record, 'node', None)) for record in model.generators.records}
+    for record in model.generators.records:
+        if getattr(record, 'plan', None) is None or getattr(record, 'node', None) is None:
+            raise Unproved('a generator can contribute suspended logical depth')
+        if any(model.call_edges_by_site.get((record.plan.index, id(child)))
+               for child in ast.walk(record.node)):
+            raise Unproved('a generator can contribute suspended logical depth')
+        nesting, node = 0, record.node
+        while node is not None:
+            nesting += id(node) in generator_nodes
+            node = model.generators.parents.get(id(node))
+        leaf_generators[record.plan.index] = max(leaf_generators.get(record.plan.index, 0), nesting)
     if any(getattr(plan,'source_generator',None)is not None for plan in plans.values()):
         raise Unproved('a source generator retains suspension state outside ordinary call-frame lifetime proofs')
     heights = getattr(model, 'native_call_heights', {})
@@ -213,7 +228,8 @@ def _model_proof(model):
             if isinstance(tag, str) and tag in sealed:
                 continue
         raise Unproved('a reached call lacks a closed source or sealed builtin identity')
-    return dict(source_plans=len(plans), max_source_height=max(heights[index] for index in plans),
+    return dict(source_plans=len(plans), max_source_height=max(heights[index] + leaf_generators.get(index, 0) for index in plans),
+                generator_frames=bool(leaf_generators),
                 certified_import_edges=len(import_edges), terminal_native_imports=len(native_imports))
 
 
@@ -290,6 +306,16 @@ def _weighted_bounds(edges, weights):
             sum(not value for value in component_weights.values()))
 
 
+GENERATOR_RUNTIME = '''struct ClassGeneratorDepth(Rc<RefCell<ClassControl>>);
+impl Drop for ClassGeneratorDepth{fn drop(&mut self){self.0.borrow_mut().generator_depth-=1;}}
+fn class_generator_enter(scope:&ClassScope,line:usize,caller:ClassLocation)->ClassResult<ClassGeneratorDepth>{
+ {let mut control=scope.control.borrow_mut();
+ if control.depth.saturating_add(control.generator_depth)>=control.limit{return Err(native_error("RecursionError: maximum recursion depth exceeded".into(),line,caller));}
+ control.generator_depth+=1;}
+ Ok(ClassGeneratorDepth(scope.control.clone()))
+}'''
+
+
 def apply(source, model):
     from .rust_pruning import _lex, _parse, _Unsupported
     info = {'eligible': False}
@@ -299,8 +325,26 @@ def apply(source, model):
         tokens, comments, pairs = _lex(source)
         items = _parse(source, tokens, comments, pairs)
         positions = {token.start: i for i, token in enumerate(tokens)}
-        if any(token.text in {'async', 'ClassFuture', 'ClassTask', 'ClassCall', 'generator_depth', 'class_generator_enter'} for token in tokens):
+        if any(token.text in {'async', 'ClassFuture', 'ClassTask', 'ClassCall'} for token in tokens):
             raise Unproved('a suspended or generator depth runtime is retained')
+        # Immediate generator frames (counted in the source height above) keep
+        # their own canonical counter; anything else is a suspended runtime.
+        generator_runtime = []
+        if any(token.text in {'generator_depth', 'class_generator_enter'} for token in tokens):
+            if not info.get('generator_frames'):
+                raise Unproved('a suspended or generator depth runtime is retained')
+            start = None
+            # Linked programs locate frames by (file, function); single
+            # modules by a static function name.
+            for location in ('ClassLocation', "&'static str"):
+                canonical = [token.text for token in _lex(GENERATOR_RUNTIME.replace('ClassLocation', location))[0]]
+                start = next((i for i in range(len(tokens) - len(canonical) + 1)
+                              if [token.text for token in tokens[i:i+len(canonical)]] == canonical), None)
+                if start is not None:
+                    break
+            if start is None:
+                raise Unproved('the immediate generator depth runtime is not canonical')
+            generator_runtime = [tokens[start].start, tokens[start+len(canonical)-1].end]
         functions = [item for item in items if item.kind == 'fn']
         functions += [child for item in items if item.kind == 'impl' and not item.trait
                       for child in item.children if child.kind == 'fn']
@@ -316,7 +360,10 @@ def apply(source, model):
         texts = lambda first, stop: [token.text for token in tokens[first:stop]]
         if texts(check+1, condition) != ['let', 'mut', 'control', '=', 'scope', '.', 'control', '.', 'borrow_mut', '(', ')', ';']:
             raise Unproved('the synchronous guard has an unknown counter acquisition')
-        if texts(condition, condition_body) != ['if', 'control', '.', 'depth', '>', '=', 'control', '.', 'limit']:
+        if texts(condition, condition_body) != ['if', 'control', '.', 'depth', '>', '=', 'control', '.', 'limit'] and not (
+                generator_runtime and texts(condition, condition_body) == [
+                    'if', 'control', '.', 'depth', '.', 'saturating_add', '(', 'control', '.', 'generator_depth', ')',
+                    '>', '=', 'control', '.', 'limit']):
             raise Unproved('the synchronous guard has an unknown limit condition')
         if texts(pairs[condition_body]+1, check_end) != ['control', '.', 'depth', '+', '=', '1', ';']:
             raise Unproved('the synchronous guard has an unknown depth increment')
@@ -340,12 +387,16 @@ def apply(source, model):
         main = next((item for item in functions if item.name == 'main'), None)
         for i, token in enumerate(tokens):
             if token.text == 'ClassControl' and i+1 < len(tokens) and tokens[i+1].text == '{' and (not i or tokens[i-1].text != 'struct'):
-                if texts(i+2, pairs[i+1]) != ['depth', ':', '0', ',', 'limit', ':', '1000']:
+                fields = texts(i+2, pairs[i+1])
+                if fields != ['depth', ':', '0', ',', 'limit', ':', '1000'] and not (
+                        generator_runtime and fields == ['depth', ':', '0', ',', 'limit', ':', '1000', ',', 'generator_depth', ':', '0']):
                     raise Unproved('a control object does not start at the default limit')
                 initializers += 1
             if i == 0 or tokens[i-1].text != '.' or token.text not in {'depth', 'limit'}:
                 continue
             if guard.start <= token.start < guard.end or cleanup.start <= token.start < cleanup.end:
+                continue
+            if generator_runtime and generator_runtime[0] <= token.start < generator_runtime[1]:
                 continue
             if token.text == 'depth' and main is not None and main.start <= token.start < main.end:
                 if texts(i-8, i+4) == ['scope', '.', 'control', '.', 'borrow_mut', '(', ')', '.', 'depth', '=', '1', ';']:

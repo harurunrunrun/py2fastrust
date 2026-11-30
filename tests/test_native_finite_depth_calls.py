@@ -101,6 +101,22 @@ CASES = {'plain_acyclic': 'class Token:\n'
                          'def leaf(item):return item.value\n'
                          'items=[Token(i)for i in range(5)]\n'
                          'print(sum(leaf(item)for item in items))\n',
+ 'leaf_generator_expressions': 'class Token:\n'
+                               ' def __init__(self,value):self.value=value\n'
+                               ' def read(self):return self.value\n'
+                               '\n'
+                               'def leaf(item):return item.read()+1\n'
+                               'items=[Token(i)for i in range(5)]\n'
+                               'print(leaf(items[2]),\" \".join(str(t.value*3)for t in items))\n'
+                               'print(sum(sum(j for j in range(i))for i in range(6)),max(t.value for t in items))\n',
+ 'leaf_generator_error': 'class Token:\n'
+                         ' def __init__(self,value):self.value=value\n'
+                         ' def read(self):return self.value\n'
+                         '\n'
+                         'def leaf(item):return item.read()\n'
+                         'items=[Token(i)for i in range(5)]\n'
+                         'print(leaf(items[1]))\n'
+                         'print(\" \".join(str(10//(t.value-2))for t in items))\n',
  'pure_sort_callback': 'class Token:\n'
                        ' def __init__(self,value):self.value=value\n'
                        ' def read(self):return self.value\n'
@@ -279,6 +295,14 @@ class NativeFiniteDepthTests(unittest.TestCase):
             result = transpile(CASES[key])
             self.assertTrue(result.success, result.diagnostics)
             self.assertIn("let _depth=ClassSyncDepth(scope)", result.rust_source)
+
+    def test_leaf_generator_frames_keep_the_certificate(self):
+        for key in ("leaf_generator_expressions", "leaf_generator_error"):
+            result = transpile(CASES[key])
+            self.assertTrue(result.success, result.diagnostics)
+            self.assertIn("class_generator_enter", result.rust_source)
+            self.assertNotIn("let _depth=ClassSyncDepth(scope)", result.rust_source)
+            self.exercise(CASES[key])
 
     def test_zero_counter_cycle_is_bounded(self):
         bounds, zeros = _weighted_bounds({0: {0}, 1: {0}}, {0: 0, 1: 2})
