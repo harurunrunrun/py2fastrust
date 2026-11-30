@@ -83,6 +83,64 @@ def classify(model):
     model.native_call_heights=heights
     model.hybrid_calls=hybrid
     model.synchronous_calls=frozenset(synchronous)
+    acyclic={}
+    def closed(index):
+        if index not in acyclic:
+            acyclic[index]=False
+            acyclic[index]=(index in synchronous and all(child in plans and closed(child)for child in children[index]))
+        return acyclic[index]
+    model.acyclic_calls=frozenset(index for index in synchronous if closed(index))
+    # Calls into these add only a bounded number of frames above their caller,
+    # so they skip the logical-depth counter (RecursionError may fire a few
+    # frames later than in CPython) without risking the native stack. A program
+    # that may lower the recursion limit keeps exact guards everywhere.
+    model.depth_free_calls=(frozenset(index for index in model.acyclic_calls
+                                      if heights.get(index,MAX_NATIVE_CALL_DEPTH+1)<=MAX_NATIVE_CALL_DEPTH
+                                      and _hybrid_candidate(model,plans[index]))
+                            if not _lowered_limit(model)else frozenset())
+
+
+def _lowered_limit(model):
+    """Whether some sys.setrecursionlimit call may set a limit below the default."""
+    import ast
+    # Linked programs share one combined unit, so its tree covers every module.
+    tree=getattr(getattr(model,'unit',None),'tree',None)
+    if tree is None:return True
+    calls={id(node.func):node for node in ast.walk(tree)if isinstance(node,ast.Call)}
+    for node in ast.walk(tree):
+        name=(node.attr if isinstance(node,ast.Attribute)else node.id if isinstance(node,ast.Name)else None)
+        if name!='setrecursionlimit':continue
+        call=calls.get(id(node))
+        if call is None or len(call.args)!=1 or call.keywords:return True
+        value=_constant_int(call.args[0])
+        if value is None or value<1000:return True
+    return False
+
+
+def _constant_int(node):
+    """Integer literals combined with + - * ** (e.g. ``10 ** 6``)."""
+    import ast,operator
+    if isinstance(node,ast.Constant)and type(node.value)is int:return node.value
+    if isinstance(node,ast.BinOp):
+        left,right=_constant_int(node.left),_constant_int(node.right)
+        if left is None or right is None:return None
+        if isinstance(node.op,ast.Pow):return left**right if 0<=right<=64 and abs(left)<=10**6 else None
+        operation={ast.Add:operator.add,ast.Sub:operator.sub,ast.Mult:operator.mul}.get(type(node.op))
+        return None if operation is None else operation(left,right)
+    return None
+
+
+def small_acyclic(model,plan):
+    """A short loop-free body whose calls never recurse: worth inlining into callers.
+
+    Rust then schedules its loads together with the caller's; the attribute is
+    only a code-generation hint and changes no behavior.
+    """
+    import ast
+    if plan is None or plan.index not in getattr(model,'acyclic_calls',()):return False
+    if not isinstance(plan.node,ast.FunctionDef)or plan is model.module:return False
+    nodes=list(model.value_classes.own_nodes(plan))
+    return len(nodes)<=128 and not any(isinstance(node,(ast.For,ast.While,ast.ListComp,ast.SetComp,ast.DictComp,ast.GeneratorExp))for node in nodes)
 
 
 def synchronous(model,plan):
@@ -123,6 +181,9 @@ def call(emitter,invocation,callee,node,*,propagate=True):
         mode=False
     suffix='?'if propagate else''
     if mode:
+        if callee is not None and callee.index in getattr(emitter.model,'depth_free_calls',()):
+            return (f"({invocation}).map_err(|mut error|{{error.frames.push(({node.lineno},{emitter.location_code()}));error}})"
+                    +suffix)
         return (f"class_sync_call(&class_scope,||{invocation},"
                 f"{node.lineno},{emitter.location_code()})"+suffix)
     if entry_result(emitter.model,emitter.plan):
