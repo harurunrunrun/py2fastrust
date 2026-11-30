@@ -392,7 +392,9 @@ def invocation(model, plan, receiver, *, caller=None, node=None, captured_class_
     # trait; a borrowed pointer into that moved value would be invalid.
     # The successful once-only carrier copies its pinned reference; a retry
     # carrier retains its own actual Rc generation until this call returns.
-    return ',&<ClassValueMetadata_'+str(context_owner.index)+' as Clone>::clone(&('+receiver+').borrow().class_definition)'
+    # The let statement ends the receiver borrow before a later argument moves it.
+    return (',&*{let class_metadata=<ClassValueMetadata_'+str(context_owner.index)
+            +' as Clone>::clone(&('+receiver+').borrow().class_definition);class_metadata}')
 
 
 def same_function_entry(model, caller, node, target):

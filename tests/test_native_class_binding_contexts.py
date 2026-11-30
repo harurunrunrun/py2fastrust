@@ -237,7 +237,7 @@ class ClassBindingContextProofs(unittest.TestCase):
         header = re.search(r"fn class_function_" + str(index) + r"\([^\n]+", result.rust_source).group()
         self.assertIn("class_defining_class:&ClassClassRef", header)
         self.assertRegex(header, r"class_argument_0:ClassHandle_\d+")
-        self.assertRegex(result.rust_source, r"&<ClassValueMetadata_\d+ as Clone>::clone\(")
+        self.assertRegex(result.rust_source, r"&\*\{let class_metadata=<ClassValueMetadata_\d+ as Clone>::clone\(")
 
     def test_mutable_builtins_cannot_forward_another_import_generation(self):
         _, facts = self.check("same_source_old_function_via_mutable_builtin_fallback")

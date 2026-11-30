@@ -146,6 +146,16 @@ class Registry:
                 and self.model.resolved_name(plan,node.func)==self.model.class_key(owner)
                 and self.direct(plan,node,owner))
 
+    def mapped_constructor(self,plan,node,owner,targets):
+        """``map(C, xs)`` (possibly inside ``list``) calls only C's initializer on fresh objects."""
+        from .native_module_linking import ClassReferenceType
+        if not isinstance(node,ast.Call)or set(targets)!={owner.methods['__init__'].index}:return False
+        if 'list'in self.builtin(plan,node)and len(node.args)==1 and not node.keywords and isinstance(node.args[0],ast.Call):
+            node=node.args[0]
+        if 'map'not in self.builtin(plan,node)or len(node.args)!=2 or node.keywords:return False
+        callee=self.kind(plan,node.args[0])
+        return isinstance(callee,ClassReferenceType)and callee.definition==owner.index
+
     def local(self,plan,node,owner):
         from .native_classes import InstanceType
         if not isinstance(node,ast.Name)or self.model.is_module_plan(plan):return False
@@ -188,7 +198,7 @@ class Registry:
                 if initializer.index in targets:
                     call=self.nodes.get(node_id)
                     caller=self.plans.get(scope)
-                    if caller is None or call is None or not self.constructor(caller,call,owner):
+                    if caller is None or call is None or not(self.constructor(caller,call,owner)or self.mapped_constructor(caller,call,owner,targets)):
                         raise Unproved('initializer is invoked outside fresh canonical construction')
             scope=self.model.lexical.scope(initializer)
             for node in ast.walk(initializer.node):
@@ -199,7 +209,10 @@ class Registry:
                 binding=self.bindings.get(self.model.unit.ordinal(node))if self.model.unit is not None else None
                 if not isinstance(node.ctx,ast.Load)or not field or binding is not None and binding.scope!=scope:
                     raise Unproved('initializer receiver escapes, aliases or invokes a receiver method')
+        from .native_inplace_value_classes import certify as certify_inplace
+        inplace=certify_inplace(self,owner)
         namespace=getattr(self.model,'class_namespaces',None)
+        captured=set()
         for plan in self.plans.values():
             if getattr(plan.node,'decorator_list',())and any(self.contains(shape(value),owner)for value in[*plan.arguments.values(),plan.result]):
                 member=(None if namespace is None or plan.owner is None else namespace.members.get((plan.owner.index,self.model.definition_name(plan.node))))
@@ -237,12 +250,32 @@ class Registry:
                     operands=[node.left,*node.comparators]
                     for left,operator,right in zip(operands,node.ops,operands[1:]):
                         if 'none'in(self.kind(plan,left),self.kind(plan,right)):continue
-                        if self.contains(self.kind(plan,left),owner)or self.contains(self.kind(plan,right),owner):
+                        right_kind=self.kind(plan,right)
+                        record=getattr(right_kind,'record',None)
+                        if (isinstance(operator,(ast.In,ast.NotIn))and getattr(right_kind,'_native_class_mapping',False)
+                                and getattr(record,'flavor',None)=='dict'):
+                            # Dictionary membership compares the key with stored keys only.
+                            from .native_classes import shape
+                            right_kind=shape(record.key)
+                        if (isinstance(operator,(ast.Eq,ast.NotEq,ast.Is,ast.IsNot,ast.Lt,ast.LtE,ast.Gt,ast.GtE))
+                                and self.direct(plan,left,owner)and self.direct(plan,right,owner)):
+                            # Two instances of this class: identity uses the
+                            # retained private token, other operators the source
+                            # methods; both are unchanged by copying values.
+                            continue
+                        if self.contains(self.kind(plan,left),owner)or self.contains(right_kind,owner):
                             raise Unproved('explicit or implicit instance identity comparison')
                 if isinstance(node,ast.Attribute):
                     receiver=self.kind(plan,node.value)
                     if self.direct(plan,node.value,owner)and node.attr.startswith('__')and node.attr.endswith('__'):
-                        raise Unproved('special instance protocol or namespace is explicitly exposed')
+                        parent=self.parents.get(id(node))
+                        # An immediately invoked source method spelled with its
+                        # dunder name is an ordinary bound-method call.
+                        invoked=(isinstance(node.ctx,ast.Load)and isinstance(parent,ast.Call)and parent.func is node
+                                 and node.attr not in('__init__','__new__','__class__','__dict__')
+                                 and self.model.resolved_name(plan,node)in owner.methods)
+                        if not invoked:
+                            raise Unproved('special instance protocol or namespace is explicitly exposed')
                     if isinstance(receiver,ClassReferenceType)and receiver.definition==owner.index and isinstance(node.ctx,(ast.Store,ast.Del)):
                         raise Unproved('class namespace is changed after definition')
                     if isinstance(receiver,ClassReferenceType)and receiver.definition==owner.index and node.attr in {'__dict__','__init__','__new__'}:
@@ -254,18 +287,26 @@ class Registry:
                 if isinstance(node,ast.Name)and self.contains(kind,owner)and self.model.unit is not None:
                     binding=self.bindings.get(self.model.unit.ordinal(node))
                     if binding is not None and binding.role=='load'and binding.scope!=binding.owner:
-                        raise Unproved('instance or instance container is captured by a different lexical scope')
+                        captured.add(self.model.resolved_name(plan,node))
             if getattr(plan,'_native_retained_expression',False):
                 raise Unproved('suspended generator-expression frame has no fresh-instance transfer certificate')
-            flow=Flow(self,owner,plan,refs,initializer,self_name)
+            flow=Flow(self,owner,plan,refs,initializer,self_name,inplace)
             if isinstance(plan.node.body,list):flow.block(plan.node.body,{})
             else:flow.expression(plan.node.body,{})
+        # A nested scope reading a variable can observe a later fresh field
+        # write through that variable. Other instances are immutable after
+        # construction or covered by the in-place certificate, so reading
+        # copies of them is exact.
+        written={name for(index,_),(_,name)in refs.items()if index!=(None if initializer is None else initializer.index)and index not in inplace}
+        if captured&written:
+            raise Unproved('instance or instance container is captured by a different lexical scope')
 
 
 class Flow:
-    def __init__(self,registry,owner,plan,refs,initializer,self_name):
+    def __init__(self,registry,owner,plan,refs,initializer,self_name,inplace=frozenset()):
         self.registry,self.owner,self.plan,self.refs=registry,owner,plan,refs
         self.initializer,self.self_name=initializer,self_name
+        self.inplace=inplace
 
     def name(self,node):return self.registry.model.resolved_name(self.plan,node)
 
@@ -301,7 +342,8 @@ class Flow:
         if not self.registry.direct(self.plan,receiver,self.owner)or not isinstance(receiver,ast.Name):
             raise Unproved('field write does not name one fresh concrete local instance')
         name=self.name(receiver)
-        init=(self.plan is self.initializer and name==self.self_name)
+        init=(self.plan is self.initializer and name==self.self_name
+              or self.plan.index in self.inplace and name==self.plan.runtime_parameters[0])
         if not init and not(state.get(name,False)and self.registry.local(self.plan,receiver,self.owner)):
             raise Unproved('field write can reach a published, aliased or captured instance')
         self.refs[self.plan.index,id(target)]=(self.owner.index,name)
@@ -394,6 +436,15 @@ def reference(emitter,target):
     if not selected(emitter.model,owner):return None
     kind=emitter.kind(target.value)
     stored=emitter.model.namespace.local_kind(emitter.plan,name)or kind
+    from .native_primitive_parameter_places import lookup
+    parameter=lookup(emitter,name)
+    if parameter is not None:
+        # A certified in-place operator writes the Cell fields of its own
+        # by-value receiver, which it then returns.
+        receiver=emitter.fresh()
+        field_name=emitter.model.resolved_name(emitter.plan,target)
+        index=list(owner.fields).index(field_name)
+        return f'let {receiver}=&({parameter.code});',('field',Expression(receiver,kind),owner,index,shape(owner.fields[field_name].cell))
     slot=emitter.slot(name,stored)
     message=_string("UnboundLocalError: cannot access local variable '"+emitter.model.display_name(name)+"' where it is not associated with a value")
     receiver=emitter.fresh()
