@@ -66,6 +66,7 @@ class Request:
     slot:int
     layout:Layout
     used:bool=False
+    settled:bool=False
 
 
 def candidate(emitter,node):
@@ -91,7 +92,19 @@ def candidate(emitter,node):
     from .native_callable_carriers import registry
     carrier=registry(emitter.model)
     if carrier.layout(definition).fields!=carrier.logical_layout(definition).fields:return None
-    return Request(node,name,namespace.index(name),layout)
+    return Request(node,name,namespace.index(name),layout,settled=_settled(emitter,node,provider.plans[definition],layout))
+
+
+def _settled(emitter,node,plan,layout):
+    """A main-module caller of a settled main-module ``def`` already runs in its module."""
+    if layout.environment_type is not None:return False
+    from .native_constant_divisors import settled_module_function
+    unit=emitter.model.unit
+    if settled_module_function(unit,node)is not plan.node:return False
+    origin=getattr(unit,'original_unit',None)
+    if origin is None:return True
+    try:return origin(node).name==unit.main.name
+    except (KeyError,AttributeError):return False
 
 
 @contextmanager
@@ -110,6 +123,10 @@ def read(emitter,node,wanted):
     registry=getattr(emitter.model,'global_callable_payload_accessors',None)
     if registry is None:
         registry={};emitter.model.global_callable_payload_accessors=registry
+    if request.settled:
+        # The binding is always the definition and the caller's module is its module.
+        request.used=True
+        return Expression('()',wanted)
     registry[(request.slot,request.layout.definition)]=request
     request.used=True
     code=f'class_global_payload_{request.slot}_{request.layout.definition}(&class_scope)'
@@ -124,6 +141,8 @@ def invoke(emitter,node,request,site,callee,positional,keywords,wanted):
         return emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+_string(message)+'.to_owned())',node)
     body=emit_definition_body(emitter,node,site,request.layout.definition,positional,keywords,wanted,error)
     from .native_binding_places import CapturedBinding
+    if request.settled and not isinstance(callee,CapturedBinding):
+        return _Expression('{let _='+callee.code+';'+body+'}',wanted)
     if isinstance(callee,CapturedBinding):
         # Access-plan selection already proved the exact same-function entry
         # and retained its actual defining anchor.  No payload is reconstructed.

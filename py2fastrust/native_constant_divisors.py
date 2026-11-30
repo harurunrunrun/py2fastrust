@@ -59,11 +59,37 @@ def module_constant(unit, node):
         cached = (unit, *_module_constants(unit))
         _MODULE_CONSTANTS.clear()
         _MODULE_CONSTANTS[id(unit)] = cached
-    _, table, reads = cached
+    _, table, reads, _, _ = cached
     try:ordinal = unit.ordinal(node)
     except (KeyError, AttributeError):return None
     if reads.get(ordinal) != 0:return None
-    return table.get(node.id)
+    return table.get(_binding_name(unit, node))
+
+
+def settled_module_function(unit, node):
+    """The top-level ``def`` that a module-global read of ``node`` must observe.
+
+    The name has exactly one binding, an undecorated main-module ``def``, and
+    no statement up to and including it can run user code, so no function body
+    can read the name before it is bound and nothing can rebind it later.
+    """
+    if unit is None or not hasattr(unit, 'bindings'):return None
+    module_constant(unit, node)
+    cached = _MODULE_CONSTANTS.get(id(unit))
+    if cached is None or cached[0] is not unit:return None
+    _, _, reads, functions, _ = cached
+    try:ordinal = unit.ordinal(node)
+    except (KeyError, AttributeError):return None
+    if reads.get(ordinal) != 0:return None
+    return functions.get(_binding_name(unit, node))
+
+
+def _binding_name(unit, node):
+    """The binding-table name: linked programs qualify module globals by module."""
+    resolved = getattr(unit, 'name_for', None)
+    if resolved is None:return node.name if isinstance(node, ast.FunctionDef) else node.id
+    try:return resolved(node)
+    except KeyError:return None
 
 
 _MODULE_CONSTANTS = {}
@@ -81,14 +107,14 @@ def _module_constants(unit):
                     or isinstance(node, (ast.Import, ast.ImportFrom)) and any(
                         alias.name == '__main__' for alias in node.names)
                     or isinstance(node, ast.ImportFrom) and node.module == '__main__'):
-                return {}, {binding.node: binding.owner for binding in unit.bindings if binding.role == 'load'}
+                return {}, {binding.node: binding.owner for binding in unit.bindings if binding.role == 'load'}, {}, 0
         for binding in unit.bindings:
             if binding.owner == 0 and binding.role not in {'load', 'parameter'}:
                 stores.setdefault(binding.name, []).append(binding)
         for statement in unit.tree.body:
             if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name)):
                 continue
-            name = statement.targets[0].id
+            name = _binding_name(unit, statement.targets[0])
             found = stores.get(name, ())
             if len(found) != 1 or found[0].node != unit.ordinal(statement.targets[0]) or found[0].role != 'store':continue
             value = statement.value
@@ -96,8 +122,19 @@ def _module_constants(unit):
             literal = value.operand if negative else value
             if isinstance(literal, ast.Constant) and type(literal.value) is int:
                 table[name] = -literal.value if negative else literal.value
+        functions = {}
+        prelude = _Prelude(unit, stores)
+        count = 0
+        for statement in unit.tree.body:
+            if not prelude.statement(statement):break
+            count += 1
+            if isinstance(statement, ast.FunctionDef):
+                name = _binding_name(unit, statement)
+                found = stores.get(name, ())
+                if len(found) == 1 and found[0].role == 'definition' and found[0].node == unit.ordinal(statement):
+                    functions[name] = statement
         reads = {binding.node: binding.owner for binding in unit.bindings if binding.role == 'load'}
-        return table, reads
+        return table, reads, functions, count
 
 
 def _inert(node):
@@ -107,6 +144,75 @@ def _inert(node):
     if isinstance(node, (ast.Name, ast.Attribute)):return True
     if isinstance(node, (ast.Tuple, ast.List)):return all(_inert(item) for item in node.elts)
     return False
+
+
+_SAFE_BUILTINS = frozenset({'int', 'float', 'str', 'bool', 'bytes', 'list', 'tuple', 'range', 'len', 'abs',
+                            'min', 'max', 'sum', 'map', 'zip', 'enumerate', 'divmod', 'pow', 'chr', 'ord',
+                            'print', 'input'})
+_TEXT_METHODS = frozenset({'split', 'strip', 'rstrip', 'lstrip', 'decode', 'encode'})
+
+
+class _Prelude:
+    """Top-level statements that cannot run user code.
+
+    Beyond literal bindings, calls are allowed to unshadowed builtins and to
+    natively implemented modules when every argument is itself built only from
+    literals, such builtins and such calls. No user object can reach them, so
+    no user function, method or dunder can execute.
+    """
+    def __init__(self, unit, stores):
+        self.unit = unit
+        self.stores = stores
+        self.native_modules = getattr(unit, 'native_imports', frozenset())
+        self.native_names = set()
+
+    def single(self, node):
+        name = _binding_name(self.unit, node)
+        return name is not None and len(self.stores.get(name, ())) == 1
+
+    def builtin(self, node):
+        return (isinstance(node, ast.Name) and node.id in _SAFE_BUILTINS
+                and _binding_name(self.unit, node) == node.id and node.id not in self.stores)
+
+    def native(self, node):
+        while isinstance(node, ast.Attribute):node = node.value
+        return isinstance(node, ast.Name) and node.id in self.native_names and self.single(node)
+
+    def value(self, node):
+        if isinstance(node, ast.Constant):return True
+        if isinstance(node, ast.UnaryOp):return self.value(node.operand)
+        if isinstance(node, ast.BinOp):return self.value(node.left) and self.value(node.right)
+        if isinstance(node, (ast.Tuple, ast.List)):return all(self.value(item) for item in node.elts)
+        if isinstance(node, ast.Name):return self.builtin(node)
+        return self.call(node)
+
+    def call(self, node):
+        if not isinstance(node, ast.Call):return False
+        if not all(self.value(item) for item in node.args):return False
+        if not all(keyword.arg is not None and self.value(keyword.value) for keyword in node.keywords):return False
+        callee = node.func
+        if self.builtin(callee) or self.native(callee):return True
+        if not (isinstance(callee, ast.Attribute) and callee.attr in _TEXT_METHODS):return False
+        receiver = callee.value
+        return (isinstance(receiver, ast.Constant) and type(receiver.value) in (str, bytes)) or self.call(receiver)
+
+    def statement(self, statement):
+        if isinstance(statement, ast.Import):
+            for alias in statement.names:
+                if alias.name in self.native_modules and '.' not in alias.name:
+                    self.native_names.add(alias.asname or alias.name)
+            return True
+        if isinstance(statement, ast.ImportFrom):
+            if statement.level == 0 and statement.module in self.native_modules:
+                self.native_names.update(alias.asname or alias.name for alias in statement.names if alias.name != '*')
+            return True
+        if _before_any_user_code(statement):return True
+        if isinstance(statement, ast.Expr):return self.call(statement.value)
+        if isinstance(statement, ast.Assign):
+            names = all(isinstance(target, ast.Name) or isinstance(target, ast.Tuple)
+                        and all(isinstance(item, ast.Name) for item in target.elts) for target in statement.targets)
+            return names and (_inert(statement.value) or self.value(statement.value))
+        return False
 
 
 def _before_any_user_code(statement):
@@ -132,9 +238,10 @@ def settled_module_constant(unit, node):
     if value is None:return None
     tree = getattr(unit, 'tree', None) or getattr(getattr(unit, 'main', None), 'tree', None)
     if tree is None:return None
-    for statement in tree.body:
+    prelude = _MODULE_CONSTANTS[id(unit)][4]
+    for index, statement in enumerate(tree.body):
+        if index >= prelude:return None
         if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
                 and isinstance(statement.targets[0], ast.Name) and statement.targets[0].id == node.id):
             return value
-        if not _before_any_user_code(statement):return None
     return None
