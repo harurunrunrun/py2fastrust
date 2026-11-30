@@ -49,6 +49,47 @@ except NameError as error:
 BASE = 40
 print(early(), Holder().value)
 ''',
+    'plain_functions_read_constants': '''MOD = 998244353
+NEG = -17
+def square(x):
+    return x * x % MOD
+def total(n):
+    s = 0
+    for i in range(n):
+        s = (s + square(i) + NEG) % MOD
+    return s
+def shadow():
+    MOD = 3
+    return MOD
+def nested(n):
+    def inner(k):
+        return k * NEG % MOD
+    return sum(inner(i) for i in range(n)) + (lambda v: v % MOD)(MOD + 5)
+def declared():
+    global MOD
+    return MOD // 2
+def bounded():
+    return [i for i in range(MOD % 7)]
+print(total(1000), shadow(), nested(10), declared(), bounded(), MOD, NEG)
+''',
+    'range_comprehensions_in_class_programs': '''class Grid:
+    def __init__(self, n):
+        self.rows = [[-1 for _ in range(4)] for _ in range(n)]
+        self.down = [i * i for i in range(10, -10, -3)]
+        self.empty = [i for i in range(5, 5)]
+        self.wide = [i for i in range(-2**62, 2**62, 2**61)]
+        self.neg = [i for i in range(0, -7, -2)]
+grid = Grid(3)
+print(grid.rows, grid.down, grid.empty, grid.wide, grid.neg)
+''',
+    'modular_powers': '''values = []
+for base in (-7, 0, 3, 123456789):
+    for exponent in (0, 1, 5, 10**9):
+        for modulus in (1, 2, -13, 274010, 4294967291, -4294967291, 998244353):
+            values.append(pow(base, exponent, modulus))
+print(values)
+print(pow(3, -1, 11), pow(-2, -3, 1000003), pow(5, -2, -97))
+''',
     'wide_division_and_remainder': '''values = [0, 1, -1, 7, -7, 2**40 + 3, -(2**40) - 5, 2**62, -(2**62), 9223372036854775807, -9223372036854775807]
 divisors = [1, -1, 3, -3, 1000000007, -998244353, 2**33 + 1]
 class Grid:

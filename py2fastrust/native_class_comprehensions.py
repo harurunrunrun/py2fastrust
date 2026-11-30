@@ -191,6 +191,7 @@ class _Iterator:
     setup: str
     kind: object
     next: str
+    hint: str = None
 
 
 def _prepare(emitter, producer):
@@ -248,7 +249,7 @@ def _prepare(emitter, producer):
         return _Iterator(setup,source.kind.element,code)
     iterator=emitter.fresh()
     if tag=="range":
-        return _Iterator(setup+f"let mut {iterator}={source.code}.iter();","int",f"{iterator}.next()")
+        return _Iterator(setup+f"let mut {iterator}={source.code}.iter();","int",f"{iterator}.next()",f"{iterator}.size_hint().0")
     if tag=="tuple":
         item=emitter.model.item(emitter.model.records[(emitter.plan.index,id(node))],node)
         kind=shape(item)
@@ -357,6 +358,12 @@ def emit(emitter, node, *, collector=None, first=None, wanted=None, owned=False)
             return setup+f"while let Some({current})={source.next}{{{body}}}"
         initial=(f"let mut {result}:Vec<{emitter.rust_type(wanted.element)}>=Vec::new();"if collector is None
                  else collector.initialize(emitter,result,wanted))
+        if (collector is None and first.hint is not None and len(record.sources)==1
+                and not record.semantic.clauses[0].filters):
+            # Every item is appended, so the iterator length is the result
+            # length. A capped, failure-tolerant reservation keeps MemoryError
+            # at the same append as incremental growth.
+            initial+=f"let _={result}.try_reserve(({first.hint}).min(1<<20));"
         finish=(result if owned else f"class_list({result})")if collector is None else collector.finish(emitter,result,wanted)
         code=first.setup+lexical_setup+declarations+initial+loop(0)+finish
     finally:
