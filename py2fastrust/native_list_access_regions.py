@@ -22,6 +22,8 @@ class Proof:
         self.roots={}
         self.writes=set()
         self.mutable=False
+        self.matrices=set()
+        self.captured={}
 
     def scalar(self,node):
         return self.kind(node)in SCALARS
@@ -44,17 +46,51 @@ class Proof:
         if name in getattr(emitter,'owned_matrices',{}):return False
         if name in getattr(emitter,'owned_local_lists',{}):return False
         if name in getattr(emitter,'record_places',{}):return False
-        if model.lexical.field_for(node)is not None or model.namespace.owns(emitter.plan,node):return False
+        field=model.lexical.field_for(node)
+        if field is not None:
+            # A closure's free list: the loop makes no calls, so nothing can
+            # rebind the enclosing cell while the region is open.
+            from .native_classes import shape
+            if shape(field[2])!=kind or model.namespace.owns(emitter.plan,node):return False
+            self.roots[name]=kind;self.captured.setdefault(name,node)
+            return True
+        if model.namespace.owns(emitter.plan,node):return False
         stored=model.namespace.local_kind(emitter.plan,name)
         if stored is not None and stored!=kind:return False
         if name not in emitter.plan.locals:return False
         self.roots[name]=kind
         return True
 
+    def shared_matrix(self,node):
+        """A read-only list of scalar lists borrowed once for the whole loop."""
+        if not isinstance(node,ast.Name):return False
+        emitter=self.emitter;kind=self.kind(node)
+        if not(isinstance(kind,ListType)and isinstance(kind.element,ListType)and kind.element.element in SCALARS):return False
+        model=emitter.model;name=model.resolved_name(emitter.plan,node)
+        if name in getattr(emitter,'owned_matrices',{})or name in getattr(emitter,'owned_local_lists',{}):return False
+        if name in getattr(emitter,'record_places',{}):return False
+        if model.lexical.field_for(node)is not None or model.namespace.owns(emitter.plan,node):return False
+        stored=model.namespace.local_kind(emitter.plan,name)
+        if stored is not None and stored!=kind:return False
+        if name not in emitter.plan.locals:return False
+        self.roots[name]=kind;self.matrices.add(name)
+        return True
+
+    def private_matrix(self,node):
+        """An owned private matrix element: separate storage that no shared list aliases."""
+        return (isinstance(node,ast.Subscript)and isinstance(node.value,ast.Subscript)
+                and isinstance(node.value.value,ast.Name)
+                and self.emitter.model.resolved_name(self.emitter.plan,node.value.value)in getattr(self.emitter,'owned_matrices',{})
+                and self.scalar(node)and self.expression(node.value.slice)and self.expression(node.slice))
+
     def expression(self,node):
         if isinstance(node,ast.Constant):return type(node.value)in {int,bool,float}
         if isinstance(node,ast.Name):return self.scalar(node)
         if isinstance(node,ast.Subscript):
+            if isinstance(node.value,ast.Subscript):
+                if self.private_matrix(node):return True
+                return (self.scalar(node)and self.shared_matrix(node.value.value)
+                        and self.expression(node.value.slice)and self.expression(node.slice))
             return self.owner(node.value)and self.expression(node.slice)
         if isinstance(node,ast.UnaryOp):return self.scalar(node)and self.expression(node.operand)
         if isinstance(node,ast.BinOp):return self.scalar(node)and self.expression(node.left)and self.expression(node.right)
@@ -73,6 +109,7 @@ class Proof:
             self.writes.add(self.emitter.model.resolved_name(self.emitter.plan,node))
             return self.scalar(node)
         if isinstance(node,ast.Subscript):
+            if self.private_matrix(node):return True
             self.mutable=True
             return self.owner(node.value)and self.expression(node.slice)
         if isinstance(node,(ast.Tuple,ast.List)):return all(self.target(value)for value in node.elts)
@@ -102,6 +139,7 @@ class Region:
     guard:str
     mutable:bool
     defined:bool=False
+    message:str=None
 
     def storage(self,mutable=False):
         if self.defined:return self.guard
@@ -111,7 +149,7 @@ class Region:
         if self.defined:return '(&'+self.guard+')'
         from .native import _string
         label=emitter.model.display_name(self.name)
-        message=(f"NameError: name '{label}' is not defined"if emitter.model.is_module_plan(emitter.plan)else
+        message=self.message or(f"NameError: name '{label}' is not defined"if emitter.model.is_module_plan(emitter.plan)else
                  f"UnboundLocalError: cannot access local variable '{label}' where it is not associated with a value")
         return emitter.at(f'{self.guard}.as_ref().ok_or_else(||{_string(message)}.to_owned())',node)
 
@@ -130,10 +168,24 @@ def scope(emitter,node):
     # lease for a potentially aliased root in an inner region.
     if (not any(parents)and proved and proof.roots
             and not proof.writes.intersection(proof.roots)
-            and(not proof.mutable or len(proof.roots)==1)):
+            and(not proof.mutable or len(proof.roots)==1 and not proof.matrices)):
         for name,kind in proof.roots.items():
-            guard=emitter.fresh();slot=emitter.slot(name,kind)
+            guard=emitter.fresh()
             borrow='borrow_mut'if proof.mutable else'borrow'
+            if name in proof.captured:
+                node=proof.captured[name]
+                lexical=emitter.model.lexical
+                environment,field,_=lexical.field_for(node)
+                from .native_lexical_capture_views import optional_read
+                getter=optional_read(emitter,environment.scope,field)
+                if getter is None:
+                    index=sorted(environment.fields).index(field)
+                    getter=f'class_lexical_get_{environment.scope}_{index}(&({lexical.expression_environment(emitter,environment.scope)}))'
+                held=emitter.fresh()
+                lines.append(f'let {held}={getter};let mut {guard}=match {held}.as_ref(){{Some(owner)=>Some(owner.{borrow}()),None=>None}};')
+                regions[name]=Region(name,kind,guard,proof.mutable,False,lexical.error_message(emitter,node))
+                continue
+            slot=emitter.slot(name,kind)
             from .native_primitive_parameter_places import argument
             direct=argument(emitter,name,kind)
             if direct is None:lines.append(f'let mut {guard}=match {slot}.as_ref(){{Some(owner)=>Some(owner.{borrow}()),None=>None}};')
@@ -163,7 +215,7 @@ def selected(emitter,node):
 def reference(emitter,node):
     if not isinstance(node,ast.Subscript):return None
     region=selected(emitter,node.value)
-    if region is None:return None
+    if region is None or isinstance(region.kind.element,ListType):return None
     # Validate the owner before evaluating its index. The proof forbids index
     # callbacks and writes, but retains all original arithmetic/name failures.
     setup=f'let _={region.checked(emitter,node.value)};'
@@ -204,6 +256,20 @@ def augmented(emitter,node,setup,reference,old_kind):
 
 def read(emitter,node):
     from .native import _Expression
+    if isinstance(node,ast.Subscript)and isinstance(node.value,ast.Subscript):
+        region=selected(emitter,node.value.value)
+        if region is not None and isinstance(region.kind.element,ListType):
+            # Same order as the original reads: owner, row index, row bound,
+            # column index, column bound. Rows are borrowed for one read.
+            setup=f'let _={region.checked(emitter,node.value.value)};'
+            more,row=emitter.capture(emitter.expression(node.value.slice))
+            row_offset,column_offset,borrowed=emitter.fresh(),emitter.fresh(),emitter.fresh()
+            first=emitter.at(f'class_index(&({emitter.number(row)}),{region.storage()}.len())',node.value)
+            later,column=emitter.capture(emitter.expression(node.slice))
+            second=emitter.at(f'class_index(&({emitter.number(column)}),{borrowed}.len())',node)
+            code=(f'{{{setup}{more}let {row_offset}={first};{later}let {borrowed}={region.storage()}[{row_offset}].borrow();'
+                  f'let {column_offset}={second};{borrowed}[{column_offset}].clone()}}')
+            return _Expression(code,region.kind.element.element)
     if isinstance(node,ast.Subscript):
         captured=reference(emitter,node)
         if captured is not None:
