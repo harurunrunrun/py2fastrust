@@ -21,7 +21,7 @@ struct NativeInput { reader: StandardInput, line: String }
 impl NativeInput {
     fn new() -> Self { Self { reader: StandardInput::new(), line: String::new() } }
     fn line(&mut self, output: &mut String) -> Result<&str, String> {
-        if !output.is_empty() { native_flush_output(output)?; }
+        if !output.is_empty() && native_input_needs_flush() { native_flush_output(output)?; }
         self.reader.read_text_into(&mut self.line, None, true).map_err(StandardInputError::native_message)?;
         if self.line.is_empty() { return Err("EOFError: EOF when reading a line".into()); }
         if self.line.ends_with('\n') { self.line.pop(); }

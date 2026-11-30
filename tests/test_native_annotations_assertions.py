@@ -68,11 +68,13 @@ class AnnotationAndAssertionMetadataTests(unittest.TestCase):
         self.assertIn('values',model.lexical.environments[scope].fields)
 
     def test_module_data_reads_select_typed_cells_before_lowering(self):
-        for name in ('constant_data_global_read','latest_data_global_read'):
-            unit=build_program(CASES[name][0],'annotations.py').main
-            selection=select_frames(unit)
-            self.assertTrue(selection.required)
-            self.assertIn('module data binding reads',selection.reasons)
+        unit=build_program(CASES['latest_data_global_read'][0],'annotations.py').main
+        selection=select_frames(unit)
+        self.assertTrue(selection.required)
+        self.assertIn('module data binding reads',selection.reasons)
+        # A settled integer constant is read as a literal and needs no frame.
+        unit=build_program(CASES['constant_data_global_read'][0],'annotations.py').main
+        self.assertNotIn('module data binding reads',select_frames(unit).reasons)
 
     def test_annotation_metadata_objects_remain_an_explicit_required_boundary(self):
         for attribute in ('__annotations__','__annotate__'):

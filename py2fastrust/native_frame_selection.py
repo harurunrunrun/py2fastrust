@@ -87,11 +87,23 @@ def _semantic_requirements(unit,analysis,targets):
     bindings={binding.node:binding for binding in unit.bindings}
     stored={binding.name for binding in unit.bindings if binding.owner==0 and binding.role in {'store','delete'}}
     reads=False
+    # Only operand positions see the constant as a plain value; containers,
+    # callees and iterables keep the frame so their runtime TypeError survives.
+    protocol_reads={id(child)for parent in ast.walk(unit.tree)for child in (
+        [parent.value]if isinstance(parent,(ast.Subscript,ast.Attribute,ast.Starred,ast.YieldFrom,ast.Await))else
+        [parent.func]if isinstance(parent,ast.Call)else
+        [parent.iter]if isinstance(parent,(ast.For,ast.AsyncFor,ast.comprehension))else
+        [item.context_expr for item in parent.items]if isinstance(parent,(ast.With,ast.AsyncWith))else
+        [parent.exc,parent.cause]if isinstance(parent,ast.Raise)else [])}
     for (definition,kinds),facts in analysis.scopes.items():
         if definition is None or definition not in reached_definitions:continue
         for site,value in facts.values.items():
             binding=bindings.get(site)
             if binding is None or binding.role!='load'or binding.owner!=0 or binding.name not in stored:continue
+            # A settled integer constant is a literal; its read needs no frame.
+            from .native_constant_divisors import settled_module_constant
+            node=nodes.get(site)
+            if isinstance(node,ast.Name)and id(node)not in protocol_reads and settled_module_constant(unit,node)is not None:continue
             if value.unknown or value.unbound or not value.alternatives or any(
                     not isinstance(part,FunctionValue)and not getattr(part,'_native_reference',False)
                     for part in value.alternatives):

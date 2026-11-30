@@ -68,7 +68,7 @@ struct NativeInput { reader:StandardInput, line:String }
 impl NativeInput {
     fn new()->Self {Self {reader:StandardInput::new(),line:String::new()}}
     fn line(&mut self,output:&mut String)->Result<&str,String> {
-        if !output.is_empty(){native_flush_output(output)?;}
+        if !output.is_empty()&&native_input_needs_flush(){native_flush_output(output)?;}
         self.reader.read_text_into(&mut self.line,None,true).map_err(StandardInputError::native_message)?;
         if self.line.is_empty(){return Err("EOFError: EOF when reading a line".into());}
         if self.line.ends_with('\n'){self.line.pop();}
@@ -262,6 +262,9 @@ class BigIntGenerator(BigIntText, BigIntLists, _Generator):
             if isinstance(binding,_Binding)and deque_type(binding.kind):
                 return super().expression(node,environment)
             if isinstance(binding, _Binding) and (is_maybe(binding.kind) or isinstance(binding.kind,EmptyType)):
+                return super().expression(node, environment)
+            if binding is None:
+                # A settled module integer constant: the base reader emits it.
                 return super().expression(node, environment)
             if not isinstance(binding, _Binding) or binding.kind not in {"int", "bool", "int_bool", "float"}:
                 raise _Unsupported

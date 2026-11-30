@@ -249,6 +249,19 @@ impl Iterator for NativeRange {
         } else { self.active = false; }
         Some(value)
     }
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if !self.active { return (0, Some(0)); }
+        // Exact remaining count; the difference of two ordered values fits u128.
+        let (distance, step) = if self.step > 0 {
+            ((self.stop as i128).wrapping_sub(self.cursor as i128) as u128, self.step as i128 as u128)
+        } else {
+            ((self.cursor as i128).wrapping_sub(self.stop as i128) as u128, (self.step as i128).unsigned_abs())
+        };
+        let count = (distance - 1) / step + 1;
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        (count, Some(count))
+    }
 }
 '''
 
@@ -265,6 +278,24 @@ fn native_flush_output(output:&mut String)->Result<(),String> {
     output.clear();
     stdout.flush().map_err(|error|format!("OSError: {error}"))
 }
+// input() flushes stdout first. That flush is only observable by a process
+// that reads our output while it supplies stdin, which a regular-file stdin
+// excludes; a terminal stdout keeps CPython's visible interleaving.
+fn native_input_needs_flush()->bool {
+    use std::io::IsTerminal;
+    use std::sync::atomic::{AtomicU8,Ordering};
+    static STATE:AtomicU8=AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed){
+        1=>false,
+        2=>true,
+        _=>{
+            let regular=std::fs::metadata("/dev/stdin").map(|metadata|metadata.is_file()).unwrap_or(false);
+            let flush=!regular||std::io::stdout().is_terminal();
+            STATE.store(if flush{2}else{1},Ordering::Relaxed);
+            flush
+        }
+    }
+}
 '''
 
 
@@ -273,7 +304,7 @@ struct NativeInput { reader: StandardInput, line: String }
 impl NativeInput {
     fn new() -> Self {Self {reader:StandardInput::new(),line:String::new()}}
     fn line(&mut self,output:&mut String)->Result<&str,String> {
-        if !output.is_empty(){native_flush_output(output)?;}
+        if !output.is_empty()&&native_input_needs_flush(){native_flush_output(output)?;}
         self.reader.read_text_into(&mut self.line,None,true).map_err(StandardInputError::native_message)?;
         if self.line.is_empty(){return Err("EOFError: EOF when reading a line".into());}
         if self.line.ends_with('\n'){self.line.pop();}
@@ -928,7 +959,14 @@ class _Generator:
             raise _Unsupported
         if isinstance(node, ast.Name):
             if node.id not in environment:
-                raise _Unsupported
+                # A settled module integer constant is the same value at every
+                # read from any scope; frame selection admits only these reads.
+                from .native_constant_divisors import settled_module_constant
+                value = settled_module_constant(self.source_unit, node) if isinstance(node.ctx, ast.Load) else None
+                if value is None:
+                    raise _Unsupported
+                value = self.normalize(value)
+                return _Expression(self.literal(value), "int", value)
             information = environment[node.id]
             if isinstance(information, _Function):
                 raise _Unsupported
