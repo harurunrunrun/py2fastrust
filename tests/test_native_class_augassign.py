@@ -138,9 +138,15 @@ class NativeClassAugAssignTests(unittest.TestCase):
                                if item.kind=="fn"and item.name==function)
                 header=result.rust_source[signature.start:signature.end].split('{',1)[0]
                 return "&scope"if re.search(r'class_scope\s*:\s*&\s*ClassScope',header)else"scope.clone()"
+            def receiver(function):
+                # A receiver used only for its fields may be borrowed by the method.
+                signature=next(item for item in _parse(result.rust_source,tokens,comments,pairs)
+                               if item.kind=="fn"and item.name==function)
+                header=result.rust_source[signature.start:signature.end].split('{',1)[0]
+                return "&object"if re.search(r'class_argument_0\s*:\s*&',header)else"object.clone()"
             harness=('fn main(){let scope=ClassScope::new();'
                      f'let object=class_construct_0({context("class_construct_0")}).unwrap();'
-                     f'let error=class_function_2({context("class_function_2")},object.clone(),{zero}).unwrap_err();'
+                     f'let error=class_function_2({context("class_function_2")},{receiver("class_function_2")},{zero}).unwrap_err();'
                      'assert!(error.message.starts_with("ZeroDivisionError:"));'
                      'let values=class_get_0_0(&object).unwrap();'
                      'let mut values=values.borrow_mut();'

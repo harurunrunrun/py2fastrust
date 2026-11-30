@@ -13,6 +13,7 @@ class Registry:
         from .native_class_calls import synchronous
         from .native_value_classes import selected, borrowed_self
         self.parameters = {}
+        self.plain = set()
         self.applied = {}
         self.reasons = {}
         if model.unit is None:
@@ -20,8 +21,11 @@ class Registry:
         nodes = {model.unit.ordinal(node): node for node in model.iter_nodes()}
         parents = {id(child): node for node in model.iter_nodes() for child in ast.iter_child_nodes(node)}
         bindings = list(model.iter_bindings())
+        plain_candidates = []
         for plan in model.plans:
             if not plan.reachable or not synchronous(model, plan):
+                if plan.reachable and plan.index in getattr(model, 'hybrid_calls', ()):
+                    self.collect_plain(model, plan, plain_candidates)
                 continue
             if getattr(plan,'source_generator',None)is not None:
                 continue
@@ -43,8 +47,10 @@ class Registry:
                               and not any(method in owner.methods for method in
                                   ('__new__', '__del__', '__setattr__', '__delattr__',
                                    '__getattribute__', '__getattr__')))
-                if (not selected(model, owner) and not shared
-                        or borrowed_self(model, plan, name, kind)):
+                if not selected(model, owner) and not shared:
+                    plain_candidates.append((plan, position, name, kind, owner))
+                    continue
+                if borrowed_self(model, plan, name, kind):
                     continue
                 binding = declared.get(name)
                 key = plan.index, position
@@ -82,6 +88,84 @@ class Registry:
                     self.reasons[key] = 'parameter is rebound, captured, passed, returned, observed or used beyond a plain scalar field load'
                     continue
                 self.parameters[key] = owner.index
+        self.prove_plain(model, plain_candidates, nodes, parents, bindings)
+
+    @staticmethod
+    def collect_plain(model, plan, candidates):
+        from .native_classes import InstanceType, shape
+        for position, name in enumerate(plan.runtime_parameters):
+            kind = shape(plan.arguments[name])
+            if isinstance(kind, InstanceType) and kind.name in model.classes:
+                candidates.append((plan, position, name, kind, model.classes[kind.name]))
+
+    def prove_plain(self, model, candidates, nodes, parents, bindings):
+        """Borrow ordinary shared-object parameters used only for field reads and
+        as receivers of methods whose own receiver is borrowed.
+
+        The caller keeps its owned handle for the whole synchronous call, so a
+        borrowed parameter that is never stored, returned, captured or passed
+        elsewhere observes the same object with the same lifetime.
+        """
+        from .native_classes import shape
+        if getattr(model, 'gc_classes', ()):
+            return
+        pending = {}
+        for plan, position, name, kind, owner in candidates:
+            if ((owner.node.bases or getattr(owner, 'subclassed', False)) or owner.node.keywords
+                    or owner.node.decorator_list or owner.node.type_params
+                    or any(method in owner.methods for method in
+                           ('__new__', '__del__', '__setattr__', '__delattr__', '__getattribute__', '__getattr__'))):
+                continue
+            if (getattr(plan, 'source_generator', None) is not None
+                    or not isinstance(plan.node, ast.FunctionDef) or plan.node.decorator_list):
+                continue
+            scope = model.lexical.scope(plan)
+            binding = next((value for value in bindings if value.owner == scope and value.scope == scope
+                            and value.role == 'parameter' and value.name == name), None)
+            if binding is None:
+                continue
+            stored = model.namespace.local_kind(plan, name)
+            if stored is not None and stored != kind:
+                continue
+            uses = [value for value in bindings if value.owner == binding.owner
+                    and value.name == binding.name and value is not binding]
+            needs, allowed = set(), bool(uses)
+            for use in uses:
+                node = nodes.get(use.node)
+                parent = parents.get(id(node))
+                if (use.scope != binding.owner or use.role != 'load'
+                        or not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load)
+                        or model.lexical.field_for(node) is not None or model.namespace.owns(plan, node)
+                        or not isinstance(parent, ast.Attribute) or parent.value is not node
+                        or not isinstance(parent.ctx, ast.Load)):
+                    allowed = False
+                    break
+                cell = model.records.get((plan.index, id(node)))
+                if cell is not None and shape(cell) != kind:
+                    allowed = False
+                    break
+                attribute = model.resolved_name(plan, parent)
+                if attribute in owner.fields:
+                    continue
+                method = owner.methods.get(attribute)
+                call = parents.get(id(parent))
+                if (method is None or method.node.decorator_list or not isinstance(call, ast.Call)
+                        or call.func is not parent or not method.runtime_parameters):
+                    allowed = False
+                    break
+                needs.add((method.index, 0))
+            if allowed:
+                pending[(plan.index, position)] = (owner.index, needs)
+        # Keep only parameters whose receiver dependencies are borrowed too.
+        while True:
+            dropped = {key for key, (_, needs) in pending.items() if not needs <= pending.keys()}
+            if not dropped:
+                break
+            for key in dropped:
+                del pending[key]
+        for key, (owner, _) in pending.items():
+            self.parameters[key] = owner
+            self.plain.add(key)
 
 
 def prepare(model):
@@ -156,9 +240,14 @@ def apply(source, model, *, registry_name="value_parameter_borrows"):
             # Keep the existing standalone physical-pass contract: its
             # registry already certifies ordinary source function parameters.
             wanted.setdefault(f'class_function_{plan}', {})[f'class_argument_{position}'] = owner
+            if (plan, position) in getattr(registry, 'plain', ()):
+                # Hybrid recursion bodies are emitted as an entry plus a direct body.
+                wanted.setdefault(f'class_function_{plan}_direct', {})[f'class_argument_{position}'] = owner
             for symbol in variants.get(plan, ()):
                 wanted.setdefault(symbol, {})[f'class_argument_{position}'] = owner
         definitions = {}
+        wrappers = {}
+        annotation_types = {}
         for i, token in enumerate(tokens[:-1]):
             if token.text not in wanted or not i or tokens[i-1].text != 'fn':
                 continue
@@ -193,6 +282,15 @@ def apply(source, model, *, registry_name="value_parameter_borrows"):
                 if [part.text for part in tokens[first:stop]] != [argument, ':', handle]:
                     continue
                 occurrences = [j for j in range(body+1, end) if tokens[j].text == argument]
+                if len(occurrences) == 2 and token.text + '_direct' in wanted:
+                    # Hybrid recursion entry: the direct body borrows, the heap
+                    # fallback future keeps an owned clone.
+                    direct, fallback = occurrences
+                    if (tokens[direct-1].text in {',', '('} and tokens[fallback-1].text in {',', '('}
+                            and any(tokens[k].text == token.text + '_direct' for k in range(body+1, direct))
+                            and any(tokens[k].text == token.text + '_async' for k in range(direct, fallback))):
+                        wrappers.setdefault(token.text, (len(spans), {}))[1][physical] = (first+2, fallback)
+                    continue
                 if len(occurrences) != 1:
                     continue
                 j = occurrences[0]
@@ -206,8 +304,35 @@ def apply(source, model, *, registry_name="value_parameter_borrows"):
                 if len(declarations) != 1:
                     continue
                 candidates[physical] = (first+2, declarations[0]+6, argument)
+                # Fix the slot read type so `&(read?)` coerces the borrowed handle.
+                annotation_types[token.text] = annotation_types.get(token.text, {})
+                for k in range(body+1, end-4):
+                    if (tokens[k].text == 'native_at' and tokens[k+1].text == '('
+                            and [part.text for part in tokens[k+2:k+6]] == [slot, '.', 'clone', '(']):
+                        annotation_types[token.text][k] = '::<&' + handle + '>'
+                        if tokens[k-1].text == '(' and tokens[k-2].text == '&':
+                            # `&(read?)` reborrows the referenced handle explicitly.
+                            annotation_types[token.text][-k] = '*'
             if candidates:
                 definitions[token.text] = (len(spans), candidates)
+        for name, (arity, positions) in wrappers.items():
+            direct = definitions.get(name + '_direct')
+            if direct is not None and direct[0] == arity and set(positions) == set(direct[1]):
+                definitions[name] = (arity, {physical: (parameter, None, fallback)
+                                             for physical, (parameter, fallback) in positions.items()})
+            elif direct is not None:
+                # Without a matching entry the direct body must keep owned arguments.
+                del definitions[name + '_direct']
+        # Borrowed receivers of plain classes flow between methods, so their
+        # rewrite is all or nothing: every certified entry and direct body.
+        plain_symbols = set()
+        for plan, position in getattr(registry, 'plain', ()):
+            plain_symbols.add(f'class_function_{plan}')
+            if f'class_function_{plan}_direct' in functions:
+                plain_symbols.add(f'class_function_{plan}_direct')
+        if plain_symbols and not plain_symbols <= definitions.keys():
+            for name in plain_symbols:
+                definitions.pop(name, None)
         escaped = {token.text for i, token in enumerate(tokens[:-1])
                    if token.text in definitions and tokens[i+1].text != '('}
         calls = {name: [] for name in definitions if name not in escaped}
@@ -220,12 +345,20 @@ def apply(source, model, *, registry_name="value_parameter_borrows"):
                 invalid.add(token.text)
             else:
                 calls[token.text].append(spans)
+        if plain_symbols & (escaped | invalid):
+            for name in plain_symbols:
+                calls.pop(name, None)
         edits = []
         for name, invocations in calls.items():
             if name in invalid or not invocations:
                 continue
             candidates = definitions[name][1]
             for parameter, local, argument in candidates.values():
+                if local is None:
+                    # Wrapper: borrow the parameter, clone it for the fallback future.
+                    edits.extend(((tokens[parameter].start, tokens[parameter].start, '&'),
+                                  (tokens[argument].end, tokens[argument].end, '.clone()')))
+                    continue
                 edits.extend(((tokens[parameter].start, tokens[parameter].start, '&'),
                               (tokens[local].start, tokens[local].start, '&')))
             for spans in invocations:
@@ -233,7 +366,13 @@ def apply(source, model, *, registry_name="value_parameter_borrows"):
                     first, stop = spans[position]
                     edits.extend(((tokens[first].start, tokens[first].start, '&('),
                                   (tokens[stop].start, tokens[stop].start, ')')))
-            registry.applied[name] = tuple(record[2] for record in candidates.values())
+            for k, text in annotation_types.get(name, {}).items():
+                if k < 0:
+                    edits.append((tokens[-k].start, tokens[-k].start, text))
+                else:
+                    edits.append((tokens[k].end, tokens[k].end, text))
+            registry.applied[name] = tuple(record[2] if record[1] is not None else tokens[record[2]].text
+                                           for record in candidates.values())
         for first, stop, replacement in sorted(edits, reverse=True):
             source = source[:first] + replacement + source[stop:]
         return source
