@@ -93,10 +93,36 @@ def _view_uses_borrowable(tokens, start, end, callees):
     return True
 
 
+def _context_unobserved(model):
+    """Recursive programs: the execution context is private compiler state.
+
+    A view only changes how long internal context Rc clones live. No source
+    object is owned by the context, so drop order is unobservable unless a
+    finalizer, collector, reference-count or frame observer is reachable.
+    Suspended functions are excluded per function below by their Rust ABI.
+    """
+    from .native_classes import shape
+    from .native_single_execution_metadata import _identities
+    from .native_module_calls import BuiltinRef
+    if not all(hasattr(model, name) for name in ('classes', 'callable_cells', 'records')):
+        return False  # Without the solved source model nothing is proved.
+    if getattr(model, 'gc_classes', ()) or any(owner.used and '__del__' in owner.methods for owner in model.classes.values()):
+        return False
+    identities = set(model.callable_cells.builtin_used) | set(model.callable_cells.member_used)
+    for cell in model.records.values():
+        identities.update(_identities(shape(cell)))
+    for identity in identities:
+        if isinstance(identity, BuiltinRef) and (
+                identity.module in {'gc', 'weakref'}
+                or identity.module == 'sys' and identity.name in {'getrefcount', '_getframe', '_current_frames'}):
+            return False
+    return True
+
+
 def apply(source, model):
     info = {'eligible': False, 'sites': 0, 'functions': []}
     model.scope_views = info
-    if not getattr(model, 'finite_depth_calls', {}).get('eligible'):
+    if not getattr(model, 'finite_depth_calls', {}).get('eligible') and not _context_unobserved(model):
         info['reason'] = 'the finite synchronous source/runtime certificate is unavailable'
         return source
     try:
