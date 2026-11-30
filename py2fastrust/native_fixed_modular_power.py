@@ -39,6 +39,18 @@ fn native_fixed_modpow(base:NativeInt,exponent:NativeInt,modulus:NativeInt)->Res
         b=old_t;
     }
     let mut e=exponent.unsigned_abs() as u128;
+    if m<=u32::MAX as u128 {
+        // Residues below 2^32 multiply within u64.
+        let (m,mut b)=(m as u64,b as u64);
+        let mut result=1%m;
+        while e!=0 {
+            if e&1!=0{result=result*b%m;}
+            e>>=1;
+            if e!=0{b=b*b%m;}
+        }
+        let result=result as u128;
+        return Ok(if modulus<0&&result!=0{-((m as u128-result)as NativeInt)}else{result as NativeInt});
+    }
     let mut result=1%m;
     while e!=0 {
         if e&1!=0{result=native_modular_product(result,b,m);}
