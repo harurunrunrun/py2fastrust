@@ -208,7 +208,8 @@ def _prepare(emitter, producer):
             setup+=before
         value=emitter.model.iterators.pull(emitter,node,source)
         return _Iterator(setup,value.kind,value.code)
-    if emitter.model.iterators.needs_source_cursor(emitter.kind(node)):
+    if emitter.kind(node)!="str" and emitter.model.iterators.needs_source_cursor(emitter.kind(node)):
+        # An exact str is immutable: one captured value iterates like its cursor.
         setup,source=emitter.capture(emitter.expression(node))
         before,source=emitter.capture(emitter.model.iterators.construct(emitter,node,source));setup+=before
         value=emitter.model.iterators.pull(emitter,node,source)
@@ -260,7 +261,8 @@ def _prepare(emitter, producer):
     if tag=="str":
         if emitter.model.string_mode=="ascii":
             setup+=f"let mut {iterator}={source.code}.as_bytes().iter();"
-            code=f"{iterator}.next().map(|value|NativeText::from((*value as char).to_string()))"
+            code=f"{iterator}.next().map(|value|NativeText::from(*value as char))"
+            return _Iterator(setup,"str",code,f"{iterator}.len()")
         else:
             setup+=f"let mut {iterator}={source.code}.chars();"
             code=f"{iterator}.next().map(|value|NativeText::from(value.to_string()))"
