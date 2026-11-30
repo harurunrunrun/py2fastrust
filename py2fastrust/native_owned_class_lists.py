@@ -284,13 +284,13 @@ def runtime(model,owner,emitter):
         from .native_initialized_owned_fields import selected as initialized
         plain=initialized(model,owner,index)
         if not plain:
-            result.append(f'fn {name}_ensure(owner:{handle})->Result<(),String>{{if owner.borrow().{field}.is_some(){{Ok(())}}else{{Err({error}.to_owned())}}}}')
-            result.append(f'fn {name}_len(owner:{handle})->Result<usize,String>{{let owner=owner.borrow();let values=owner.{field}.as_ref().ok_or_else(||{error}.to_owned())?;Ok(values.len())}}')
+            result.append(f'#[inline]\nfn {name}_ensure(owner:{handle})->Result<(),String>{{if owner.borrow().{field}.is_some(){{Ok(())}}else{{Err({error}.to_owned())}}}}')
+            result.append(f'#[inline]\nfn {name}_len(owner:{handle})->Result<usize,String>{{let owner=owner.borrow();let values=owner.{field}.as_ref().ok_or_else(||{error}.to_owned())?;Ok(values.len())}}')
         shared='&owner.'+field if plain else'owner.'+field+'.as_ref().expect("checked stable field")'
         mutable='&mut owner.'+field if plain else'owner.'+field+'.as_mut().expect("checked stable field")'
         if info.reads:
-            result.append(f'fn {name}_get(owner:{handle},index:&NativeInt)->Result<{element},String>{{let result={{let owner=owner.borrow();let values={shared};class_slice_get(values,index)?.clone()}};Ok(result)}}')
+            result.append(f'#[inline]\nfn {name}_get(owner:{handle},index:&NativeInt)->Result<{element},String>{{let result={{let owner=owner.borrow();let values={shared};class_slice_get(values,index)?.clone()}};Ok(result)}}')
         from .native_owned_object_places import selected as owned_object
         mutable_handle=f'&mut ClassHandle_{number}'if owned_object(model,owner)else handle
-        result.append(f'fn {name}_set(owner:{mutable_handle},index:&NativeInt,value:{element})->Result<(),String>{{let previous={{let mut owner=owner.borrow_mut();let values={mutable};std::mem::replace(class_slice_get_mut(values,index)?,value)}};let _=previous;Ok(())}}')
+        result.append(f'#[inline]\nfn {name}_set(owner:{mutable_handle},index:&NativeInt,value:{element})->Result<(),String>{{let previous={{let mut owner=owner.borrow_mut();let values={mutable};std::mem::replace(class_slice_get_mut(values,index)?,value)}};let _=previous;Ok(())}}')
     return '\n'.join(result)

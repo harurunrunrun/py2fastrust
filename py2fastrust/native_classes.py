@@ -3336,6 +3336,9 @@ class Emitter:
             try:setup,reference=self.reference(node.target)
             finally:self.augmented_target=None
             old_kind=shape(self.model.augmented[(self.plan.index,id(node))])
+            from .native_owned_list_augassign import emit as owned_list_update
+            fused=owned_list_update(self,node,setup,reference,old_kind)
+            if fused is not None:return fused
             from .native_integer_list_places import emit as integer_places
             fused=integer_places(self,node,setup,reference,old_kind)
             if fused is not None:return fused
@@ -3609,6 +3612,7 @@ def _structural_helpers(integer):
 // A nonnegative index as an offset; negative and huge indexes take the full rules.
 #[inline(always)]
 fn class_fast_offset(index:&NativeInt)->Option<usize> {"""+offset+"""}
+#[inline]
 fn class_normalize_index(index:&NativeInt,length:usize)->Option<usize> {
     """+index+"""
     if index<0{usize::try_from(index.unsigned_abs()).ok().and_then(|distance|length.checked_sub(distance))}

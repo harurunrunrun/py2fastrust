@@ -124,10 +124,12 @@ fn class_execute_nested<T: 'static>(scope:&ClassScope, future:ClassFuture<T>) ->
 }
 
 fn class_list<T>(values:Vec<T>) -> ClassList<T> {Rc::new(RefCell::new(values))}
+#[inline]
 fn class_slice_get<'a,T>(values:&'a[T],index:&NativeInt)->Result<&'a T,String> {
     class_normalize_index(index,values.len()).and_then(|offset|values.get(offset))
         .ok_or_else(||"IndexError: list index out of range".into())
 }
+#[inline]
 fn class_slice_get_mut<'a,T>(values:&'a mut[T],index:&NativeInt)->Result<&'a mut T,String> {
     class_normalize_index(index,values.len()).and_then(|offset|values.get_mut(offset))
         .ok_or_else(||"IndexError: list assignment index out of range".into())
@@ -155,7 +157,8 @@ fn class_list_repeat<T:Clone>(values:&ClassList<T>,count:&NativeInt)->Result<Cla
     if count==0||values.is_empty(){return Ok(class_list(Vec::new()));}
     let length=values.len().checked_mul(count).ok_or_else(||"MemoryError: list is too large".to_string())?;
     let mut result=Vec::new();result.try_reserve(length).map_err(|_|"MemoryError: cannot allocate list".to_string())?;
-    for _ in 0..count {result.extend(values.iter().cloned());}
+    if values.len()==1 {result.resize(length,values[0].clone());}
+    else {for _ in 0..count {result.extend(values.iter().cloned());}}
     Ok(class_list(result))
 }
 fn class_list_repeat_in_place<T:Clone>(values:&ClassList<T>,count:&NativeInt)->Result<(),String> {
