@@ -651,6 +651,36 @@ class Iterators:
         return "\n".join(result)
 
 
+def _immediate_text_join(unit,analysis,parent,node):
+    """``sep.join(map(...))`` on a builtin str receiver consumes the map at once.
+
+    The ordinary backend's join consumer pulls it as a stream; text_join's own
+    frame check still requires every pulled item to be a proved str.
+    """
+    from .native_constraints import MethodValue
+    from .native_text_receiver_facts import builtin_text_receiver_kinds
+    from .native_types import ListType,TupleSequenceType
+    from .references import BuiltinIdentity
+    if not(isinstance(parent,ast.Call)and isinstance(parent.func,ast.Attribute)and parent.func.attr=='join'
+           and len(parent.args)==1 and parent.args[0]is node and not parent.keywords):return False
+    if len(node.args)!=2 or node.keywords:return False
+    for facts in analysis.scopes.values():
+        mapped=facts.calls.get(unit.ordinal(node))
+        call=facts.calls.get(unit.ordinal(parent))
+        if call is None or mapped is None or call.identity.unknown or call.identity.unbound:continue
+        # The ordinary join stream converts these sources with str(); other
+        # element types keep the framed text-conversion protocol.
+        function=mapped.positional[0]if mapped.positional else None
+        if function is None or function.unknown or function.unbound or function.alternatives!=frozenset({BuiltinIdentity('str')}):return False
+        source=facts.expressions.get(unit.ordinal(node.args[1]))
+        if not(source in {'range','str'}or isinstance(source,(ListType,TupleSequenceType))and source.element in {'int','str'}):return False
+        for identity in call.identity.alternatives:
+            if not isinstance(identity,MethodValue)or identity.name!='join':return False
+            if builtin_text_receiver_kinds(unit,facts,parent,identity)!={'str'}:return False
+        return bool(call.identity.alternatives)
+    return False
+
+
 def requires_state(unit,analysis,*,integer="i64"):
     """Stored lazy values require typed state, not an immediate stream loop."""
     from .references import BuiltinIdentity
@@ -686,6 +716,7 @@ def requires_state(unit,analysis,*,integer="i64"):
         if isinstance(parent,ast.For)and parent.iter is node:continue
         if isinstance(parent,ast.comprehension)and parent.iter is node:continue
         if identity==BuiltinIdentity("zip")and isinstance(parent,ast.Assign)and len(parent.targets)==1 and isinstance(parent.targets[0],(ast.Tuple,ast.List)):continue
+        if identity==BuiltinIdentity("map")and _immediate_text_join(unit,analysis,parent,node):continue
         if isinstance(parent,ast.Call):
             caller=identities.get(unit.ordinal(parent))
             if caller is not None and not caller.unknown and not caller.unbound and len(caller.alternatives)==1:

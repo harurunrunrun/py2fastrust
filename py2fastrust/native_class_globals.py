@@ -431,6 +431,10 @@ def read(emitter,node,wanted):
     from .native_global_callable_payload import read as payload_read
     payload=payload_read(emitter,node,wanted)
     if payload is not None:return payload
+    if wanted=='int'and dict(namespace.fields()).get(name)=='int':
+        from .native_constant_divisors import settled_module_constant
+        value=settled_module_constant(emitter.model.unit,node)
+        if value is not None:return Expression(emitter.literal(value),'int',value)
     index=namespace.index(name)
     loaded=emitter.at(f"class_global_get_{index}(&class_scope)",node)
     return narrow_binding(emitter,node,dict(namespace.fields())[name],wanted,loaded)

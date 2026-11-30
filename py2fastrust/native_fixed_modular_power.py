@@ -7,7 +7,11 @@ fn native_modular_add(a:u128,b:u128,modulus:u128)->u128 {
 }
 #[inline]
 fn native_modular_product(a:u128,b:u128,modulus:u128)->u128 {
-    if let Some(product)=a.checked_mul(b){return product%modulus;}
+    if let Some(product)=a.checked_mul(b){
+        // A 64-bit remainder avoids the wide library division.
+        if (product|modulus)>>64==0{return ((product as u64)%(modulus as u64))as u128;}
+        return product%modulus;
+    }
     let mut a=a%modulus;let mut b=b;let mut result=0;
     while b!=0 {
         if b&1!=0{result=native_modular_add(result,a,modulus);}

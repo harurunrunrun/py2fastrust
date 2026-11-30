@@ -43,7 +43,7 @@ def requires_frames(unit,analysis):
                 if kind=='str':continue
                 if isinstance(kind,ListType)and(kind.element=='str'or isinstance(kind.element,EmptyType)):continue
                 if isinstance(kind,TupleType)and kind.fields and all(field=='str'for field in kind.fields):continue
-                if isinstance(source,ast.GeneratorExp):
+                if isinstance(source,(ast.GeneratorExp,ast.Call)):
                     parts=call.positional[0].alternatives
                     if parts and all(isinstance(part,IteratorValue)and not(part.item.unknown or part.item.unbound)and part.item.alternatives=={'str'}for part in parts):continue
                 return True

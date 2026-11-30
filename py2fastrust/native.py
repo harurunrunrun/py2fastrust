@@ -193,6 +193,16 @@ _HELPERS = _ERROR_HELPERS + r'''
 fn native_divmod(a: NativeInt, b: NativeInt) -> Result<(NativeInt, NativeInt), String> {
     if b == 0 { return Err("ZeroDivisionError: division by zero".into()); }
     if a == NativeInt::MIN && b == -1 { return Ok((NativeInt::MIN, 0)); }
+    if NativeInt::BITS > 64 {
+        // Wide division is a library call; operands that fit in i64 use one
+        // hardware division with identical floor results.
+        let (x, y) = (a as i64, b as i64);
+        if x as NativeInt == a && y as NativeInt == b && y != -1 {
+            let (mut q, mut r) = (x / y, x % y);
+            if r != 0 && (r < 0) != (y < 0) { q -= 1; r += y; }
+            return Ok((q as NativeInt, r as NativeInt));
+        }
+    }
     let (mut q, mut r) = (a / b, a % b);
     if r != 0 && (r < 0) != (b < 0) { q = q.wrapping_sub(1); r = r.wrapping_add(b); }
     Ok((q, r))
@@ -947,6 +957,13 @@ class _Generator:
                 return _Expression(information.slot, "dict_int", owned=False, length=info.length, nonempty=info.nonempty)
             if isinstance(info, _SetInfo):
                 return _Expression(information.slot, "set_int", owned=False, length=info.length)
+            if info == "int" and self.function is None:
+                # A definitely bound module name with exactly one plain integer
+                # literal binding has that value at every read (constant divisors).
+                from .native_constant_divisors import module_constant
+                value = module_constant(self.source_unit, node)
+                if value is not None:
+                    return _Expression(information.slot, info, value)
             return _Expression(information.slot, info)
         if isinstance(node, ast.List):
             values = [self.expression(value, environment) for value in node.elts]
