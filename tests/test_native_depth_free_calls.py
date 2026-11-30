@@ -47,6 +47,28 @@ except RecursionError:
 print(down(5))
 '''
 
+# A recursive module function in the frame-based ABI calls itself without
+# reloading its own global binding or switching module views.
+SELF_RECURSIVE_ARRAY = '''import sys
+from array import array
+sys.setrecursionlimit(10 ** 5)
+data = array('i', [0])
+def down(n, acc):
+    if n == 0:
+        return acc
+    data.append(n % 7)
+    return down(n - 1, (acc * 3 + data[-1]) % 1000003)
+def stop(n):
+    if n == 0:
+        return data[10 ** 6]
+    return stop(n - 1)
+print(down(5000, 1), len(data), sum(data))
+try:
+    stop(3)
+except IndexError as error:
+    print("IndexError", error)
+'''
+
 DIRECT_CALL = r'\(class_function_\d+\(&class_scope,[^()]*\)\)\.map_err'
 
 
@@ -57,7 +79,7 @@ class NativeDepthFreeCallTests(unittest.TestCase):
     exercise = helpers.NativeLambdaCallbackTests.exercise
 
     def test_programs_match_cpython(self):
-        for source in (RECURSIVE_WITH_LEAVES, LOWERED_LIMIT):
+        for source in (RECURSIVE_WITH_LEAVES, LOWERED_LIMIT, SELF_RECURSIVE_ARRAY):
             with self.subTest(source=source.splitlines()[1]):
                 self.exercise(source)
 
@@ -74,6 +96,12 @@ class NativeDepthFreeCallTests(unittest.TestCase):
         result = transpile(LOWERED_LIMIT, TranspileOptions(integer='i64'))
         self.assertTrue(result.success, result.diagnostics)
         self.assertNotRegex(result.rust_source, DIRECT_CALL)
+
+    def test_self_recursion_skips_global_reload(self):
+        result = transpile(SELF_RECURSIVE_ARRAY, TranspileOptions(integer='i64'))
+        self.assertTrue(result.success, result.diagnostics)
+        self.assertNotIn('with_module_view', result.rust_source)
+        self.assertRegex(result.rust_source, r'class_sync_call\(&class_scope,\|\|class_function_\d+\(&class_scope,')
 
 
 if __name__ == '__main__':

@@ -77,7 +77,8 @@ def candidate(emitter,node):
     if not isinstance(kind,AotFunctionType)or len(kind.targets)!=1 or type(kind.targets[0])is not int:return None
     definition=kind.targets[0];provider=emitter.model.callable_cells
     if (definition not in provider.plans or not body_synchronous(emitter.model,emitter.plan)
-            or not synchronous(emitter.model,provider.plans[definition])
+            or not (synchronous(emitter.model,provider.plans[definition])
+                    or provider.plans[definition].index in getattr(emitter.model,'hybrid_calls',()))
             or getattr(emitter,'iterator_callback_context',None)is not None):return None
     namespace=emitter.model.namespace
     name=emitter.model.resolved_name(emitter.plan,node)
@@ -92,7 +93,11 @@ def candidate(emitter,node):
     from .native_callable_carriers import registry
     carrier=registry(emitter.model)
     if carrier.layout(definition).fields!=carrier.logical_layout(definition).fields:return None
-    return Request(node,name,namespace.index(name),layout,settled=_settled(emitter,node,provider.plans[definition],layout))
+    settled=_settled(emitter,node,provider.plans[definition],layout)
+    if not settled and not synchronous(emitter.model,provider.plans[definition]):
+        # A hybrid (recursive) entry is only called directly when nothing must be read.
+        return None
+    return Request(node,name,namespace.index(name),layout,settled=settled)
 
 
 def _settled(emitter,node,plan,layout):
