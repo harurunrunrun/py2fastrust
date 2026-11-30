@@ -17,7 +17,9 @@ fn native_sequence_index<T,F:FnMut(&T)->bool>(values:&[T],start:i128,stop:Option
 fn native_sequence_count<T,F:FnMut(&T)->bool>(values:&[T],mut equal:F)->usize {
     values.iter().filter(|item|equal(item)).count()
 }
+#[inline]
 fn native_sequence_pop<T>(values:&mut Vec<T>,index:i128)->Result<T,String> {
+    if index==-1{return values.pop().ok_or_else(||"IndexError: pop from empty list".into());}
     let index=isize::try_from(index).map_err(|_|"OverflowError: Python int too large to convert to C ssize_t".to_owned())? as i128;
     if values.is_empty(){return Err("IndexError: pop from empty list".into());}
     let index=if index<0 {index+values.len() as i128}else{index};
