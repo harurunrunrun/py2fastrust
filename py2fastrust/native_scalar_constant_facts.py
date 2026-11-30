@@ -179,7 +179,10 @@ class Graph:
                                'FloorDiv':operator.floordiv,'Mod':operator.mod,
                                'BitAnd':operator.and_,'BitOr':operator.or_,'BitXor':operator.xor}.get(rule.operation)
                     if operation is None:return UNKNOWN
-                    result=operation(*args)
+                    if rule.operation in{'FloorDiv','Mod'}and self.policy.bits is not None:
+                        from .native_arithmetic import fold
+                        result=fold(rule.operation,*args)
+                    else:result=operation(*args)
                 if(rule.operation in{'BitAnd','BitOr','BitXor'}
                         and all(value.kind=='bool'for value in values)):
                     return self.literal('bool',bool(result))

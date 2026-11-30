@@ -90,7 +90,7 @@ print(d)
     def test_compiled_numeric_path_updates_the_existing_slot(self):
         source="d={1:4}\nx=int(input())\nd[1]+=x*2\nprint(d)\n"
         for mode in('i64','i128','bigint'):
-            result=transpile(source,TranspileOptions(integer=mode,filename='mapping.py'))
+            result=transpile(source,TranspileOptions(arithmetic="python", integer=mode,filename='mapping.py'))
             self.assertTrue(result.success,result.diagnostics)
             self.assertTrue('.item_mut('in result.rust_source or '.get_mut(&'in result.rust_source)
             self.assertNotIn('enum Instruction',result.rust_source)

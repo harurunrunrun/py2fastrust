@@ -61,7 +61,7 @@ class LexicalClosureSelectionTests(unittest.TestCase):
         self.assertFalse(select_frames(unit).required)
         for integer in('i64','i128','bigint'):
             with patch('py2fastrust.native_classes.try_generate_classes',side_effect=AssertionError('unnecessary lexical frame path')),patch('py2fastrust.codegen.generate',side_effect=AssertionError('VM fallback')):
-                result=transpile(source,TranspileOptions(integer=integer,filename=unit.filename))
+                result=transpile(source,TranspileOptions(arithmetic="python", integer=integer,filename=unit.filename))
             self.assertTrue(result.success,result.diagnostics)
             self.assertEqual(result.backend,'native')
 
@@ -81,7 +81,7 @@ class LexicalClosureExecutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='pytors-lexical-')as directory:
             for integer in('i64','i128','bigint'):
                 with patch('py2fastrust.codegen.generate',side_effect=AssertionError('VM fallback')):
-                    result=transpile(source,TranspileOptions(integer=integer,filename=filename))
+                    result=transpile(source,TranspileOptions(arithmetic="python", integer=integer,filename=filename))
                 self.assertTrue(result.success,result.diagnostics)
                 self.assertEqual(result.backend,'native')
                 if require_environment:self.assertIn('ClassLexicalEnvironment',result.rust_source)

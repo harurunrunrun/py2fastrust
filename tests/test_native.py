@@ -30,7 +30,7 @@ class NativeTests(unittest.TestCase):
 
     def compile(self, source, integer="i64"):
         with patch("py2fastrust.codegen.generate", side_effect=AssertionError("general backend entered")):
-            result = transpile(source, TranspileOptions(filename="native_input.py", integer=integer,
+            result = transpile(source, TranspileOptions(arithmetic="python", filename="native_input.py", integer=integer,
                                                        string_mode=self.string_mode, license="none"))
         self.assertTrue(result.success, result.diagnostics)
         self.assertEqual(result.backend, "native")
@@ -68,7 +68,7 @@ class NativeTests(unittest.TestCase):
                         self.differential(source, ("", "0\n", "1\n0\n", "3\n0\n"))
                 else:
                     with patch("py2fastrust.codegen.generate", side_effect=AssertionError("general backend entered")):
-                        result = transpile(source, TranspileOptions(filename="boundary.py", license="none"))
+                        result = transpile(source, TranspileOptions(arithmetic="python", filename="boundary.py", license="none"))
                     if result.success:
                         # A former boundary that now converts must behave like CPython.
                         self.differential(source, ("", "0\n", "1\n0\n", "3\n0\n"))
@@ -572,7 +572,7 @@ solve()
         result = transpile(source)
         self.assertTrue(result.success, result.diagnostics)
         self.assertEqual(result.backend, "native")
-        self.assertEqual(transpile(source, TranspileOptions(optimize=False)).backend, "native")
+        self.assertEqual(transpile(source, TranspileOptions(arithmetic="python", optimize=False)).backend, "native")
 
     def test_guarded_entry_wrapper_with_docstrings_and_arrays(self):
         source = '''

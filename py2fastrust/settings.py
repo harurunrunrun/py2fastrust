@@ -34,6 +34,9 @@ def add_conversion_arguments(parser, *, defaults=True):
     default = {} if defaults else {"default": argparse.SUPPRESS}
     parser.add_argument("--int", dest="integer", choices=("i64", "i128", "bigint"),
                         **({"default": "i64"} if defaults else default))
+    parser.add_argument("--arith", dest="arithmetic", choices=("rust", "python"),
+                        help="integer // and % semantics in i64/i128 modes (default: rust truncation; python floors)",
+                        **({"default": "rust"} if defaults else default))
     parser.add_argument("--string-mode", choices=("ascii", "unicode"),
                         help="string indexing model (default: ascii)",
                         **({"default": "ascii"} if defaults else default))
@@ -85,7 +88,7 @@ def source_directives(source, filename):
 
 
 def apply_source_options(options, values):
-    updates = {key: values[key] for key in ("integer", "license", "optimize", "string_mode") if key in values}
+    updates = {key: values[key] for key in ("integer", "license", "optimize", "string_mode", "arithmetic") if key in values}
     base = Path(options.filename).resolve().parent
     if "module_path" in values:
         updates["module_paths"] = tuple(path if path.is_absolute() else base / path

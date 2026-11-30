@@ -15,9 +15,10 @@ const { createConverter } = await import(`data:text/javascript;base64,${Buffer.f
 const metadata = {
   integer_modes: ['i64', 'i128', 'bigint'],
   string_modes: ['ascii', 'unicode'],
+  arithmetic_modes: ['rust', 'python'],
   licenses: licenseFiles.filter((name) => name.endsWith('.txt') && name !== 'NOTICE.txt')
     .map((name) => name.slice(0, -4)).sort(),
-  defaults: { integer: 'i64', string_mode: 'ascii', license: 'CC0-1.0', optimize: true },
+  defaults: { integer: 'i64', string_mode: 'ascii', arithmetic: 'rust', license: 'CC0-1.0', optimize: true },
 };
 
 class Element {
@@ -62,6 +63,7 @@ class FakeDocument {
     this.getElementById('source').value = 'print(1 + 2)\n';
     this.getElementById('integer').value = 'i64';
     this.getElementById('string-mode').value = 'ascii';
+    this.getElementById('arithmetic').value = 'rust';
     this.getElementById('license').value = 'CC0-1.0';
     this.getElementById('optimize').checked = true;
   }
@@ -148,7 +150,7 @@ test('only the integer option is shown until advanced options are opened', () =>
   assert.match(details[1], /\bid="advanced-options"/);
   assert.doesNotMatch(details[1], /\bopen(?:\s|=|$)/, 'Advanced options must start closed.');
   assert.match(details[2], /<summary>Advanced options<\/summary>/);
-  for (const id of ['string-mode', 'license', 'optimize']) {
+  for (const id of ['string-mode', 'arithmetic', 'license', 'optimize']) {
     assert.match(details[2], new RegExp(`\\bid="${id}"`), `${id} must be inside advanced options.`);
   }
   assert.doesNotMatch(details[2], /\bid="(?:integer|convert)"/);
@@ -159,7 +161,7 @@ test('only the integer option is shown until advanced options are opened', () =>
   const ui = setup();
   ui.submit();
   assert.deepEqual(ui.workers[0].messages.at(-1).options, {
-    integer: 'i64', string_mode: 'ascii', license: 'CC0-1.0', optimize: true,
+    integer: 'i64', string_mode: 'ascii', arithmetic: 'rust', license: 'CC0-1.0', optimize: true,
   }, 'The closed advanced section must retain the converter defaults.');
 });
 
@@ -192,12 +194,13 @@ test('sends source as data, blocks duplicate submissions, and reuses its worker'
   ui.element('source').emit('input');
   ui.element('integer').value = 'i128';
   ui.element('string-mode').value = 'unicode';
+  ui.element('arithmetic').value = 'python';
   ui.element('license').value = 'MIT';
   ui.element('optimize').checked = false;
   assert.equal(ui.submit().defaultPrevented, true);
   assert.deepEqual(worker.messages[1], {
     id: 2, type: 'convert', source,
-    options: { integer: 'i128', string_mode: 'unicode', license: 'MIT', optimize: false },
+    options: { integer: 'i128', string_mode: 'unicode', arithmetic: 'python', license: 'MIT', optimize: false },
   });
   ui.submit();
   assert.equal(worker.messages.length, 2);
@@ -215,7 +218,7 @@ test('sends source as data, blocks duplicate submissions, and reuses its worker'
 });
 
 test('ignores a result after source or options change and identifies previous output', () => {
-  for (const changed of ['source', 'integer', 'string-mode', 'license', 'optimize']) {
+  for (const changed of ['source', 'integer', 'string-mode', 'arithmetic', 'license', 'optimize']) {
     const ui = setup();
     ui.submit();
     ui.result('previous output');
@@ -223,7 +226,8 @@ test('ignores a result after source or options change and identifies previous ou
     const control = ui.element(changed);
     if (changed === 'source') control.value = 'print(42)\n';
     else if (changed === 'optimize') control.checked = false;
-    else control.value = changed === 'integer' ? 'bigint' : changed === 'string-mode' ? 'unicode' : 'MIT';
+    else control.value = changed === 'integer' ? 'bigint' : changed === 'string-mode' ? 'unicode'
+      : changed === 'arithmetic' ? 'python' : 'MIT';
     control.emit(changed === 'source' ? 'input' : 'change');
     ui.result('outdated output');
     assert.equal(ui.element('output').value, 'previous output', changed);

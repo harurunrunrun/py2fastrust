@@ -145,7 +145,7 @@ class NativeDivmodTests(unittest.TestCase):
         for name,modes in (('tuple_result_identity',('i64','i128','bigint')),('mixed_float',('bigint',))):
             for mode in modes:
                 with self.subTest(name=name,mode=mode):
-                    result=transpile(CASES[name],TranspileOptions(integer=mode,filename='divmod_protocol.py'))
+                    result=transpile(CASES[name],TranspileOptions(arithmetic="python", integer=mode,filename='divmod_protocol.py'))
                     self.assertFalse(result.success)
                     self.assertEqual(result.diagnostics[0].code,'E006')
                     self.assertGreater(result.diagnostics[0].line,0)

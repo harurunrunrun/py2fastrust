@@ -16,6 +16,14 @@ def code(emitter, operator, left, right, divisor, *, narrow=False):
     if narrow:a=f'({a}) as i64'
     remainder = 'class_divisor_remainder'
     adjustment = f'{remainder}!=0&&({remainder}<0)!=({literal}<0)'
+    from .native_arithmetic import rust
+    if rust():
+        # Truncating division needs no sign correction.
+        operation = 'wrapping_rem' if isinstance(operator, ast.Mod) else 'wrapping_div'
+        result = f'class_dividend.{operation}({literal})'
+        if narrow:result = f'({result}) as NativeInt'
+        return (f'{{let class_dividend={a};let class_checked_divisor={b};'
+                f'let _=class_checked_divisor;{result}}}')
     if isinstance(operator, ast.Mod):
         result = f'if {adjustment}{{{remainder}.wrapping_add({literal})}}else{{{remainder}}}'
     else:
@@ -64,6 +72,17 @@ def module_constant(unit, node):
     except (KeyError, AttributeError):return None
     if reads.get(ordinal) != 0:return None
     return table.get(_binding_name(unit, node))
+
+
+def prelude_length(unit):
+    """How many leading main-module statements cannot run user code."""
+    if unit is None or not hasattr(unit, 'bindings'):return 0
+    cached = _MODULE_CONSTANTS.get(id(unit))
+    if cached is None or cached[0] is not unit:
+        cached = (unit, *_module_constants(unit))
+        _MODULE_CONSTANTS.clear()
+        _MODULE_CONSTANTS[id(unit)] = cached
+    return cached[4]
 
 
 def settled_module_function(unit, node):

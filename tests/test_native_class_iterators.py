@@ -287,7 +287,7 @@ class IteratorExecutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='pytors-iterator-')as directory:
             for mode in ('i64','i128','bigint'):
                 with patch('py2fastrust.codegen.generate',side_effect=AssertionError('VM backend used')):
-                    result=transpile(source,TranspileOptions(integer=mode,filename=filename,license='none',
+                    result=transpile(source,TranspileOptions(arithmetic="python",integer=mode,filename=filename,license='none',
                         string_mode='unicode'if name.startswith('unicode')else'ascii'))
                 self.assertTrue(result.success,result.diagnostics)
                 self.assertEqual(result.backend,'native')

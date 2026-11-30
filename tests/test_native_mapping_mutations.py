@@ -40,7 +40,7 @@ except BaseException as error:
                     selected=[execute(source,mode,data)for data in inputs]
                 else:selected=references
                 with patch('py2fastrust.codegen.generate',side_effect=AssertionError('VM selected')):
-                    result=transpile(source,TranspileOptions(integer=mode,filename='mapping.py',optimize=optimize))
+                    result=transpile(source,TranspileOptions(arithmetic="python",integer=mode,filename='mapping.py',optimize=optimize))
                 self.assertTrue(result.success,result.diagnostics)
                 self.assertLess(len(result.rust_source.encode()),512*1024)
                 path=Path(directory)/(mode+'.rs');path.write_text(result.rust_source)
@@ -242,7 +242,7 @@ print(erase(int(input())))
 '''
         self.compare(source,('0\n','1\n','50\n','2000\n'))
         for mode in('i64','i128','bigint'):
-            result=transpile(source,TranspileOptions(integer=mode))
+            result=transpile(source,TranspileOptions(arithmetic="python",integer=mode))
             self.assertTrue(result.success,result.diagnostics)
             self.assertIn('struct NativeOrderedEntries',result.rust_source)
             self.assertNotIn('index.values_mut()',result.rust_source)

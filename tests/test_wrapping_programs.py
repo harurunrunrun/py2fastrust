@@ -313,7 +313,7 @@ class WrappingProgramTests(unittest.TestCase):
         cls.binaries = {}
         root = Path(cls.directory.name)
         for integer in ("i64", "i128", "bigint"):
-            result = transpile(aot_driver(), TranspileOptions(integer=integer, optimize=False))
+            result = transpile(aot_driver(), TranspileOptions(arithmetic="python", integer=integer, optimize=False))
             if not result.success:
                 raise AssertionError("\n".join(map(str, result.diagnostics)))
             # The AOT backend was removed; transpile() must now produce direct native Rust.

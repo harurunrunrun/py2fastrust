@@ -112,7 +112,7 @@ class IntegerMappingFoldProofTests(unittest.TestCase):
             with patch.object(native_typed_continuations, 'prepare', capture):
                 # A class keeps this program on the framed path whose fold registry is inspected.
                 result = transpile('class FrameMarker:\n pass\n' + SOURCES['function_local_containers'],
-                                   TranspileOptions(filename=filename, license='none'))
+                                   TranspileOptions(arithmetic="python", filename=filename, license='none'))
             self.assertTrue(result.success, result.diagnostics)
         first, second = models[0], models[-1]
         self.assertIsNot(first, second)
@@ -127,7 +127,7 @@ class IntegerMappingFoldProofTests(unittest.TestCase):
     def test_non_integer_protocol_controls_remain_positioned_diagnostics(self):
         for name in ('invalid_string_start', 'float_fold_control',
                      'non_integer_value_control', 'non_integer_key_control'):
-            result = transpile(SOURCES[name], TranspileOptions(filename='unsupported.py', license='none'))
+            result = transpile(SOURCES[name], TranspileOptions(arithmetic="python", filename='unsupported.py', license='none'))
             self.assertFalse(result.success, name)
             self.assertTrue(result.diagnostics, name)
             self.assertTrue(all(item.line > 0 for item in result.diagnostics), name)
@@ -156,7 +156,7 @@ class IntegerMappingFoldExecutionTests(unittest.TestCase):
                         selected.append(code)
                     return code
                 with patch.object(folds, 'emit', capture):
-                    result = transpile(source, TranspileOptions(integer=integer, filename='folds.py', license='none'))
+                    result = transpile(source, TranspileOptions(arithmetic="python", integer=integer, filename='folds.py', license='none'))
                 self.assertTrue(result.success, result.diagnostics)
                 # function_local_containers is now lowered by another direct path (stale routing), so the fold is optional there.
                 if folded:

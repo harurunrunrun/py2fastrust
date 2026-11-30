@@ -16,7 +16,7 @@ from py2fastrust import TranspileOptions, transpile
 class NativeClassTests(unittest.TestCase):
     def compile(self, source, mode="i64", optimize=True):
         with patch("py2fastrust.codegen.generate", side_effect=AssertionError("general codegen entered")):
-            result = transpile(source, TranspileOptions(integer=mode, filename="classes.py", optimize=optimize))
+            result = transpile(source, TranspileOptions(arithmetic="python", integer=mode, filename="classes.py", optimize=optimize))
         self.assertTrue(result.success, result.diagnostics)
         self.assertEqual(result.backend, "native")
         for marker in ("enum Value", "enum Op", "struct Runtime", "fn step(", "struct PegParser"):
@@ -293,7 +293,7 @@ class NativeClassProofTests(unittest.TestCase):
         source="class Item:\n def __init__(self):self.child=self\nprint(Item())\n"
         for mode in ("i64","i128","bigint"):
             with self.subTest(mode=mode):
-                result=transpile(source,TranspileOptions(integer=mode,filename="proof.py"))
+                result=transpile(source,TranspileOptions(arithmetic="python",integer=mode,filename="proof.py"))
                 self.assertTrue(result.success,result.diagnostics)
                 self.assertEqual(result.backend,"native")
 

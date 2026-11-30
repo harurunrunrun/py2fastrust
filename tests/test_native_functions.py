@@ -32,7 +32,7 @@ class NativeFunctionTests(unittest.TestCase):
         unit = build_program(source, "native_functions.py").main
         selection = select_frames(unit)
         with patch("py2fastrust.codegen.generate", side_effect=AssertionError("VM fallback")):
-            result = transpile(source, TranspileOptions(integer=integer, filename=unit.filename))
+            result = transpile(source, TranspileOptions(arithmetic="python", integer=integer, filename=unit.filename))
         self.assertTrue(result.success, result.diagnostics)
         self.assertEqual(result.backend, "native")
         rust = result.rust_source
@@ -207,7 +207,7 @@ print(accumulate(int(input()),int(input()),int(input())))
         for source in programs:
             converted_or_positioned(self, source + "\n", ("1\n",))
         source = "def f(x): return x\ng=f\nprint(g(1))"
-        result = transpile(source, TranspileOptions())
+        result = transpile(source, TranspileOptions(arithmetic="python"))
         self.assertTrue(result.success)
         self.assertEqual(result.backend, "native")
 
@@ -250,7 +250,7 @@ print(accumulate(int(input()),int(input()),int(input())))
     def test_bigint_scalar_functions_use_native_rust(self):
         source = "def f(x): return x*x\nprint(f(1<<256))"
         self.assertIsNotNone(try_generate_native(source, "big.py", "bigint"))
-        result = transpile(source, TranspileOptions(integer="bigint"))
+        result = transpile(source, TranspileOptions(arithmetic="python", integer="bigint"))
         self.assertTrue(result.success)
         self.assertEqual(result.backend, "native")
 

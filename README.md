@@ -45,6 +45,19 @@ pytors main.py -o main.rs --int bigint
 
 In `i64` and `i128` modes, integer literals, conversions, and arithmetic results wrap to the selected signed width.
 Use `--int bigint` when you need Python's arbitrary-precision integer behavior.
+
+The arithmetic option selects the semantics of integer `//`, `%`, and `divmod` in `i64` and `i128` modes:
+
+```bash
+pytors main.py -o main.rs --arith rust    # default
+pytors main.py -o main.rs --arith python
+```
+
+`rust` uses Rust's truncating division: the quotient rounds toward zero and the remainder takes the
+dividend's sign, so `-7 // 2` is `-3` and `-7 % 2` is `-1`. It needs no sign correction and lets Rust
+optimize constant divisors directly. `python` keeps Python's floor division, where `-7 // 2` is `-4`
+and `-7 % 2` is `1`. Both modes agree whenever the operands have the same sign. `bigint` mode always
+uses Python semantics, and the generated header records the selected arithmetic.
 The generated file includes the BigInt runtime, so Cargo and additional crates are unnecessary.
 Range termination, indices, and allocation sizes use separate checked calculations.
 
@@ -85,7 +98,7 @@ Source options take precedence over command-line and Python API settings.
 The parser reads blank lines and comments, including shebang and encoding comments,
 and stops at the first Python statement. Later directives have no effect.
 
-Allowed options are `--int`, `--string-mode`, `--license`, `--module-path`, `--include-module`,
+Allowed options are `--int`, `--arith`, `--string-mode`, `--license`, `--module-path`, `--include-module`,
 `--no-optimize`, `--optimize`, `-o`/`--output`, and `--check`.
 Input filenames, help, and version options are not accepted in directives.
 If a scalar option appears more than once, the last value wins.

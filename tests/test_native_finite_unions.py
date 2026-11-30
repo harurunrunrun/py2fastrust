@@ -29,7 +29,7 @@ class FiniteTypeTests(unittest.TestCase):
 class FiniteUnionTests(unittest.TestCase):
     def compare(self,source,inputs=("0\n","1\n","4\n"),*,release=True):
         for integer in ("i64","i128","bigint"):
-            result=transpile(source,TranspileOptions(integer=integer,filename="finite.py"))
+            result=transpile(source,TranspileOptions(arithmetic="python", integer=integer,filename="finite.py"))
             self.assertTrue(result.success,result.diagnostics)
             self.assertEqual(result.backend,"native")
             self.assertNotIn("enum Value",result.rust_source)

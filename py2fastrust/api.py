@@ -20,6 +20,7 @@ class TranspileOptions:
     optimize: bool = True
     license: str = "CC0-1.0"
     string_mode: str = "ascii"
+    arithmetic: str = "rust"
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,9 @@ def transpile(source: str, options: TranspileOptions | None = None) -> Transpile
         options = apply_source_options(options, source_directives(source, options.filename))
         if options.integer not in {"i64", "i128", "bigint"}:
             return TranspileResult(None, (Diagnostic("integer must be i64, i128, or bigint", options.filename, code="E004"),))
+        from .native_arithmetic import MODES
+        if options.arithmetic not in MODES:
+            return TranspileResult(None, (Diagnostic("arithmetic must be rust or python", options.filename, code="E004"),))
         if options.string_mode not in ("ascii", "unicode"):
             return TranspileResult(None, (Diagnostic("string_mode must be ascii or unicode", options.filename, code="E004"),))
         if options.string_mode == "ascii" and _non_ascii_text_literal(source):
@@ -58,14 +62,17 @@ def transpile(source: str, options: TranspileOptions | None = None) -> Transpile
                 "Cannot lower --include-module: prebundled runtime module lookup for compile/eval/exec is not implemented for the requested modules (" + ", ".join(options.include_modules) + "). Fixed-name source imports use static linking without this option.",
                 options.filename, code="E006"),))
         diagnostics = []
-        if linked:
-            native=generate_linked(program,options.integer,prune_output=options.optimize,
-                                   diagnostic_out=diagnostics,string_mode=options.string_mode)
-        else:
-            native = try_generate_native(source, options.filename, options.integer,
-                                         unit=program.main,
-                                         prune_output=options.optimize, diagnostic_out=diagnostics,
-                                         string_mode=options.string_mode)
+        from .native_arithmetic import selected as arithmetic, apply as apply_arithmetic
+        with arithmetic(options.arithmetic):
+            if linked:
+                native=generate_linked(program,options.integer,prune_output=options.optimize,
+                                       diagnostic_out=diagnostics,string_mode=options.string_mode)
+            else:
+                native = try_generate_native(source, options.filename, options.integer,
+                                             unit=program.main,
+                                             prune_output=options.optimize, diagnostic_out=diagnostics,
+                                             string_mode=options.string_mode)
+            native = apply_arithmetic(native, options.integer)
         if native is None:
             return TranspileResult(None, tuple(diagnostics) or (Diagnostic(
                 "Cannot lower program analysis: native generation returned without a supported operation/storage path or a specific rejection context.",

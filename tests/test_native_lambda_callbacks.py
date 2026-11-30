@@ -39,7 +39,7 @@ class NativeLambdaCallbackTests(unittest.TestCase):
         references = [subprocess.run([sys.executable, "-I", "-c", source],
                       input=data, text=True, capture_output=True, timeout=10) for data in inputs]
         for mode in ("i64", "i128", "bigint"):
-            result = transpile(source, TranspileOptions(integer=mode, filename="callback.py"))
+            result = transpile(source, TranspileOptions(arithmetic="python", integer=mode, filename="callback.py"))
             self.assertTrue(result.success, result.diagnostics)
             self.assertEqual(result.backend, "native")
             for optimize in (False, True):

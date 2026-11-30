@@ -25,7 +25,7 @@ class NativeStdioTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def compile(self,source,mode,release=True,string_mode="ascii"):
-        result=transpile(source,TranspileOptions(integer=mode,filename="stdio.py",string_mode=string_mode))
+        result=transpile(source,TranspileOptions(arithmetic="python",integer=mode,filename="stdio.py",string_mode=string_mode))
         self.assertTrue(result.success,result.diagnostics)
         self.assertEqual(result.backend,"native")
         self.assertLess(len(result.rust_source.encode()),512*1024)
@@ -241,7 +241,7 @@ print(*A)
         for source in programs:
             for mode in ("i64","i128","bigint"):
                 with self.subTest(source=source,mode=mode):
-                    result=transpile(source,TranspileOptions(integer=mode,filename="missing.py"))
+                    result=transpile(source,TranspileOptions(arithmetic="python",integer=mode,filename="missing.py"))
                     self.assertFalse(result.success)
                     self.assertIsNone(result.rust_source)
                     self.assertEqual(result.diagnostics[0].code,"E006")

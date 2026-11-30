@@ -35,7 +35,7 @@ class NativeIteratorReductionTests(unittest.TestCase):
 
     def compile(self, source, mode="i64", release=True, prune=True, string_mode="ascii"):
         source = textwrap.dedent(source)
-        result = transpile(source, TranspileOptions(integer=mode, filename="case.py", optimize=prune,
+        result = transpile(source, TranspileOptions(arithmetic="python", integer=mode, filename="case.py", optimize=prune,
                                                    string_mode=string_mode))
         self.assertTrue(result.success, result.diagnostics)
         self.assertEqual(result.backend, "native", source)

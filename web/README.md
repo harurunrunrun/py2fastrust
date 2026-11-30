@@ -12,8 +12,9 @@ Leading `# pytors:` or `# py2fastrust:` directives take precedence over the
 selected options, as they do in the core API. The worker supplies the available
 integer modes, string modes and license identifiers from the installed package.
 Strings default to ASCII; choose Unicode for Python character indexing on
-non-ASCII text. Source directives such as `# pytors: --string-mode unicode`
-override the selector.
+non-ASCII text. Arithmetic defaults to Rust's truncating `//` and `%`; choose
+Python for floor division. Source directives such as `# pytors: --string-mode unicode`
+override the selectors.
 
 The status below the editors reports loading, readiness, conversion, or failure.
 Diagnostics include the filename and available line/column positions. **Cancel**

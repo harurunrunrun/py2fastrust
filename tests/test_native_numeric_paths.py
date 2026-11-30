@@ -150,7 +150,7 @@ class NativeNumericPathTests(unittest.TestCase):
         expected = subprocess.run([sys.executable, '-I', '-c', source], text=True, capture_output=True, timeout=10)
         for mode in ('i128', 'bigint'):
             with self.subTest(mode=mode):
-                result = transpile(source, TranspileOptions(integer=mode, filename='wide.py'))
+                result = transpile(source, TranspileOptions(arithmetic="python", integer=mode, filename='wide.py'))
                 self.assertTrue(result.success, result.diagnostics)
                 with tempfile.TemporaryDirectory() as folder:
                     path = Path(folder) / 'wide.rs'
@@ -163,17 +163,17 @@ class NativeNumericPathTests(unittest.TestCase):
                 self.assertEqual(actual.stdout, expected.stdout)
 
     def test_settled_constant_is_a_literal_and_rebound_is_not(self):
-        settled = transpile(CASES['settled_constant_in_methods'], TranspileOptions(integer='i64'))
+        settled = transpile(CASES['settled_constant_in_methods'], TranspileOptions(arithmetic="python", integer='i64'))
         self.assertTrue(settled.success, settled.diagnostics)
         self.assertNotIn("name 'MOD' is not defined", settled.rust_source)
         for name in ('rebound_constant_stays_dynamic', 'constant_read_before_binding'):
-            result = transpile(CASES[name], TranspileOptions(integer='i64'))
+            result = transpile(CASES[name], TranspileOptions(arithmetic="python", integer='i64'))
             self.assertTrue(result.success, result.diagnostics)
             self.assertIn("is not defined", result.rust_source)
 
     def test_namespace_writers_disable_constant_folding(self):
         source = 'MOD = 5\ndef f():\n    return MOD\nglobals()["MOD"] = 9\nprint(f())\n'
-        result = transpile(source, TranspileOptions(integer='i64'))
+        result = transpile(source, TranspileOptions(arithmetic="python", integer='i64'))
         if result.success:
             self.assertIn("is not defined", result.rust_source)
         else:

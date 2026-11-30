@@ -146,7 +146,7 @@ class BoundedRemainderSourceTests(unittest.TestCase):
     differential = stdio_tests.NativeStdioTests.differential
 
     def check(self, source, inputs, *, narrow):
-        result = transpile(source, TranspileOptions(integer='i128', filename='bounded.py', license='none'))
+        result = transpile(source, TranspileOptions(arithmetic="python", integer='i128', filename='bounded.py', license='none'))
         self.assertTrue(result.success, result.diagnostics)
         self.assertEqual(result.backend, 'native')
         self.assertEqual('wrapping_rem((97_i64))' in result.rust_source or
@@ -260,7 +260,7 @@ if n > 1267650600228229401496703205376:
  return 0
 return n*1125899906842624%97''')
         value = (1 << 99) + 123
-        result = transpile(source, TranspileOptions(integer='i128', license='none'))
+        result = transpile(source, TranspileOptions(arithmetic="python", integer='i128', license='none'))
         self.assertTrue(result.success, result.diagnostics)
         self.assertNotIn('wrapping_rem((97_i64))', result.rust_source)
         wrapped = (value * (1 << 50)) % (1 << 128)
@@ -303,7 +303,7 @@ class GuardWriterExecutionTests(unittest.TestCase):
     differential = stdio_tests.NativeStdioTests.differential
 
     def check(self, source, inputs=(b'1\n', b'100\n'), *, narrow=False):
-        result = transpile(source, TranspileOptions(integer='i128', filename='peer_case.py', license='none'))
+        result = transpile(source, TranspileOptions(arithmetic="python", integer='i128', filename='peer_case.py', license='none'))
         self.assertTrue(result.success, result.diagnostics)
         self.assertEqual('wrapping_rem((998244353_i64))' in result.rust_source, narrow)
         self.differential(source, inputs, modes=('i128',), profiles=(False, True))

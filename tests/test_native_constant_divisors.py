@@ -24,7 +24,7 @@ class ConstantDivisorProofs(unittest.TestCase):
     def test_fixed_width_frame_uses_facts_without_erasing_reads(self):
         for divisor in (97, -97, 1, -1, True):
             for mode in ('i64', 'i128'):
-                result = transpile(source(divisor), TranspileOptions(integer=mode, license='none'))
+                result = transpile(source(divisor), TranspileOptions(arithmetic="python", integer=mode, license='none'))
                 self.assertTrue(result.success, result.diagnostics)
                 self.assertIn('let class_checked_divisor=', result.rust_source)
                 # The never-rebound closure divisor may be read as a proved
@@ -34,16 +34,16 @@ class ConstantDivisorProofs(unittest.TestCase):
 
     def test_plain_integer_expressions_use_the_same_lowering(self):
         for mode in ('i64', 'i128'):
-            result = transpile('value=int(input())\nprint(value%97,value//-97)\n', TranspileOptions(integer=mode, license='none'))
+            result = transpile('value=int(input())\nprint(value%97,value//-97)\n', TranspileOptions(arithmetic="python", integer=mode, license='none'))
             self.assertTrue(result.success, result.diagnostics)
             self.assertEqual(result.rust_source.count('let class_checked_divisor='), 2)
 
     def test_zero_and_unknown_divisors_keep_checked_division(self):
         for divisor in (0, False):
-            result = transpile(source(divisor), TranspileOptions(license='none'))
+            result = transpile(source(divisor), TranspileOptions(arithmetic="python", license='none'))
             self.assertTrue(result.success, result.diagnostics)
             self.assertNotIn('let class_checked_divisor=', result.rust_source)
-        result = transpile(source(97).replace('divisor=97', 'divisor=int(input())'), TranspileOptions(license='none'))
+        result = transpile(source(97).replace('divisor=97', 'divisor=int(input())'), TranspileOptions(arithmetic="python", license='none'))
         self.assertTrue(result.success, result.diagnostics)
         self.assertNotIn('let class_checked_divisor=', result.rust_source)
 
@@ -74,7 +74,7 @@ class ConstantDivisorExecution(unittest.TestCase):
                 program = source(divisor)
                 for mode in ('i64','i128','bigint'):
                     references = [execute(program, mode, data) for data in inputs]
-                    result = transpile(program, TranspileOptions(integer=mode, license='none'))
+                    result = transpile(program, TranspileOptions(arithmetic="python", integer=mode, license='none'))
                     self.assertTrue(result.success, result.diagnostics)
                     rust = Path(directory)/'width.rs'
                     rust.write_text(result.rust_source)

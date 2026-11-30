@@ -17,7 +17,7 @@ class RuntimeTests(unittest.TestCase):
         source = textwrap.dedent(source)
         with tempfile.TemporaryDirectory(prefix="py2fastrust-test-") as directory:
             root = Path(directory)
-            options = TranspileOptions(integer=integer, filename="case.py", optimize=False)
+            options = TranspileOptions(arithmetic="python", integer=integer, filename="case.py", optimize=False)
             result = transpile(source, options)
             self.assertTrue(result.success, "\n".join(map(str, result.diagnostics)))
             target = root / "main.rs"

@@ -31,7 +31,7 @@ def main(argv=None):
         directives = source_directives(source, str(args.source))
         options = TranspileOptions(args.integer, str(args.source), tuple(args.module_path or ()) or (args.source.resolve().parent,),
                                    tuple(args.include_module or ()), args.optimize, args.license,
-                                   string_mode=args.string_mode)
+                                   string_mode=args.string_mode, arithmetic=args.arithmetic)
         result = transpile(source, options)
         if not result.success:
             for diagnostic in result.diagnostics:

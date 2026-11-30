@@ -239,7 +239,7 @@ class ScalarHeapSourceTests(unittest.TestCase):
         def record(model):
             prepare(model);records.append(model.scalar_heap_constants)
         with patch.object(heaps,'prepare',record):
-            result=transpile(source,TranspileOptions(integer=mode,license='none'))
+            result=transpile(source,TranspileOptions(arithmetic="python", integer=mode,license='none'))
         self.assertTrue(result.success,result.diagnostics)
         self.assertEqual(len(records),1)
         return result,records[0]

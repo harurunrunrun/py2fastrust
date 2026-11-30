@@ -15,7 +15,7 @@ from wrapping_reference import execute
 class NativeUnionTests(unittest.TestCase):
     def compare(self, source, inputs=("0\n", "1\n", "2\n", "5\n"), *, wrapping=False):
         for integer in ("i64", "i128"):
-            result = transpile(source, TranspileOptions(integer=integer, filename="union.py"))
+            result = transpile(source, TranspileOptions(arithmetic="python", integer=integer, filename="union.py"))
             self.assertTrue(result.success, result.diagnostics)
             self.assertEqual(result.backend, "native", source)
             self.assertTrue("enum NativeScalar" in result.rust_source)

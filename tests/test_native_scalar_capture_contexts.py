@@ -78,7 +78,7 @@ class ScalarCaptureProofs(unittest.TestCase):
             self.assertEqual(before, ast.dump(model.unit.tree, include_attributes=True))
             observed.extend((plan, effects.summary(model, plan)) for plan in model.plans)
         with patch.object(effects, 'prepare', prepare):
-            result = transpile(source, TranspileOptions(license='none'))
+            result = transpile(source, TranspileOptions(arithmetic="python", license='none'))
         self.assertTrue(result.success, result.diagnostics)
         summary = [summary for plan, summary in observed if getattr(plan.node, 'name', None) == 'calculate']
         self.assertTrue(summary)
@@ -93,7 +93,7 @@ class ScalarCaptureProofs(unittest.TestCase):
             original(model)
             observed.extend((model,plan)for plan in model.plans)
         with patch.object(effects,'prepare',prepare):
-            result=transpile(CASES['live_nonlocal_divisor'][0],TranspileOptions(license='none'))
+            result=transpile(CASES['live_nonlocal_divisor'][0],TranspileOptions(arithmetic="python", license='none'))
         self.assertTrue(result.success,result.diagnostics)
         plans=[(model,plan)for model,plan in observed if getattr(plan.node,'name',None)=='calculate']
         self.assertTrue(plans)
@@ -103,7 +103,7 @@ class ScalarCaptureProofs(unittest.TestCase):
         observed.clear()
         source='def factory():\n modulus=97\n def calculate(value):return abs(value)%modulus\n return calculate\nprint(factory()(-123))\n'
         with patch.object(effects,'prepare',prepare):
-            retained=transpile(source,TranspileOptions(license='none'))
+            retained=transpile(source,TranspileOptions(arithmetic="python", license='none'))
         self.assertTrue(retained.success,retained.diagnostics)
         for model,plan in observed:
             if getattr(plan.node,'name',None)=='calculate':self.assertFalse(effects.borrowed_parent(model,plan))
@@ -111,7 +111,7 @@ class ScalarCaptureProofs(unittest.TestCase):
     def test_constant_value_facts_do_not_remove_the_real_presence_check(self):
         source = CASES['constant_missing_capture'][0]
         for mode in ('i64', 'i128', 'bigint'):
-            result = transpile(source, TranspileOptions(license='none', integer=mode))
+            result = transpile(source, TranspileOptions(arithmetic="python", license='none', integer=mode))
             self.assertTrue(result.success, result.diagnostics)
             self.assertIn('class_lexical_get_', result.rust_source)
             self.assertIn("cannot access free variable 'modulus'", result.rust_source)

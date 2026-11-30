@@ -1261,8 +1261,9 @@ class _Generator:
                 if isinstance(operator, ast.Add): constant = x + y
                 elif isinstance(operator, ast.Sub): constant = x - y
                 elif isinstance(operator, ast.Mult): constant = x * y
-                elif isinstance(operator, ast.FloorDiv): constant = x // y
-                elif isinstance(operator, ast.Mod): constant = x % y
+                elif isinstance(operator, (ast.FloorDiv, ast.Mod)):
+                    from .native_arithmetic import fold
+                    constant = fold(type(operator).__name__, x, y)
                 elif isinstance(operator, ast.BitAnd): constant = x & y
                 elif isinstance(operator, ast.BitOr): constant = x | y
                 elif isinstance(operator, ast.BitXor): constant = x ^ y

@@ -25,6 +25,7 @@ def add_header(rust, source, options, backend):
         "Transpilation does not use generative AI.\n"
         f"Integer mode: {options.integer}.\n"
         f"String mode: {options.string_mode}.\n"
+        f"Arithmetic: {'python' if options.integer == 'bigint' else options.arithmetic}.\n"
         f"Original source SHA-256: {hashlib.sha256(source.encode('utf-8')).hexdigest()}\n\n"
         "If the original Python source specifies a license, that license takes precedence.\n"
         f"{statement}"
