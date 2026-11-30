@@ -121,6 +121,8 @@ class NativeModuleDataTests(unittest.TestCase):
                 result = transpile(CASES['persistent_nodes'], TranspileOptions(integer=mode))
                 self.assertTrue(result.success, result.diagnostics)
                 self.assertIn('class_data_get_', result.rust_source)
+                # Plain statics: no thread-local access or borrow flag per element.
+                self.assertIn('static CLASS_DATA_0:ClassDataCell<', result.rust_source)
                 self.assertNotIn("name 'total' is not defined", result.rust_source)
 
     def test_observed_containers_keep_shared_handles(self):

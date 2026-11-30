@@ -4,8 +4,10 @@ A main-module global qualifies when its single binding is a fresh list or
 array allocation executed before any user code can run, and every read of the
 name anywhere is an element load/store, ``append`` or ``len``. Nothing else can
 observe the container object, so it needs no shared handle, no optional
-namespace slot and no per-read clone. Each helper borrows the vector only for
-its own operation; no user code runs while a borrow is held.
+namespace slot and no per-read clone. Each helper references the vector only
+for its own operation and never calls user code or another helper while the
+reference lives, and generated programs run on a single thread, so a plain
+``static`` needs neither a runtime borrow flag nor thread-local access.
 """
 import ast
 from dataclasses import dataclass
@@ -224,17 +226,23 @@ fn class_data_offset(index:&NativeInt,length:usize)->Option<usize>{
 }
 fn class_data_take<T:Clone>(values:Rc<RefCell<Vec<T>>>)->Vec<T>{
     Rc::try_unwrap(values).map(|cell|cell.into_inner()).unwrap_or_else(|shared|shared.borrow().clone())
-}''']
+}
+struct ClassDataCell<T>(std::cell::UnsafeCell<Vec<T>>);
+// SAFETY: generated programs never share module data across threads.
+unsafe impl<T> Sync for ClassDataCell<T>{}''']
     for item in sorted(data.values(), key=lambda item: item.index):
         k, raw = item.index, item.raw
         noun = 'array' if item.array is not None else 'list'
         pieces.append(
-            f'thread_local!{{static CLASS_DATA_{k}:RefCell<Vec<{raw}>>=const{{RefCell::new(Vec::new())}};}}\n'
-            f'fn class_data_init_{k}(values:Vec<{raw}>){{CLASS_DATA_{k}.with(|data|*data.borrow_mut()=values)}}\n'
-            f'#[inline(always)]fn class_data_get_{k}(index:&NativeInt)->Result<NativeInt,String>{{CLASS_DATA_{k}.with(|data|{{let data=data.borrow();'
-            f'match class_data_offset(index,data.len()){{Some(offset)=>Ok(data[offset] as NativeInt),None=>Err("IndexError: {noun} index out of range".to_owned())}}}})}}\n'
-            f'#[inline(always)]fn class_data_set_{k}(index:&NativeInt,value:{raw})->Result<(),String>{{CLASS_DATA_{k}.with(|data|{{let mut data=data.borrow_mut();'
-            f'match class_data_offset(index,data.len()){{Some(offset)=>{{data[offset]=value;Ok(())}},None=>Err("IndexError: {noun} assignment index out of range".to_owned())}}}})}}\n'
-            f'#[inline(always)]fn class_data_push_{k}(value:{raw}){{CLASS_DATA_{k}.with(|data|data.borrow_mut().push(value))}}\n'
-            f'#[inline(always)]fn class_data_len_{k}()->usize{{CLASS_DATA_{k}.with(|data|data.borrow().len())}}')
+            f'static CLASS_DATA_{k}:ClassDataCell<{raw}>=ClassDataCell(std::cell::UnsafeCell::new(Vec::new()));\n'
+            # SAFETY (all helpers below): generated programs are single-threaded and
+            # each reference is confined to one helper call, which runs no user code
+            # and no other data helper.
+            f'fn class_data_init_{k}(values:Vec<{raw}>){{unsafe{{*CLASS_DATA_{k}.0.get()=values}}}}\n'
+            f'#[inline(always)]fn class_data_get_{k}(index:&NativeInt)->Result<NativeInt,String>{{let data=unsafe{{&*CLASS_DATA_{k}.0.get()}};'
+            f'match class_data_offset(index,data.len()){{Some(offset)=>Ok(data[offset] as NativeInt),None=>Err("IndexError: {noun} index out of range".to_owned())}}}}\n'
+            f'#[inline(always)]fn class_data_set_{k}(index:&NativeInt,value:{raw})->Result<(),String>{{let data=unsafe{{&mut *CLASS_DATA_{k}.0.get()}};'
+            f'match class_data_offset(index,data.len()){{Some(offset)=>{{data[offset]=value;Ok(())}},None=>Err("IndexError: {noun} assignment index out of range".to_owned())}}}}\n'
+            f'#[inline(always)]fn class_data_push_{k}(value:{raw}){{unsafe{{(*CLASS_DATA_{k}.0.get()).push(value)}}}}\n'
+            f'#[inline(always)]fn class_data_len_{k}()->usize{{unsafe{{(*CLASS_DATA_{k}.0.get()).len()}}}}')
     return '\n'.join(pieces)
