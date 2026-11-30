@@ -1,0 +1,133 @@
+"""Settled module containers used only in place keep Python results with direct storage."""
+import shutil
+import unittest
+
+from py2fastrust import transpile, TranspileOptions
+import test_native_lambda_callbacks as helpers
+
+
+CASES = {
+    'persistent_nodes': '''import sys
+from array import array
+MOD = 998244353
+left = array('I', [0])
+right = array('I', [0])
+total = array('I', [0])
+def node(x, y, v):
+    left.append(x)
+    right.append(y)
+    total.append(v % MOD)
+    return len(total) - 1
+def build(values, lo, hi):
+    if hi - lo == 1:
+        return node(0, 0, values[lo])
+    mid = (lo + hi) // 2
+    a = build(values, lo, mid)
+    b = build(values, mid, hi)
+    return node(a, b, total[a] + total[b])
+def point(k, lo, hi, i, v):
+    if hi - lo == 1:
+        return node(0, 0, v)
+    mid = (lo + hi) // 2
+    if i < mid:
+        a = point(left[k], lo, mid, i, v)
+        return node(a, right[k], total[a] + total[right[k]])
+    b = point(right[k], mid, hi, i, v)
+    return node(left[k], b, total[left[k]] + total[b])
+roots = [build([i * 7 % 11 for i in range(16)], 0, 16)]
+for step in range(20):
+    roots.append(point(roots[step // 2], 0, 16, step * 5 % 16, step * 1000003))
+print([total[r] for r in roots], len(total), total[-1], left[-2])
+''',
+    'list_places_and_errors': '''counts = [0] * 5
+history = []
+def bump(i, by):
+    counts[i] += by
+    counts[-1 - i] -= 1
+    history.append(counts[i] * 2)
+    return len(history)
+for i in range(4):
+    bump(i % 5, i + 1)
+print(counts[0], counts[-1], counts[2], len(counts), history[-1], len(history))
+try:
+    bump(9, 1)
+except IndexError as error:
+    print("IndexError", error)
+try:
+    history[100] = 1
+except IndexError as error:
+    print("IndexError", error)
+''',
+    'array_range_errors': '''from array import array
+small = array('B', [1, 2])
+def put(i, v):
+    small[i] = v
+    return small[i]
+print(put(0, 255), put(-1, 7), len(small))
+try:
+    put(1, 256)
+except OverflowError as error:
+    print("OverflowError", error)
+''',
+    'aliased_and_iterated_stay_shared': '''data = [1, 2, 3]
+view = data
+def grow(x):
+    data.append(x)
+    return sum(data)
+seen = [4]
+def scan():
+    out = 0
+    for v in seen:
+        out += v
+    return out
+printed = [5]
+def show():
+    printed.append(6)
+    print(printed)
+print(grow(4), view, scan())
+show()
+''',
+    'rebound_and_late_bindings': '''def use():
+    return late[0]
+try:
+    print(use())
+except NameError as error:
+    print("NameError", error)
+late = [8]
+again = [1]
+def rebind():
+    global again
+    again = [again[0] + 1]
+    return again[0]
+print(use(), rebind(), rebind())
+''',
+}
+
+
+@unittest.skipUnless(shutil.which("rustc"), "rustc is required")
+class NativeModuleDataTests(unittest.TestCase):
+    setUpClass = classmethod(helpers.NativeLambdaCallbackTests.setUpClass.__func__)
+    tearDownClass = classmethod(helpers.NativeLambdaCallbackTests.tearDownClass.__func__)
+    exercise = helpers.NativeLambdaCallbackTests.exercise
+
+    def test_programs_match_cpython(self):
+        for name, source in CASES.items():
+            with self.subTest(name=name):
+                self.exercise(source, '')
+
+    def test_in_place_containers_use_direct_storage(self):
+        for mode in ('i64', 'i128'):
+            with self.subTest(mode=mode):
+                result = transpile(CASES['persistent_nodes'], TranspileOptions(integer=mode))
+                self.assertTrue(result.success, result.diagnostics)
+                self.assertIn('class_data_get_', result.rust_source)
+                self.assertNotIn("name 'total' is not defined", result.rust_source)
+
+    def test_observed_containers_keep_shared_handles(self):
+        result = transpile(CASES['aliased_and_iterated_stay_shared'], TranspileOptions(integer='i64'))
+        self.assertTrue(result.success, result.diagnostics)
+        self.assertNotIn('class_data_', result.rust_source)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -2148,6 +2148,9 @@ class Emitter:
         return result
 
     def expression(self, node):
+        from .native_module_data import read as module_data_read
+        module_data=module_data_read(self,node)
+        if module_data is not None:return module_data
         from .native_type_objects import emit_attribute
         typed=emit_attribute(self,node)
         if typed is not None:return typed
@@ -2980,6 +2983,9 @@ class Emitter:
         return setup+self.store_reference(reference,value,target)
 
     def reference(self, target):
+        from .native_module_data import reference as module_data_reference
+        module_data=module_data_reference(self,target)
+        if module_data is not None:return module_data
         from .native_bytearray import reference as bytearray_reference
         bytearray=bytearray_reference(self,target)
         if bytearray is not None:return bytearray
@@ -3060,6 +3066,9 @@ class Emitter:
         return clearing+f"{self.slot(name,kind)}=Some({self.coerce(value,kind,target)});"
 
     def load_reference(self, reference, node, kind=None):
+        if reference[0]=='module_data':
+            from .native_module_data import load
+            return load(self,reference,node,kind)
         if reference[0]=='bytearray_index':
             from .native_bytearray import emit_index
             return emit_index(self,node,reference[1],reference[2],kind or reference[3])
@@ -3131,6 +3140,9 @@ class Emitter:
         return project_element(self,raw,owner.kind.element,requested or kind,node)
 
     def store_reference(self, reference, value, node):
+        if reference[0]=='module_data':
+            from .native_module_data import store
+            return store(self,reference,value,node)
         if reference[0]=='bytearray_slice':
             from .native_bytearray import store_slice
             return store_slice(self,reference,value,node)
@@ -3193,6 +3205,9 @@ class Emitter:
         return "\n".join(code for code in emitted if code)
 
     def statement(self, node):
+        from .native_module_data import statement as module_data_statement
+        module_data=module_data_statement(self,node)
+        if module_data is not None:return module_data
         from .native_abrupt_values import emit_statement
         abrupt=emit_statement(self,node)
         if abrupt is not None:return abrupt
@@ -3968,6 +3983,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     pieces.append(partition_runtime(model))
     from .native_open_stdin import runtime as file0_runtime
     pieces.append(file0_runtime(model))
+    from .native_module_data import runtime as module_data_runtime
+    pieces.append(module_data_runtime(model))
     if getattr(model,'owned_list_repetition',False):
         from .native_owned_local_lists import RUNTIME as owned_list_runtime
         pieces.append(owned_list_runtime)
