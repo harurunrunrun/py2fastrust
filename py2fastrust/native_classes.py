@@ -2294,6 +2294,10 @@ class Emitter:
             from .native_abrupt_values import emit_subscript
             abrupt=emit_subscript(self,node,wanted)
             if abrupt is not None:return abrupt
+            from .native_field_list_items import reference as field_item_reference,load as field_item_load
+            field_item=field_item_reference(self,node)
+            if field_item is not None:
+                return Expression('{'+field_item[0]+field_item_load(self,field_item[1],node,wanted).code+'}',wanted)
             setup,owner = self.capture(self.expression(node.value))
             index_setup,index = self.capture(self.expression(node.slice))
             from .native_bytearray import emit_index as bytearray_index
@@ -3016,6 +3020,9 @@ class Emitter:
         from .native_list_access_regions import reference as region_reference
         optimized=region_reference(self,target)
         if optimized is not None:return optimized
+        from .native_field_list_items import reference as field_item_reference
+        field_item=field_item_reference(self,target)
+        if field_item is not None:return field_item
         if isinstance(target,ast.Name):
             return "",("name",target)
         if isinstance(target,ast.Attribute):
@@ -3066,6 +3073,9 @@ class Emitter:
         return clearing+f"{self.slot(name,kind)}=Some({self.coerce(value,kind,target)});"
 
     def load_reference(self, reference, node, kind=None):
+        if reference[0]=='field_index':
+            from .native_field_list_items import load
+            return load(self,reference,node,kind)
         if reference[0]=='module_data':
             from .native_module_data import load
             return load(self,reference,node,kind)
@@ -3140,6 +3150,9 @@ class Emitter:
         return project_element(self,raw,owner.kind.element,requested or kind,node)
 
     def store_reference(self, reference, value, node):
+        if reference[0]=='field_index':
+            from .native_field_list_items import store
+            return store(self,reference,value,node)
         if reference[0]=='module_data':
             from .native_module_data import store
             return store(self,reference,value,node)
@@ -3301,7 +3314,10 @@ class Emitter:
                 pieces.append(code)
             return ''.join(pieces)
         if isinstance(node,ast.AugAssign):
-            setup,reference=self.reference(node.target)
+            # Fused in-place updates below expect the ordinary indexed place.
+            self.augmented_target=node.target
+            try:setup,reference=self.reference(node.target)
+            finally:self.augmented_target=None
             old_kind=shape(self.model.augmented[(self.plan.index,id(node))])
             from .native_integer_list_places import emit as integer_places
             fused=integer_places(self,node,setup,reference,old_kind)
@@ -3539,7 +3555,8 @@ class Emitter:
             from .native_source_state import inline_entry as private_inline_entry
             private_inline=(getattr(self,'source_state_private',False)
                             and private_inline_entry(self.model,self.plan))
-            inline="#[inline(always)]\n"if private_inline or inline_entry(self.model,self.plan)else""
+            from .native_class_calls import small_acyclic
+            inline="#[inline(always)]\n"if private_inline or inline_entry(self.model,self.plan)or small_acyclic(self.model,self.plan)else""
             return (inline+f"fn {self.function_name(self.plan)}({signature})->ClassResult<{result}>{{\n"
                     "use std::fmt::Write as _;\n"+(lexical_initial+"\n"if lexical_initial else"")+self.declaration()+"\n"+"\n".join(initial)+"\n"+body+"\n"+tail+"\n}")
         return (f"fn {self.function_name(self.plan)}({signature})->ClassFuture<{result}>{{Box::pin(async move{{\n"
@@ -3816,6 +3833,9 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
         continuation_support=continuation_runtime(model)
         if continuation_support:bodies.append(continuation_support)
         layouts=_class_layouts(model,emitters[0])
+        from .native_field_list_items import runtime as field_item_runtime
+        field_items=field_item_runtime(model,emitters[0])
+        if field_items:layouts+="\n"+field_items
         layouts=model.iterators.runtime(emitters[0])+"\n"+layouts
         layouts=model.mappings.runtime(emitters[0])+"\n"+layouts
         layouts=model.deques.runtime()+"\n"+layouts
