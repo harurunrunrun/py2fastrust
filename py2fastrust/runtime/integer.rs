@@ -591,7 +591,10 @@ impl Int {
         }
         let shorter = a.len().min(b.len());
         let longer = a.len().max(b.len());
-        if shorter >= 48 && longer - shorter > shorter {
+        if Self::nat_ntt_fits(a.len(), b.len()) {
+            return Self::nat_mul_ntt(a, b);
+        }
+        if shorter >= 80 && longer - shorter > shorter {
             let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
             let mut out = vec![0u32; a.len() + b.len() + 1];
             for (block, chunk) in long.chunks(shorter).enumerate() {
@@ -601,7 +604,7 @@ impl Int {
             Self::trim(&mut out);
             return out;
         }
-        if shorter >= 48 && longer - shorter <= shorter {
+        if shorter >= 80 && longer - shorter <= shorter {
             let split = longer / 2;
             let (a0, a1) = a.split_at(split);
             let (b0, b1) = b.split_at(split);
@@ -619,15 +622,120 @@ impl Int {
             Self::trim(&mut out);
             return out;
         }
-        let mut out = vec![0u32; a.len() + b.len()];
-        for (i, &x) in a.iter().enumerate() {
-            let mut carry = 0u64;
-            for (word, &y) in out[i..i + b.len()].iter_mut().zip(b) {
-                let n = x as u64 * y as u64 + *word as u64 + carry;
-                *word = n as u32;
-                carry = n >> 32;
+        Self::nat_mul_basecase(a, b)
+    }
+    // Exact three-prime NTT product. Each coefficient is below
+    // min(len) * 2^64 < 2^85 < 998244353 * 167772161 * 469762049.
+    fn nat_mul_ntt(a: &[u32], b: &[u32]) -> Vec<u32> {
+        fn power<const P: u32>(mut base: u32, mut exponent: u32) -> u32 {
+            let mut result = 1u64;
+            while exponent != 0 {
+                if exponent & 1 != 0 { result = result * base as u64 % P as u64; }
+                base = (base as u64 * base as u64 % P as u64) as u32;
+                exponent >>= 1;
             }
-            out[i + b.len()] = carry as u32;
+            result as u32
+        }
+        fn transform<const P: u32>(values: &mut [u32], invert: bool) {
+            let n = values.len();
+            let mut j = 0;
+            for i in 1..n {
+                let mut bit = n >> 1;
+                while j & bit != 0 { j ^= bit; bit >>= 1; }
+                j |= bit;
+                if i < j { values.swap(i, j); }
+            }
+            // One table of n-th roots; a stage of length L reads every (n/L)-th entry.
+            let mut root = power::<P>(3, (P - 1) / n as u32);
+            if invert { root = power::<P>(root, P - 2); }
+            let mut table = Vec::with_capacity(n / 2);
+            let mut current = 1u64;
+            for _ in 0..n / 2 { table.push(current as u32); current = current * root as u64 % P as u64; }
+            let mut roots: Vec<u32> = Vec::with_capacity(n / 2);
+            let mut length = 2;
+            while length <= n {
+                let half = length / 2;
+                roots.clear();
+                roots.extend(table.iter().step_by(n / length).take(half));
+                for block in values.chunks_exact_mut(length) {
+                    let (low, high) = block.split_at_mut(half);
+                    for ((x, y), &w) in low.iter_mut().zip(high.iter_mut()).zip(&roots) {
+                        let u = *x;
+                        let v = (*y as u64 * w as u64 % P as u64) as u32;
+                        let sum = u + v;
+                        *x = if sum >= P { sum - P } else { sum };
+                        *y = if u >= v { u - v } else { u + P - v };
+                    }
+                }
+                length <<= 1;
+            }
+            if invert {
+                let scale = power::<P>(n as u32 % P, P - 2) as u64;
+                for value in values.iter_mut() { *value = (*value as u64 * scale % P as u64) as u32; }
+            }
+        }
+        fn residues<const P: u32>(a: &[u32], b: &[u32], size: usize) -> Vec<u32> {
+            let mut left: Vec<u32> = a.iter().map(|&x| x % P).collect();
+            left.resize(size, 0);
+            transform::<P>(&mut left, false);
+            if a.as_ptr() == b.as_ptr() && a.len() == b.len() {
+                for x in left.iter_mut() { *x = (*x as u64 * *x as u64 % P as u64) as u32; }
+            } else {
+                let mut right: Vec<u32> = b.iter().map(|&x| x % P).collect();
+                right.resize(size, 0);
+                transform::<P>(&mut right, false);
+                for (x, &y) in left.iter_mut().zip(&right) { *x = (*x as u64 * y as u64 % P as u64) as u32; }
+            }
+            transform::<P>(&mut left, true);
+            left
+        }
+        const P1: u32 = 998_244_353;
+        const P2: u32 = 167_772_161;
+        const P3: u32 = 469_762_049;
+        let count = a.len() + b.len() - 1;
+        let size = count.next_power_of_two();
+        let (r1, r2, r3) = (residues::<P1>(a, b, size), residues::<P2>(a, b, size), residues::<P3>(a, b, size));
+        let inverse_p1_mod_p2 = power::<P2>(P1 % P2, P2 - 2) as u64;
+        let p12 = P1 as u64 * P2 as u64;
+        let inverse_p12_mod_p3 = power::<P3>((p12 % P3 as u64) as u32, P3 - 2) as u64;
+        let mut out = Vec::with_capacity(count + 4);
+        let mut carry = 0u128;
+        for i in 0..count {
+            let (x1, x2, x3) = (r1[i] as u64, r2[i] as u64, r3[i] as u64);
+            let t = (x2 + P2 as u64 - x1 % P2 as u64) % P2 as u64 * inverse_p1_mod_p2 % P2 as u64;
+            let x12 = x1 + P1 as u64 * t;
+            let u = (x3 + P3 as u64 - x12 % P3 as u64) % P3 as u64 * inverse_p12_mod_p3 % P3 as u64;
+            let value = x12 as u128 + p12 as u128 * u as u128 + carry;
+            out.push(value as u32);
+            carry = value >> 32;
+        }
+        while carry != 0 { out.push(carry as u32); carry >>= 32; }
+        Self::trim(&mut out);
+        out
+    }
+    fn nat_ntt_fits(a: usize, b: usize) -> bool {
+        a.min(b) >= 12288 && a.min(b) < (1 << 21) && a + b <= (1 << 23)
+    }
+    // Schoolbook product on 64-bit limbs: a quarter of the 32-bit multiplications.
+    fn nat_mul_basecase(a: &[u32], b: &[u32]) -> Vec<u32> {
+        fn wide(value: &[u32]) -> Vec<u64> {
+            value.chunks(2).map(|pair| pair[0] as u64 | (pair.get(1).copied().unwrap_or(0) as u64) << 32).collect()
+        }
+        let (x, y) = (wide(a), wide(b));
+        let mut product = vec![0u64; x.len() + y.len()];
+        for (i, &left) in x.iter().enumerate() {
+            let mut carry = 0u128;
+            for (word, &right) in product[i..i + y.len()].iter_mut().zip(&y) {
+                let n = left as u128 * right as u128 + *word as u128 + carry;
+                *word = n as u64;
+                carry = n >> 64;
+            }
+            product[i + y.len()] = carry as u64;
+        }
+        let mut out = Vec::with_capacity(product.len() * 2);
+        for word in product {
+            out.push(word as u32);
+            out.push((word >> 32) as u32);
         }
         Self::trim(&mut out);
         out
@@ -638,7 +746,10 @@ impl Int {
         if a.is_empty() { return Vec::new(); }
         let n = a.len();
         let size = n.checked_mul(2).and_then(|value| value.checked_add(1)).expect("integer limb count overflow");
-        if n >= 96 {
+        if Self::nat_ntt_fits(n, n) {
+            return Self::nat_mul_ntt(a, a);
+        }
+        if n >= 160 {
             let split = n / 2;
             let (a0, a1) = a.split_at(split);
             let low = Self::nat_square(a0);
@@ -654,29 +765,7 @@ impl Int {
             Self::trim(&mut out);
             return out;
         }
-        let mut out = vec![0; size];
-        for (i, &x) in a.iter().enumerate() {
-            let mut carry = 0u64;
-            for (word, &y) in out[2 * i + 1..i + n].iter_mut().zip(&a[i + 1..]) {
-                let value = x as u64 * y as u64 + *word as u64 + carry;
-                *word = value as u32;
-                carry = value >> 32;
-            }
-            out[i + n] = carry as u32;
-        }
-        let mut carry = 0u64;
-        for word in &mut out {
-            let value = (*word as u64) * 2 + carry;
-            *word = value as u32;
-            carry = value >> 32;
-        }
-        debug_assert_eq!(carry, 0);
-        for (i, &word) in a.iter().enumerate() {
-            let square = word as u64 * word as u64;
-            Self::nat_add_shifted(&mut out, &[square as u32, (square >> 32) as u32], 2 * i);
-        }
-        Self::trim(&mut out);
-        out
+        Self::nat_mul_basecase(a, a)
     }
     fn nat_shl(a: &[u32], shift: usize) -> Vec<u32> {
         if a.is_empty() {
@@ -777,6 +866,25 @@ impl Int {
     // Combine base-`base` chunks (most significant first) by divide and conquer:
     // left * base^len(right) + right with cached base^(2^k) powers, so decimal
     // parsing is subquadratic like CPython's large-int conversion.
+    // base^(2^k) ladders shared by every parse and print of this process.
+    fn with_power_ladder<R>(base: u32, body: impl FnOnce(&mut Vec<Vec<u32>>) -> R) -> R {
+        thread_local! {
+            static LADDERS: std::cell::RefCell<Vec<(u32, Vec<Vec<u32>>)>> = std::cell::RefCell::new(Vec::new());
+        }
+        let mut ladder = LADDERS.with(|ladders| {
+            let mut ladders = ladders.borrow_mut();
+            ladders.iter_mut().find(|entry| entry.0 == base).map(|entry| std::mem::take(&mut entry.1)).unwrap_or_default()
+        });
+        let result = body(&mut ladder);
+        LADDERS.with(|ladders| {
+            let mut ladders = ladders.borrow_mut();
+            match ladders.iter_mut().find(|entry| entry.0 == base) {
+                Some(entry) => entry.1 = ladder,
+                None => ladders.push((base, ladder)),
+            }
+        });
+        result
+    }
     fn nat_from_chunks(chunks: &[u32], base: u32) -> Vec<u32> {
         fn build(chunks: &[u32], powers: &mut Vec<Vec<u32>>, base: u32) -> Vec<u32> {
             if chunks.len() <= 32 {
@@ -812,7 +920,7 @@ impl Int {
             Int::trim(&mut result);
             result
         }
-        build(chunks, &mut Vec::new(), base)
+        Int::with_power_ladder(base, |powers| build(chunks, powers, base))
     }
 
     fn accumulate_digits(digits: &mut Vec<u32>, small: &mut u128, base: u32, value: u32) {
@@ -2254,16 +2362,23 @@ impl std::fmt::Display for Int {
         }
         let magnitude = self.magnitude();
         let mut chunks = Vec::new();
-        let mut powers = Vec::new();
         if magnitude.len() > 32 {
-            powers.push(vec![1_000_000_000]);
             let half = self.bit_length() / 2;
-            while Self::nat_bits(powers.last().unwrap()) * 2 - 1 <= half {
-                let last = powers.last().unwrap();
-                powers.push(Self::nat_mul(last, last));
-            }
+            Self::with_power_ladder(1_000_000_000, |powers| {
+                if powers.is_empty() { powers.push(vec![1_000_000_000]); }
+                let mut count = 1;
+                while Self::nat_bits(&powers[count - 1]) * 2 - 1 <= half {
+                    if count == powers.len() {
+                        let next = Self::nat_mul(&powers[count - 1], &powers[count - 1]);
+                        powers.push(next);
+                    }
+                    count += 1;
+                }
+                Self::nat_decimal_chunks(&magnitude, &powers[..count], &mut chunks);
+            });
+        } else {
+            Self::nat_decimal_chunks(&magnitude, &[], &mut chunks);
         }
-        Self::nat_decimal_chunks(&magnitude, &powers, &mut chunks);
         if self.is_negative() {
             formatter.write_str("-")?;
         }
