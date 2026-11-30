@@ -124,7 +124,13 @@ def parse_immediate(emitter,node,count=None,*,consumer=None,shared=False):
     for expression in (node.func,node.args[0]):
         if (emitter.plan.index,id(expression))in emitter.model.records:
             setup+='let _='+emitter.expression(expression).code+';'
-    before,receiver=emitter.capture(emitter.expression(source.func.value));setup+=before
+    previous=getattr(emitter,'text_view_receiver',None),getattr(emitter,'text_view_static',False)
+    emitter.text_view_receiver=source.func.value
+    # Without split arguments no other input read can run while the words are viewed.
+    emitter.text_view_static=not source.args and not source.keywords
+    try:before,receiver=emitter.capture(emitter.expression(source.func.value))
+    finally:emitter.text_view_receiver,emitter.text_view_static=previous
+    setup+=before
     positional=[];keywords={}
     for argument in normalize_call(source).evaluation_order:
         before,value=emitter.capture(emitter.expression(argument.expression));setup+=before
@@ -240,3 +246,28 @@ def emit_immediate_list(emitter,node,wanted):
     setup=''
     if (emitter.plan.index,id(node.func))in emitter.model.records:setup+='let _='+emitter.expression(node.func).code+';'
     return Expression('{'+setup+fused+'}',wanted)
+
+
+def runtime(model):
+    if not getattr(model,'input_line_view',False):return ''
+    return r'''
+#[allow(dead_code)]
+struct ClassLineBuffer(std::cell::UnsafeCell<String>);
+// SAFETY: generated programs are single-threaded.
+unsafe impl Sync for ClassLineBuffer{}
+#[allow(dead_code)]
+static CLASS_LINE_BUFFER:ClassLineBuffer=ClassLineBuffer(std::cell::UnsafeCell::new(String::new()));
+/// input() for a line that is only split and parsed before the next read.
+/// SAFETY: the returned view is used only until the words are parsed; no
+/// input is read again in between, so the buffer is not modified meanwhile.
+#[allow(dead_code)]
+fn class_read_line_view(scope:&ClassScope)->Result<&'static String,String> {
+    let mut io=scope.io.borrow_mut();
+    if !io.output.is_empty()&&native_input_needs_flush(){native_flush_output(&mut io.output)?;}
+    let value=unsafe{&mut *CLASS_LINE_BUFFER.0.get()};
+    io.input.read_text_into(value,None,true).map_err(StandardInputError::native_message)?;
+    if value.is_empty(){return Err("EOFError: EOF when reading a line".into());}
+    if value.ends_with('\n'){value.pop();}
+    Ok(unsafe{&*(value as *const String)})
+}
+'''

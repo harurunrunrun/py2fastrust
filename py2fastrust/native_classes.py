@@ -4004,6 +4004,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
                    _text_helpers(runtime),_structural_helpers(integer),class_runtime,layouts,*bodies])
     from .native_integer_list_places import runtime as integer_place_runtime
     pieces.append(integer_place_runtime(model))
+    from .native_integer_word_maps import runtime as input_line_runtime
+    pieces.append(input_line_runtime(model))
     from .native_source_lengths import runtime as source_length_runtime
     pieces.append(source_length_runtime(model))
     from .native_list_extend import runtime as list_extend_runtime

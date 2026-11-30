@@ -718,5 +718,16 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
             else:code+=f"for {member} in {iterator}{{{action}}}{ending}}}"
     if code is None:
         raise ClassUnsupported(node,f"captured builtin {name!r} needs an iterator/object protocol not implemented by this typed builtin adapter",proof="builtin result/iterator representation")
+    if (raw_kind=="str"and name=="input"and getattr(self,'text_view_receiver',None)is node and wanted=='str'
+            and isinstance(node.func,ast.Name)and(self.plan.index,id(node.func))not in self.model.records):
+        # Only a direct builtin call: an alias call site stores a typed text value.
+        # The caller only views this fresh line as &str (word parsing), so
+        # the owned String is used directly without a NativeText copy.
+        if getattr(self,'text_view_static',False)and not arguments:
+            # Nothing else reads input while the words are parsed, so the
+            # line can live in one reused buffer.
+            self.model.input_line_view=True
+            return Expression(self.at("class_read_line_view(&class_scope)",node),wanted)
+        return Expression(code,wanted)
     if raw_kind=="str":code=f"NativeText::from({code})"
     return self.encoded(code,raw_kind,wanted,node)
