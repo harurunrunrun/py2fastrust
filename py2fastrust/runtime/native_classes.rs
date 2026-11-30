@@ -87,6 +87,42 @@ fn class_execute<T: 'static>(scope:ClassScope, future:ClassFuture<T>) -> ClassRe
     value
 }
 
+// Hybrid recursion: a recursive source call runs as a direct Rust call while
+// this thread's native stack stays within a fixed budget; deeper calls run
+// their compiled future on a nested executor whose frames live on the heap.
+thread_local!{static CLASS_HYBRID_BASE:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
+#[inline(always)]
+fn class_hybrid_direct()->bool{
+    let marker=0u8;let here=&marker as *const u8 as usize;
+    CLASS_HYBRID_BASE.with(|base|{
+        if base.get()==0{base.set(here);}
+        base.get().saturating_sub(here)<(4<<20)
+    })
+}
+fn class_execute_nested<T: 'static>(scope:&ClassScope, future:ClassFuture<T>) -> ClassResult<T> {
+    let base=scope.control.borrow().depth;
+    let result=Rc::new(RefCell::new(None));
+    let completed=result.clone();
+    let root:ClassTask=Box::pin(async move {let value=future.await;*completed.borrow_mut()=Some(value);});
+    let mut stack=vec![root];
+    let waker=Waker::from(Arc::new(ClassNoop));
+    let mut context=Context::from_waker(&waker);
+    while let Some(mut task)=stack.pop() {
+        scope.control.borrow_mut().depth=base+stack.len();
+        match task.as_mut().poll(&mut context) {
+            Poll::Ready(())=>{},
+            Poll::Pending=>{
+                stack.push(task);
+                let child=scope.control.borrow_mut().child.take().expect("compiled call must schedule its callee");
+                stack.push(child);
+            }
+        }
+    }
+    scope.control.borrow_mut().depth=base;
+    let value=result.borrow_mut().take().expect("compiled entry must finish");
+    value
+}
+
 fn class_list<T>(values:Vec<T>) -> ClassList<T> {Rc::new(RefCell::new(values))}
 fn class_slice_get<'a,T>(values:&'a[T],index:&NativeInt)->Result<&'a T,String> {
     class_normalize_index(index,values.len()).and_then(|offset|values.get(offset))

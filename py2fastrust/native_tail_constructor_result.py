@@ -13,11 +13,11 @@ class Request:
 
 @contextmanager
 def capture(emitter,node):
-    from .native_class_calls import synchronous
+    from .native_class_calls import synchronous,body_synchronous
     from .native_classes import shape
     previous=getattr(emitter,'tail_constructor_request',None)
     request=None
-    if (isinstance(node,ast.Call)and synchronous(emitter.model,emitter.plan)
+    if (isinstance(node,ast.Call)and body_synchronous(emitter.model,emitter.plan)
             and getattr(emitter,'iterator_callback_context',None)is None):
         kind=emitter.kind(node)
         if kind==shape(emitter.plan.result):request=Request(node,kind)
@@ -28,7 +28,7 @@ def capture(emitter,node):
 
 def register(emitter,node,constructor,callee,invocation,setup,context):
     from .native_classes import InstanceType
-    from .native_class_calls import call,synchronous
+    from .native_class_calls import call,synchronous,body_synchronous
     request=getattr(emitter,'tail_constructor_request',None)
     if (request is None or request.node is not node
             or request.kind!=InstanceType(emitter.model.class_key(constructor))

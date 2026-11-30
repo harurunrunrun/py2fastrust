@@ -159,7 +159,7 @@ class TailConstructorProofs(unittest.TestCase):
      self.assertTrue(all('class_sync_call('in code for code in calls))
      self.assertTrue(all('.await'not in code for code in calls))
  def test_non_tail_union_recursion_and_context_controls_keep_original_code(self):
-  for name in ('branch_nominal_union_declines','recursive_caller_declines','non_tail_constructor_declines','context_cleanup_on_success','context_cleanup_on_exception'):
+  for name in ('branch_nominal_union_declines','non_tail_constructor_declines','context_cleanup_on_success','context_cleanup_on_exception'):
    for mode in ('i64','i128','bigint'):
     with self.subTest(name=name,mode=mode):
      result,calls=self.compile(name,mode)
@@ -184,6 +184,9 @@ CASES['finally_cleanup_on_return']=BOUNDARIES.pop('finally_cleanup_on_return')
 class TailConstructorExecution(unittest.TestCase):
  cases=CASES
  check=_iterators.IteratorExecutionTests.check
+ def test_recursive_caller_direct_body(self):
+  # A recursive caller's direct body is an ordinary Result function.
+  self.check('recursive_caller_declines')
  def test_order_and_defaults(self):
   for name in ('plain_identity_return','argument_and_constructor_order','constructor_default_once'):
    with self.subTest(name=name):self.check(name)

@@ -71,11 +71,11 @@ class Request:
 def candidate(emitter,node):
     if not isinstance(node,ast.Name)or emitter.model.unit is None:return None
     from .native_aot_callables import AotFunctionType
-    from .native_class_calls import synchronous
+    from .native_class_calls import synchronous,body_synchronous
     kind=emitter.kind(node)
     if not isinstance(kind,AotFunctionType)or len(kind.targets)!=1 or type(kind.targets[0])is not int:return None
     definition=kind.targets[0];provider=emitter.model.callable_cells
-    if (definition not in provider.plans or not synchronous(emitter.model,emitter.plan)
+    if (definition not in provider.plans or not body_synchronous(emitter.model,emitter.plan)
             or not synchronous(emitter.model,provider.plans[definition])
             or getattr(emitter,'iterator_callback_context',None)is not None):return None
     namespace=emitter.model.namespace

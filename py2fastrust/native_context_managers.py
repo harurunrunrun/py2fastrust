@@ -134,7 +134,7 @@ class ContextManagers:
         from .native_classes import Expression,shape
         from .native_module_linking import ClassReferenceType
         from .native_aot_callables import emit_values
-        from .native_class_calls import synchronous
+        from .native_class_calls import synchronous,body_synchronous
         records=self.sites[(emitter.plan.index,id(node))]
         result_kind=shape(emitter.plan.result)
         result_type=emitter.rust_type(result_kind)
@@ -175,13 +175,13 @@ class ContextManagers:
             boundaries.pop()
             outcome=emitter.fresh();cleanup=emitter.fresh();exit_value=emitter.fresh()
             body+='Ok(ClassWithFlow::Normal)'
-            if synchronous(self.model,emitter.plan):
+            if body_synchronous(self.model,emitter.plan):
                 region=f'(||->ClassResult<ClassWithFlow<{result_type}>>{{{body}}})()'
             else:region=f'(async{{{body}}}).await'
             setup+=f'let {outcome}:ClassResult<ClassWithFlow<{result_type}>>={region};'
             exited=emit_values(emitter,node,record.exit_site,exit_function,[retained_manager]+[Expression('()',ERASED)for _ in range(3)],[],shape(record.exit_site.result),source_call_location=item.context_expr)
             cleanup_body='Ok('+exited.code+')'
-            if synchronous(self.model,emitter.plan):
+            if body_synchronous(self.model,emitter.plan):
                 region=f'(||->ClassResult<{emitter.rust_type(exited.kind)}>{{{cleanup_body}}})()'
             else:region=f'(async{{{cleanup_body}}}).await'
             setup+=f'let {cleanup}:ClassResult<{emitter.rust_type(exited.kind)}>={region};'

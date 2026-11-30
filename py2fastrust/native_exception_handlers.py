@@ -115,10 +115,10 @@ def analyze(model,plan,node,environment):
 def _region(emitter,code,result_type):
     # Rust may not see every abrupt native call as diverging, so the region
     # always ends with normal completion; the crate allows unreachable code.
-    from .native_class_calls import synchronous
+    from .native_class_calls import synchronous,body_synchronous
     body=code+'Ok(ClassWithFlow::Normal)'
     flow=f'ClassResult<ClassWithFlow<{result_type}>>'
-    if synchronous(emitter.model,emitter.plan):return f'(||->{flow}{{{body}}})()'
+    if body_synchronous(emitter.model,emitter.plan):return f'(||->{flow}{{{body}}})()'
     return f'(async{{{body}}}).await'
 
 

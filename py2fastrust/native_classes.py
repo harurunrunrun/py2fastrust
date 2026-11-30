@@ -2642,6 +2642,8 @@ class Emitter:
         from .native_source_state import function_name
         state_name=function_name(self,plan)
         if state_name is not None:return state_name
+        if getattr(self.model,'hybrid_async_body',None)is not None and plan.index in getattr(self.model,'hybrid_calls',()):
+            return f"class_function_{plan.index}_async"
         return f"class_function_{plan.index}"
 
     def call_user(self, node, callee, receiver=None, constructor=None,defining_module=None,defining_class=None):
@@ -3458,6 +3460,12 @@ class Emitter:
         return "\n".join(data+references)
 
     def generate(self):
+        from .native_typed_continuations import selected as continuation_selected
+        if (self.plan.index in getattr(self.model,'hybrid_calls',())and getattr(self.model,'hybrid_async_body',None)is None
+                and not getattr(self,'hybrid_variant',False)and not getattr(self,'native_direct_body',False)
+                and not continuation_selected(self.model,self.plan)):
+            from .native_hybrid_recursion import generate as generate_hybrid
+            return generate_hybrid(self)
         if getattr(self.plan,'_native_atexit_callback',False):return self.model.atexit_callbacks.generate(self)
         if getattr(self.plan,'_native_retained_expression',False):return ''
         from .native_source_generators import generate as generate_source_generator
