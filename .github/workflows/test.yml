@@ -1,5 +1,9 @@
 name: tests
 on: [push, pull_request]
+# A newer push supersedes the shards of an older run on the same ref.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     # setup-python publishes the pinned 3.14.x patch builds for 22.04/24.04;
@@ -8,6 +12,8 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
+      # Leave runners free for the browser converter's publish and verify jobs.
+      max-parallel: 16
       matrix:
         config:
           - rust: '1.85.0'
