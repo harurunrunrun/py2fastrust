@@ -605,13 +605,15 @@ def generate(emitter):
         name=ordinary.function_name(emitter.plan)
         direct=direct.replace('fn '+name+'(','fn '+name+'_direct(',1)
         arguments=','.join('class_argument_'+str(n)for n in range(len(emitter.plan.runtime_parameters)))
-        direct_call=('if let Some(_segment)=class_native_enter(){return '+name+'_direct(class_scope'
-                     +(','+arguments if arguments else'')+');}')
+        # Save and restore the segment depth around the bounded Rust call;
+        # a drop guard would add unwinding cleanup to every recursive call.
+        direct_call=('let class_segment=class_native_enter();if class_segment.is_some(){let class_result='+name+'_direct(&class_scope'
+                     +(','+arguments if arguments else'')+');class_native_leave(class_segment);return class_result;}')
     builder=Builder(registry,emitter);registry.builders[emitter.plan.index]=builder;i=emitter.plan.index
     params=','.join('class_argument_'+str(n)+':'+emitter.rust_type(shape(emitter.plan.arguments[name]))for n,name in enumerate(emitter.plan.runtime_parameters))
     args=','.join('class_argument_'+str(n)for n in range(len(emitter.plan.runtime_parameters)))
     return (direct+'\nfn '+emitter.function_name(emitter.plan)+'(class_scope:ClassScope'+(','+params if params else'')+')->ClassResult<'+emitter.rust_type(shape(emitter.plan.result))+'> {'+direct_call+
-            'match class_native_region(ClassNativeState::F_'+str(i)+'(ClassNativeFrame_'+str(i)+'::new(class_scope'+(','+args if args else'')+'),ClassNativePc_'+str(i)+'::B0))?{ClassNativeReturn::F_'+str(i)+'(value)=>Ok(value),_=>unreachable!("native root return")}}')
+            'match class_native_region(ClassNativeState::F_'+str(i)+'(ClassNativeFrame_'+str(i)+'::new(class_scope.clone()'+(','+args if args else'')+'),ClassNativePc_'+str(i)+'::B0))?{ClassNativeReturn::F_'+str(i)+'(value)=>Ok(value),_=>unreachable!("native root return")}}')
 
 
 def runtime(model):
@@ -623,10 +625,11 @@ def runtime(model):
     if registry.direct_entries:
         from .native_class_calls import MAX_NATIVE_CALL_DEPTH
         result.append('''thread_local!{static CLASS_NATIVE_DEPTH:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
-struct ClassNativeSegment;
-impl Drop for ClassNativeSegment{fn drop(&mut self){CLASS_NATIVE_DEPTH.with(|depth|depth.set(depth.get()-1));}}
-fn class_native_enter()->Option<ClassNativeSegment>{CLASS_NATIVE_DEPTH.with(|depth|{
-if depth.get()>='''+str(MAX_NATIVE_CALL_DEPTH)+'''{None}else{depth.set(depth.get()+1);Some(ClassNativeSegment)}})}''')
+#[inline(always)]
+fn class_native_enter()->Option<usize>{CLASS_NATIVE_DEPTH.with(|depth|{let value=depth.get();
+if value>='''+str(MAX_NATIVE_CALL_DEPTH)+'''{None}else{depth.set(value+1);Some(value)}})}
+#[inline(always)]
+fn class_native_leave(segment:Option<usize>){if let Some(value)=segment{CLASS_NATIVE_DEPTH.with(|depth|depth.set(value));}}''')
     result.append('enum ClassNativeState{'+','.join('F_'+str(i)+'(ClassNativeFrame_'+str(i)+',ClassNativePc_'+str(i)+')'for i in builders)+'}')
     # A never-built variant keeps each root's fallback arm reachable with a single function.
     result.append('enum ClassNativeReturn{'+','.join(['F_'+str(i)+'('+b.emitter.rust_type(shape(b.plan.result))+')'for i,b in builders.items()]+['Unreachable'])+'}')
