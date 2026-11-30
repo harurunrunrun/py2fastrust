@@ -149,7 +149,7 @@ def emit(emitter,node,call,positional,keywords):
     choices=[metadata.choices(value.kind,argument.expression,emitter.plan)
              for value,argument in zip((*positional,*(value for _,value in keywords)),call.arguments.evaluation_order)]
     captured=(*positional,*(value for _,value in keywords))
-    branches=[]
+    branches=[];conditions=[];codes=[]
     for selected in itertools.product(*choices):
         values=tuple(value for value,_ in selected)
         key=key_for(values,len(positional),keywords)
@@ -157,7 +157,10 @@ def emit(emitter,node,call,positional,keywords):
             code=emitter.at('Err::<NativeTypingSymbol,String>('+_string(record.errors[key])+'.to_owned())',node)
         else:
             code='NativeTypingSymbol{case:'+str(record.factories[key])+'}'
-        condition='&&'.join('('+test(value.code)+')'for(_,test),value in zip(selected,captured))or'true'
-        branches.append('if '+condition+'{'+code+'}else ')
+        condition='&&'.join('('+part+')'for part in(test(value.code)for(_,test),value in zip(selected,captured))if part!='true')or'true'
+        branches.append('if '+condition+'{'+code+'}else ');conditions.append(condition);codes.append(code)
     if not branches:metadata.fail(node,'TypeVar operands have no finite solved constructor cases')
+    if len(branches)==1 and conditions[0]=='true':
+        # One unconditional case needs no dispatch block.
+        return Expression(codes[0],record.kind)
     return Expression('{'+''.join(branches)+'{unreachable!("closed TypeVar operands")}}',record.kind)

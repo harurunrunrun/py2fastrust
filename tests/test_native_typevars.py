@@ -139,6 +139,7 @@ class TypeVarExecutionTests(unittest.TestCase):
                     binary=folder/(mode+str(optimized))
                     built=subprocess.run(['rustc','--edition=2021','--crate-name','typevar_import',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
                     self.assertEqual(built.returncode,0,built.stderr)
+                    self.assertNotIn('warning',built.stderr)
                     actual=subprocess.run([str(binary)],input='12 8\n',text=True,capture_output=True,timeout=10,env={**os.environ,'PATH':'/no-python','PYTHONPATH':'/no-python'})
                     self.assertEqual((actual.returncode,actual.stdout,actual.stderr),(reference.returncode,reference.stdout,reference.stderr))
 
