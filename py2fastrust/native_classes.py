@@ -83,6 +83,20 @@ def has_float_payload(kind):
     return False
 
 
+def _tuple_accepts(option,kind):
+    """Whether each field of tuple ``kind`` is equal to, or a member of, the option's field."""
+    from .native_types import tuple_nominal_compatible
+    if not isinstance(kind,TupleType)or len(option.fields)!=len(kind.fields)or not tuple_nominal_compatible(option,kind):
+        return False
+    for new,old in zip(option.fields,kind.fields):
+        if new==old:continue
+        if new=="int_bool"and old in {"int","bool"}:continue
+        if union_kind(new)and old in alternatives(new):continue
+        if isinstance(new,TupleType)and _tuple_accepts(new,old):continue
+        return False
+    return True
+
+
 class ClassUnsupported(_Unsupported):
     def __init__(self, node, reason=None, **context):
         super().__init__(reason,node=node,**context)
@@ -1970,7 +1984,10 @@ class Emitter:
                 lambda source,code:self.coerce(Expression(f"({code}).clone()",source),kind,node))
         if union_kind(kind):
             choices=alternatives(kind)
+            # Prefer a tuple member whose fields accept every value field; set
+            # iteration order may list a narrower same-length tuple first.
             chosen=value.kind if value.kind in choices else next((option for option in choices
+                if isinstance(option,TupleType)and _tuple_accepts(option,value.kind)),None) or next((option for option in choices
                 if option=="int_bool"and value.kind in {"int","bool"}
                 or getattr(option,"_native_function_reference",False)and getattr(value.kind,"_native_function_reference",False)and set(value.kind.targets)<=set(option.targets)
                 or isinstance(option,TupleType)and isinstance(value.kind,TupleType)
