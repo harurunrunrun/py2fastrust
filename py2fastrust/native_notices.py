@@ -77,6 +77,8 @@ def retain_native_notices(source: str) -> str:
     suffix = "\n\n" + "\n\n".join(notices) if notices else ""
     code = strip_comments(source).strip()
     code = cleanup_rust_source(code)
+    from .rust_cleanup import strip_redundant_blocks
+    code = strip_redundant_blocks(code)
     code = compact_unicode_tables(code)
     code = attach_unicode_notice(code, licenses["UNICODE_LICENSE.txt"])
     return compact_blank_lines(code + suffix + "\n")

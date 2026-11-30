@@ -405,3 +405,28 @@ def cleanup_rust_source_with_report(source):
 
 def cleanup_rust_source(source):
     return cleanup_rust_source_with_report(source).source
+
+
+def strip_redundant_blocks(source):
+    """Remove the outer braces of ``{{ ... }}`` blocks whose only content is one inner block.
+
+    A block that contains nothing but another block evaluates and drops exactly
+    as the inner block does, so this only removes rustc's unused_braces lint.
+    Macro token trees and string contents are never touched.
+    """
+    try:
+        tokens, _comments, pairs = _lex(source)
+    except (IndexError, KeyError, RecursionError, _Unsupported):
+        return source
+    macros = _macro_ranges(tokens, pairs)
+    inside = lambda index: any(first <= index < last for first, last, _ in macros)
+    removals = []
+    for index in range(len(tokens) - 1):
+        if tokens[index].text != '{' or tokens[index + 1].text != '{':continue
+        inner_close = pairs.get(index + 1) if isinstance(pairs, dict) else pairs[index + 1]
+        outer_close = pairs.get(index) if isinstance(pairs, dict) else pairs[index]
+        if inner_close is None or outer_close is None or inner_close + 1 != outer_close or inside(index):continue
+        removals.append(tokens[index]);removals.append(tokens[outer_close])
+    for token in sorted(removals, key=lambda token: token.start, reverse=True):
+        source = source[:token.start] + source[token.end:]
+    return source
