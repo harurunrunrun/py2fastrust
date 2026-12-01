@@ -64,42 +64,51 @@ impl ClassRandomMt{
  }
  fn random(&mut self)->f64{let high=self.word()>>5;let low=self.word()>>6;((high as f64)*67108864.0+(low as f64))*(1.0/9007199254740992.0)}
 }
-thread_local!{static CLASS_RANDOM_STREAM:RefCell<Option<ClassRandomMt>>=RefCell::new(None);}
-fn class_random_with<T,F>(operation:F)->Result<T,String>where F:FnOnce(&mut ClassRandomMt)->Result<T,String>{
- CLASS_RANDOM_STREAM.with(|stream|{let mut state=stream.borrow_mut();if state.is_none(){*state=Some(ClassRandomMt::entropy());}operation(state.as_mut().expect("initialized MT stream"))})
+// The module functions share the hidden global Random instance; every
+// random.Random() object owns its own MT state.
+type ClassRandomStream=Rc<RefCell<Option<ClassRandomMt>>>;
+thread_local!{static CLASS_RANDOM_STREAM:ClassRandomStream=Rc::new(RefCell::new(None));}
+fn class_random_global()->ClassRandomStream{CLASS_RANDOM_STREAM.with(|stream|stream.clone())}
+fn class_random_with_stream<T,F>(stream:&ClassRandomStream,operation:F)->Result<T,String>where F:FnOnce(&mut ClassRandomMt)->Result<T,String>{
+ let mut state=stream.borrow_mut();if state.is_none(){*state=Some(ClassRandomMt::entropy());}operation(state.as_mut().expect("initialized MT stream"))
 }
 fn class_random_from_native(value:&NativeInt)->Int{__FROM_NATIVE__}
 fn class_random_to_native(value:Int)->NativeInt{__TO_NATIVE__}
-fn class_random_seed_integer(value:&NativeInt)->Result<(),String>{let state=ClassRandomMt::integer(&class_random_from_native(value));CLASS_RANDOM_STREAM.with(|stream|*stream.borrow_mut()=Some(state));Ok(())}
-fn class_random_seed_none()->Result<(),String>{let state=ClassRandomMt::entropy();CLASS_RANDOM_STREAM.with(|stream|*stream.borrow_mut()=Some(state));Ok(())}
-fn class_random_bits(count:&NativeInt)->Result<NativeInt,String>{
+fn class_random_seed_integer(stream:&ClassRandomStream,value:&NativeInt)->Result<(),String>{*stream.borrow_mut()=Some(ClassRandomMt::integer(&class_random_from_native(value)));Ok(())}
+fn class_random_seed_none(stream:&ClassRandomStream)->Result<(),String>{*stream.borrow_mut()=Some(ClassRandomMt::entropy());Ok(())}
+fn class_random_bits(stream:&ClassRandomStream,count:&NativeInt)->Result<NativeInt,String>{
  let count=class_random_from_native(count);if count.is_negative(){return Err("ValueError: Cannot convert negative int".to_owned());}
  let count=count.to_i128().and_then(|value|u64::try_from(value).ok()).ok_or_else(||"OverflowError: Python int too large for C uint64_t".to_owned())?;
- class_random_with(|state|state.bits(count).map(class_random_to_native))
+ class_random_with_stream(stream,|state|state.bits(count).map(class_random_to_native))
 }
-fn class_random_float()->Result<f64,String>{class_random_with(|state|Ok(state.random()))}
-fn class_random_range_one(stop:&Int)->Result<NativeInt,String>{
+fn class_random_float(stream:&ClassRandomStream)->Result<f64,String>{class_random_with_stream(stream,|state|Ok(state.random()))}
+fn class_random_range_one(stream:&ClassRandomStream,stop:&Int)->Result<NativeInt,String>{
  if stop.is_negative()||stop.is_zero(){return Err("ValueError: empty range for randrange()".to_owned());}
- class_random_with(|state|state.below(stop).map(class_random_to_native))
+ class_random_with_stream(stream,|state|state.below(stop).map(class_random_to_native))
 }
-fn class_random_range_step<F>(start:&Int,stop:&Int,step:&Int,message:F)->Result<NativeInt,String>where F:FnOnce(bool)->String{
+// random.choice(): _randbelow(len(seq)) selects the index of a non-empty sequence.
+fn class_random_index(stream:&ClassRandomStream,length:usize)->Result<usize,String>{
+ if length==0{return Err("IndexError: Cannot choose from an empty sequence".to_owned());}
+ class_random_with_stream(stream,|state|state.below(&Int::exact_small(length as i128))?.to_usize().ok_or_else(||"RuntimeError: random index escaped its exact range".to_owned()))
+}
+fn class_random_range_step<F>(stream:&ClassRandomStream,start:&Int,stop:&Int,step:&Int,message:F)->Result<NativeInt,String>where F:FnOnce(bool)->String{
  let width=stop.exact_add(&start.exact_neg());
  if step.to_i128()==Some(1){
   if width.is_negative()||width.is_zero(){return Err(message(false));}
-  return class_random_with(|state|state.below(&width).map(|offset|class_random_to_native(start.exact_add(&offset))));
+  return class_random_with_stream(stream,|state|state.below(&width).map(|offset|class_random_to_native(start.exact_add(&offset))));
  }
  if step.is_zero(){return Err("ValueError: zero step for randrange()".to_owned());}
  let adjustment=if step.is_negative(){Int::exact_small(1)}else{Int::exact_small(-1)};
  let number=width.exact_add(step).exact_add(&adjustment).exact_divmod(step)?.0;
  if number.is_zero()||number.is_negative(){return Err(message(true));}
- class_random_with(|state|state.below(&number).map(|offset|class_random_to_native(start.exact_add(&step.exact_mul(&offset)))))
+ class_random_with_stream(stream,|state|state.below(&number).map(|offset|class_random_to_native(start.exact_add(&step.exact_mul(&offset)))))
 }
-fn class_random_randint(lower:&Int,upper:&Int)->Result<NativeInt,String>{
+fn class_random_randint(stream:&ClassRandomStream,lower:&Int,upper:&Int)->Result<NativeInt,String>{
  if upper.cmp(lower)==std::cmp::Ordering::Less{return Err(format!("ValueError: empty range in randint({}, {})",lower,upper));}
  let width=upper.exact_add(&lower.exact_neg()).exact_add(&Int::exact_small(1));
- class_random_with(|state|state.below(&width).map(|offset|class_random_to_native(lower.exact_add(&offset))))
+ class_random_with_stream(stream,|state|state.below(&width).map(|offset|class_random_to_native(lower.exact_add(&offset))))
 }
-fn class_random_shuffle<T>(values:&mut[T])->Result<(),String>{
- class_random_with(|state|{for index in(1..values.len()).rev(){let limit=Int::exact_small((index+1)as i128);let selected=state.below(&limit)?.to_usize().ok_or_else(||"RuntimeError: random index escaped its exact range".to_owned())?;values.swap(index,selected);}Ok(())})
+fn class_random_shuffle<T>(stream:&ClassRandomStream,values:&mut[T])->Result<(),String>{
+ class_random_with_stream(stream,|state|{for index in(1..values.len()).rev(){let limit=Int::exact_small((index+1)as i128);let selected=state.below(&limit)?.to_usize().ok_or_else(||"RuntimeError: random index escaped its exact range".to_owned())?;values.swap(index,selected);}Ok(())})
 }
 '''.replace('__FROM_NATIVE__',from_native).replace('__TO_NATIVE__',to_native)

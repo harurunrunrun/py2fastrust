@@ -1,4 +1,5 @@
 """Canonical module functions use one native CPython-compatible MT stream."""
+import ast
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -7,6 +8,8 @@ from .native_types import EMPTY,ListType,alternatives
 
 
 SIGNATURES={
+ 'Random':FunctionSignature.declaration(('self','x'),default_names=('x',)),
+ 'choice':FunctionSignature.declaration(('self','seq')),
  'seed':FunctionSignature.declaration(('self','a','version'),default_names=('a','version')),
  'randrange':FunctionSignature.declaration(('self','start','stop','step'),default_names=('stop','step')),
  'randint':FunctionSignature.declaration(('self','a','b')),
@@ -14,6 +17,23 @@ SIGNATURES={
 }
 C_FUNCTIONS=frozenset({'random','getrandbits'})
 PRIMITIVE=frozenset({'int','bool','int_bool','float','none','str','bytes'})
+
+
+@dataclass(frozen=True)
+class RandomType:
+    """A random.Random instance: a handle to its own MT state."""
+    _native_random=True
+    _native_stored_reference=True
+    _native_reference_cloneable=True
+    _native_owned_kinds=()
+    _native_python_type_name='Random'
+    _native_kind_tag='random_instance'
+    rust='ClassRandomStream'
+
+
+RANDOM=RandomType()
+METHODS=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice'})
+GLOBAL_STREAM='&class_random_global()'
 
 
 @dataclass
@@ -29,7 +49,7 @@ def binding(name,positional,keywords,metadata):
         if name=='random'and count:return 'TypeError: Random.random() takes no arguments ('+str(count)+' given)'
         if name=='getrandbits'and count!=1:return 'TypeError: Random.getrandbits() takes exactly one argument ('+str(count)+' given)'
         return None
-    try:SIGNATURES[name].bind([None]+positional,keywords,{'a':None,'version':None,'stop':None,'step':None})
+    try:SIGNATURES[name].bind([None]+positional,keywords,{'a':None,'x':None,'version':None,'stop':None,'step':None})
     except CallBindingError as error:
         from .native_aot_callables import binding_error
         target=SimpleNamespace(signature=SIGNATURES[name],qualified_name='Random.'+name,node=metadata)
@@ -45,7 +65,7 @@ def arguments(name,positional,keywords,*,emitter=None):
     else:
         from .native_classes import Expression
         none=Expression('()','none');integer=Expression(emitter.literal(1),'int')
-    defaults={'a':none,'version':integer if emitter is None else Expression(emitter.literal(2),'int'),'stop':none,'step':integer}
+    defaults={'a':none,'x':none,'version':integer if emitter is None else Expression(emitter.literal(2),'int'),'stop':none,'step':integer}
     return SIGNATURES[name].bind([none]+positional,keywords,defaults).by_name
 
 
@@ -59,8 +79,15 @@ def supported_index(model,node,value,label):
 
 
 class RandomAdapter:
-    NAMES=frozenset({'seed','random','getrandbits','randrange','randint','shuffle'})
-    TYPES=frozenset()
+    NAMES=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','Random'})
+    TYPES=frozenset({'Random'})
+
+    @staticmethod
+    def match_type(emitter,node,value,name):
+        from .native_unions import project,union_kind
+        from .native_classes import Expression
+        if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:RandomAdapter.match_type(emitter,node,Expression(code,kind),name))
+        return str(isinstance(value.kind,RandomType)).lower()
     DISPLAY_REQUIRES_BOUND_RECEIVER=True
 
     @staticmethod
@@ -72,8 +99,31 @@ class RandomAdapter:
         from .native_arrays import array_kind
         name=identity.name;failure=binding(name,positional,keywords,metadata)
         if failure:return RandomCall(factory(EMPTY),failure)
-        values=arguments(name,positional,keywords)
+        return analyze_values(model,node,name,arguments(name,positional,keywords),factory)
+
+    @staticmethod
+    def emit(emitter,node,identity,record,positional,keywords):
+        # A recorded binding error is raised without binding the arguments.
+        values=None if record.error else arguments(identity.name,positional,keywords,emitter=emitter)
+        return emit_values(emitter,node,identity.name,record,values,GLOBAL_STREAM)
+
+
+def analyze_values(model,node,name,values,factory):
+        from .native_classes import shape,ClassUnsupported
+        from .native_arrays import array_kind
         model.native_random_required=True
+        if name=='Random':
+            for kind in alternatives(shape(values['x'])):
+                if kind is None or kind in {'none','int','bool','int_bool'}:continue
+                raise ClassUnsupported(node,'random.Random() with a '+str(kind)+' seed needs its seed conversion; integer and None seeds are implemented',types=(('seed',kind),),proof='native random seed conversion')
+            return RandomCall(factory(RANDOM))
+        if name=='choice':
+            sequence=shape(values['seq'])
+            if not model.final and(sequence is None or None in alternatives(sequence)):return RandomCall(factory(EMPTY))
+            element=choice_element(sequence)
+            if element is None:
+                raise ClassUnsupported(node,'random.choice() needs indexed access for this sequence; native lists and tuples are implemented',types=(('sequence',sequence),),proof='native random choice sequence')
+            return RandomCall(factory(element))
         if name=='seed':
             for kind in alternatives(shape(values['a'])):
                 if kind is None or kind in {'none','int','bool','int_bool'}:continue
@@ -98,28 +148,116 @@ class RandomAdapter:
                 raise ClassUnsupported(node,'random.shuffle() needs ordered mutable item access for this receiver; native standard lists and numeric arrays are implemented, but user/immutable sequence shuffle protocols are not',types=(('sequence',kind),),proof='native random mutable shuffle sequence')
         return RandomCall(factory('float'if name=='random'else'int'if name in {'getrandbits','randrange','randint'}else'none'))
 
-    @staticmethod
-    def emit(emitter,node,identity,record,positional,keywords):
+
+def choice_element(kind):
+    """The element kind random.choice() returns from this sequence, if indexed."""
+    from .native_types import TupleType,TupleSequenceType,union_type
+    parts=alternatives(kind)
+    if not parts:return None
+    elements=[]
+    for part in parts:
+        if isinstance(part,(ListType,TupleSequenceType)):
+            # An empty list has no element kind; choosing from it raises.
+            elements.append(EMPTY if part.element is None else part.element)
+        elif isinstance(part,TupleType)and part.fields:elements.append(union_type(*part.fields))
+        # Values without len() raise TypeError at run time.
+        elif part in {'none','int','bool','int_bool','float'}:continue
+        else:return None
+    return union_type(*elements)if elements else None
+
+
+def emit_values(emitter,node,name,record,values,stream):
         from .native_classes import Expression,shape
         from .native import _string
         from .native_unions import union_kind,project
         wanted=shape(record.result)
         if record.error:return Expression(emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+_string(record.error)+'.to_owned())',node),wanted)
-        name=identity.name;values=arguments(name,positional,keywords,emitter=emitter)
+        if name=='Random':
+            seed=values['x']
+            def created(kind,code):
+                value=Expression(code,kind)
+                state='ClassRandomMt::entropy()'if kind=='none'else'ClassRandomMt::integer(&class_random_from_native(&('+emitter.number(value)+')))'
+                return 'Rc::new(RefCell::new(Some('+state+')))'
+            code=project(seed.kind,seed.code,created)if union_kind(seed.kind)else created(seed.kind,seed.code)
+            return Expression(code,RANDOM)
+        if name=='choice':return choice_value(emitter,node,values['seq'],wanted,stream)
         if name=='seed':
             seed=values['a']
             def seeded(kind,code):
                 value=Expression(code,kind)
-                if kind=='none':return emitter.at('class_random_seed_none()',node)
-                if kind in {'int','bool','int_bool'}:return emitter.at('class_random_seed_integer(&('+emitter.number(value)+'))',node)
+                if kind=='none':return emitter.at('class_random_seed_none('+stream+')',node)
+                if kind in {'int','bool','int_bool'}:return emitter.at('class_random_seed_integer('+stream+',&('+emitter.number(value)+'))',node)
                 return emitter.at('Err::<(),String>("TypeError: The only supported seed types are:\\nNone, int, float, str, bytes, and bytearray.".to_owned())',node)
             code=project(seed.kind,seed.code,seeded)if union_kind(seed.kind)else seeded(seed.kind,seed.code)
-        elif name=='random':code=emitter.at('class_random_float()',node)
-        elif name=='getrandbits':code=emitter.at('class_random_bits(&('+index_value(emitter,node,values[0])+'))',node)
-        elif name=='randrange':code=range_value(emitter,node,values)
-        elif name=='randint':code=randint_value(emitter,node,values)
-        else:code=shuffle_value(emitter,node,values['x'])
+        elif name=='random':code=emitter.at('class_random_float('+stream+')',node)
+        elif name=='getrandbits':code=emitter.at('class_random_bits('+stream+',&('+index_value(emitter,node,values[0])+'))',node)
+        elif name=='randrange':code=range_value(emitter,node,values,stream)
+        elif name=='randint':code=randint_value(emitter,node,values,stream)
+        else:code=shuffle_value(emitter,node,values['x'],stream)
         return Expression(code,wanted)
+
+
+def choice_value(emitter,node,sequence,wanted,stream):
+    from .native_classes import Expression
+    from .native_types import TupleType,TupleSequenceType
+    from .native_unions import union_kind,project
+    def chosen(kind,code):
+        index=emitter.fresh()
+        if isinstance(kind,ListType):
+            items=emitter.fresh()
+            value=Expression('{let '+items+'=('+code+').borrow();let '+index+'='+emitter.at('class_random_index('+stream+','+items+'.len())',node)+';'+items+'['+index+'].clone()}',kind.element)
+        elif isinstance(kind,TupleSequenceType):
+            value=Expression('{let '+index+'='+emitter.at('class_random_index('+stream+',('+code+').len())',node)+';('+code+').as_slice()['+index+'].clone()}',kind.element)
+        elif not isinstance(kind,TupleType):
+            from .native_class_builtins import _type_name
+            message='format!("TypeError: object of type \'{}\' has no len()",'+_type_name(emitter,Expression(code,kind),node)+')'
+            return emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+message+')',node)
+        else:
+            from .native_types import union_type
+            element=union_type(*kind.fields);owner=emitter.fresh()
+            arms=''.join(str(position)+'=>'+emitter.coerce(Expression(owner+'.'+str(position)+'.clone()',field),element,node)+','for position,field in enumerate(kind.fields))
+            value=Expression('{let '+owner+'=&('+code+');let '+index+'='+emitter.at('class_random_index('+stream+','+str(len(kind.fields))+')',node)+';match '+index+'{'+arms+'_=>unreachable!()}}',element)
+        return emitter.coerce(value,wanted,node)
+    code=project(sequence.kind,sequence.code,chosen)if union_kind(sequence.kind)else chosen(sequence.kind,sequence.code)
+    return Expression(code,wanted)
+
+
+def analyze_method(model,plan,node,owner,positional,keywords,environment):
+    """A method call on a random.Random instance uses that instance's state."""
+    from .native_classes import shape,ClassUnsupported,Cell
+    kinds=alternatives(shape(owner))
+    if not kinds or not any(isinstance(kind,RandomType)for kind in kinds):return None
+    if not all(isinstance(kind,RandomType)for kind in kinds):
+        raise ClassUnsupported(node,'a method call on a random.Random instance or another value needs per-branch dispatch; that call layout is not implemented',proof='finite random instance receiver')
+    name=node.func.attr
+    if name not in METHODS:raise ClassUnsupported(node,'Random.'+name+'() is not implemented by the native MT adapter',proof='native random method '+name)
+    if any(isinstance(value,ast.Starred)for value in node.args)or any(key is None for key,_ in keywords):
+        raise ClassUnsupported(node,'Random.'+name+'() with expanded arguments is not implemented',proof='expanded random method arguments')
+    keywords=dict(keywords)
+    factory=lambda kind:model.cell_for_kind(kind)
+    failure=binding(name,list(positional),keywords,node)
+    record=RandomCall(factory(EMPTY),failure)if failure else analyze_values(model,node,name,arguments(name,list(positional),keywords),factory)
+    if not hasattr(model,'native_random_methods'):model.native_random_methods={}
+    model.native_random_methods[plan.index,id(node)]=record
+    return model.remember(plan,node,record.result)
+
+
+def emit_method(emitter,node):
+    from .call_semantics import normalize_call
+    record=getattr(emitter.model,'native_random_methods',{}).get((emitter.plan.index,id(node)))
+    if record is None:return None
+    setup,owner=emitter.capture(emitter.expression(node.func.value))
+    positional,keywords=[],{}
+    for argument in normalize_call(node).evaluation_order:
+        before,value=emitter.capture(emitter.expression(argument.expression));setup+=before
+        if argument.name is None:positional.append(value)
+        else:keywords[argument.name]=value
+    from .native_classes import Expression
+    values=None if record.error else arguments(node.func.attr,positional,keywords,emitter=emitter)
+    result=emit_values(emitter,node,node.func.attr,record,values,'&'+owner.code)
+    # Bind the result so no borrow temporary outlives the captured operands.
+    value=emitter.fresh()
+    return Expression('{'+setup+'let '+value+'='+result.code+';'+value+'}',result.kind)
 
 
 def index_value(emitter,node,value):
@@ -148,7 +286,7 @@ def is_one(emitter,value):
     return 'false'
 
 
-def range_value(emitter,node,values):
+def range_value(emitter,node,values,stream):
     from .native_classes import Expression
     from .native_unions import project,union_kind
     start=values['start'];stop=values['stop'];step=values['step']
@@ -156,31 +294,31 @@ def range_value(emitter,node,values):
     def stopped(kind,code):
         if kind=='none':
             bad=emitter.at('Err::<(),String>("TypeError: Missing a non-None stop argument".to_owned())',node)
-            return '{if !('+is_one(emitter,step)+'){'+bad+';}'+emitter.at('class_random_range_one(&'+first+')',node)+'}'
+            return '{if !('+is_one(emitter,step)+'){'+bad+';}'+emitter.at('class_random_range_one('+stream+',&'+first+')',node)+'}'
         stop_value=Expression(code,kind);last,stride=emitter.fresh(),emitter.fresh()
         prefix='let '+last+'='+exact(emitter,index_value(emitter,node,stop_value))+';let '+stride+'='+exact(emitter,index_value(emitter,node,Expression('('+step.code+').clone()',step.kind)))+';'
         start_text=emitter.show(start,node);stop_text=emitter.show(stop_value,node);step_text=emitter.show(step,node)
         message='|include_step|if include_step{format!("ValueError: empty range in randrange({}, {}, {})",'+start_text+','+stop_text+','+step_text+')}else{format!("ValueError: empty range in randrange({}, {})",'+start_text+','+stop_text+')}'
-        return '{'+prefix+emitter.at('class_random_range_step(&'+first+',&'+last+',&'+stride+','+message+')',node)+'}'
+        return '{'+prefix+emitter.at('class_random_range_step('+stream+',&'+first+',&'+last+',&'+stride+','+message+')',node)+'}'
     body=project(stop.kind,stop.code,stopped)if union_kind(stop.kind)else stopped(stop.kind,stop.code)
     return '{'+setup+body+'}'
 
 
-def randint_value(emitter,node,values):
+def randint_value(emitter,node,values,stream):
     from .native_classes import Expression
     lower,upper=values['a'],values['b']
     first,last=emitter.fresh(),emitter.fresh()
     setup='let '+first+'='+exact(emitter,index_value(emitter,node,Expression('('+lower.code+').clone()',lower.kind)))+';'
     setup+='let '+last+'='+exact(emitter,index_value(emitter,node,Expression('('+upper.code+').clone()',upper.kind)))+';'
-    return '{'+setup+emitter.at('class_random_randint(&'+first+',&'+last+')',node)+'}'
+    return '{'+setup+emitter.at('class_random_randint('+stream+',&'+first+',&'+last+')',node)+'}'
 
 
-def shuffle_value(emitter,node,value):
+def shuffle_value(emitter,node,value,stream):
     from .native_classes import Expression,ClassUnsupported
     from .native_arrays import ArrayType
     from .native_unions import union_kind,project
-    if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:shuffle_value(emitter,node,Expression(code,kind)))
+    if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:shuffle_value(emitter,node,Expression(code,kind),stream))
     if isinstance(value.kind,ListType):target=value.code
     elif isinstance(value.kind,ArrayType):target=value.code+'.0'
     else:raise ClassUnsupported(node,'random.shuffle() receiver storage is not a native mutable sequence',proof='native random shuffle storage')
-    return emitter.at('class_random_shuffle(&mut *('+target+').borrow_mut())',node)
+    return emitter.at('class_random_shuffle('+stream+',&mut *('+target+').borrow_mut())',node)

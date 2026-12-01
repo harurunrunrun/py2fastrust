@@ -51,8 +51,10 @@ def domain(kind):
     if getattr(kind,'_native_builtin_type',False):return 'builtin_type'
     if getattr(kind,"_native_bound_mapping_method",False):return "function"
     if getattr(kind,'_native_item_getter',False):return 'function'
+    if getattr(kind,'_native_list_item_method',False):return 'function'
     if getattr(kind,'_native_bytearray',False):return 'bytearray'
     if getattr(kind,'_native_array',False):return 'array'
+    if getattr(kind,'_native_random',False):return 'random'
     if getattr(kind,'_native_exception_class',False):return 'exception_class'
     if getattr(kind,'_native_exception_value',False):return 'exception_value'
     if getattr(kind,"_native_builtin_singleton",False):return "builtin_singleton"
@@ -1339,6 +1341,9 @@ class Model:
             from .native_arrays import analyze_method as array_method
             array=array_method(self,plan,node,receiver,arguments,keywords,environment)
             if array is not None:return array
+            from .native_random import analyze_method as random_method
+            randomized=random_method(self,plan,node,receiver,arguments,keywords,environment)
+            if randomized is not None:return randomized
             from .native_text_join import analyze as analyze_join
             joined=analyze_join(self,plan,node,receiver,arguments,keywords,environment)
             if joined is not None:return joined
@@ -1418,7 +1423,9 @@ class Model:
             intrinsic=reader_member(receiver.tag,function.attr)
             if intrinsic is not None:
                 return analyze_reader(self,plan,node,intrinsic,arguments,keywords)
-            if receiver.tag is None and not self.final:
+            if receiver.tag in {None,"union"} and not self.final:
+                # Alternatives of a still-growing receiver are decided on the
+                # final pass; a union that remains then has no direct method.
                 return self.cell(plan,node)
             if receiver.tag=="none"and not self.final:
                 from .native_guard_flow import AnalysisPending
@@ -1447,6 +1454,9 @@ class Model:
             raise ClassUnsupported(node,'functools.KeyWrapper attribute '+repr(node.attr)+' requires exposed wrapper-object storage; this native adapter currently supports captured comparison-key factories in sorted and list.sort',types=(('receiver',shape(receiver)),),proof='exposed comparison-key object attributes')
         from .native_mapping_method_callables import acquire as acquire_mapping_method
         method=acquire_mapping_method(self,plan,node,receiver)
+        if method is not None:return method
+        from .native_list_method_callables import acquire as acquire_list_method
+        method=acquire_list_method(self,plan,node,receiver)
         if method is not None:return method
         default=self.mappings.defaultdicts.attribute(plan,node,receiver,environment)
         if default is not None:return default
@@ -1539,7 +1549,9 @@ class Model:
                     raise ClassUnsupported(node)
                 members = source.args
             else:
-                members = [self.item(source,node)]*len(node.elts)
+                # One item cell per target: an unresolved source must not make
+                # distinct targets share one placeholder cell.
+                members = [self.item(source,node) for _ in node.elts]
             for target, member in zip(node.elts,members):
                 self.target(plan,target,member,environment)
             return
@@ -1911,8 +1923,10 @@ class Emitter:
         if getattr(value,'_native_builtin_type',False):return value.rust
         if getattr(value,"_native_bound_mapping_method",False):return value.rust
         if getattr(value,'_native_item_getter',False):return value.rust
+        if getattr(value,'_native_list_item_method',False):return self.rust_type(value.receiver)
         if getattr(value,'_native_bytearray',False):return value.rust
         if getattr(value,"_native_array",False):return value.rust
+        if getattr(value,'_native_random',False):return value.rust
         if getattr(value,'_native_exception_class',False):return 'ClassExceptionClass'+value.rust_name
         if getattr(value,'_native_exception_value',False):return 'Rc<ClassExceptionValue'+str(value.record.index)+'>'
         if getattr(value,"_native_builtin_singleton",False):return "NativeNotImplemented"
@@ -2008,6 +2022,18 @@ class Emitter:
 
     def encoded(self, code, raw_kind, wanted, node, constant=None):
         return Expression(self.coerce(Expression(code,raw_kind,constant),wanted,node),wanted,constant)
+
+    def readonly_list_place(self,node,loaded):
+        """The argument place of a readonly list parameter read, else None.
+
+        Such a parameter is never rebound, so indexing it can use the handle
+        in place instead of a cloned reference.
+        """
+        from .native_primitive_parameter_places import lookup,reference as parameter_reference
+        if not isinstance(node,ast.Name)or type(loaded.kind)is not ListType:return None
+        if parameter_reference(self,node)is None:return None
+        place=lookup(self,self.model.resolved_name(self.plan,node)).code
+        return place if loaded.code==f"({place}).clone()"else None
 
     def capture(self, value):
         name = self.fresh()
@@ -2273,6 +2299,9 @@ class Emitter:
             from .native_mapping_method_callables import read as read_mapping_method
             method=read_mapping_method(self,node,wanted)
             if method is not None:return method
+            from .native_list_method_callables import read as read_list_method
+            method=read_list_method(self,node,wanted)
+            if method is not None:return method
             from .native_finite_attributes import selected,emit
             if selected(self.model,self.plan,node):
                 before,receiver=self.capture(self.expression(node.value))
@@ -2315,7 +2344,10 @@ class Emitter:
             field_item=field_item_reference(self,node)
             if field_item is not None:
                 return Expression('{'+field_item[0]+field_item_load(self,field_item[1],node,wanted).code+'}',wanted)
-            setup,owner = self.capture(self.expression(node.value))
+            loaded=self.expression(node.value)
+            borrowed=self.readonly_list_place(node.value,loaded)
+            setup,owner = self.capture(loaded)
+            if borrowed is not None:setup,owner="",Expression(borrowed,owner.kind)
             index_setup,index = self.capture(self.expression(node.slice))
             from .native_bytearray import emit_index as bytearray_index
             indexed=bytearray_index(self,node,owner,index,wanted)
@@ -2840,6 +2872,9 @@ class Emitter:
         from .native_arrays import emit_method as array_method
         array=array_method(self,node)
         if array is not None:return array
+        from .native_random import emit_method as random_method
+        randomized=random_method(self,node)
+        if randomized is not None:return randomized
         from .native_class_binding_contexts import instance_test
         tested=instance_test(self,node)
         if tested is not None:return tested
@@ -3054,7 +3089,9 @@ class Emitter:
             name=self.model.resolved_name(self.plan,target)
             return setup,("field",owner,plan,list(plan.fields).index(name),shape(plan.fields[name].cell))
         if isinstance(target,ast.Subscript):
-            setup,owner=self.capture(self.expression(target.value))
+            loaded=self.expression(target.value)
+            borrowed=self.readonly_list_place(target.value,loaded)
+            setup,owner=self.capture(loaded)
             more,index=self.capture(self.expression(target.slice))
             if getattr(owner.kind,'_native_bytearray',False):return setup+more,('bytearray_index',owner,index,self.kind(target))
             from .native_arrays import array_kind
@@ -3069,6 +3106,7 @@ class Emitter:
             if supported(owner.kind,index.kind):
                 return setup+more,("finite_list_index",owner,index,self.kind(target))
             if domain(owner.kind)!="list":raise ClassUnsupported(target)
+            if borrowed is not None:setup,owner="",Expression(borrowed,owner.kind)
             return setup+more,("index",owner,index,owner.kind.element)
         raise ClassUnsupported(target)
 

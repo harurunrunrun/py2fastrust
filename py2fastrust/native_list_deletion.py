@@ -39,7 +39,8 @@ def analyze(model, plan, target, environment):
         return False
     owner = model.expression(plan, target.value, environment)
     if shape(owner) is None and not model.final:
-        return False
+        # Not resolved yet: a later analysis pass decides this deletion.
+        return True
     if not _list_owner(owner):
         return False
     parts = (target.slice.lower, target.slice.upper, target.slice.step) if isinstance(target.slice, ast.Slice) else (target.slice,)

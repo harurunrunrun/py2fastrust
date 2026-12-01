@@ -216,7 +216,9 @@ class Registry:
         for plan in self.plans.values():
             if getattr(plan.node,'decorator_list',())and any(self.contains(shape(value),owner)for value in[*plan.arguments.values(),plan.result]):
                 member=(None if namespace is None or plan.owner is None else namespace.members.get((plan.owner.index,self.model.definition_name(plan.node))))
-                if member is None or member.descriptor!='classmethod':
+                # classmethod and staticmethod frames are ordinary callables
+                # once invoked; other decorators can replace the function.
+                if member is None or member.descriptor not in {'classmethod','staticmethod'}:
                     raise Unproved('decorated source frame has no closed ordinary callable capability')
             for node in self.own_nodes(plan):
                 kind=self.kind(plan,node)
