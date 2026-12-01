@@ -841,6 +841,17 @@ class _Generator:
         namespace=getattr(self,"inline_callback_globals",None)
         implicit=self.implicit_arguments(function,environment,namespace)
         if any(code in (f"&({slot})",f"({slot}).clone()",slot) for _,_,code in implicit for slot in lent):raise _Unsupported
+        # A module dict the callee may update is lent mutably: no other
+        # argument may reach it, and the caller forgets its known length.
+        for name,kind,code in implicit:
+            if kind=="dict_int":
+                slot=code[len("&mut "):]
+                from .native_mutable_arguments import dict_lend_safe
+                if any(slot in value.code for value in bound.values):raise _Unsupported
+                if not dict_lend_safe(self.source_unit,node,name):raise _Unsupported
+                current=environment.get(name)
+                if isinstance(current,_Binding)and current.slot==slot:
+                    environment[name]=_Binding(slot,_DictInfo(None))
         for _,kind,code in implicit:arguments.append(code)
         if namespace is not None:globals_at_call,names=namespace
         else:
@@ -911,6 +922,7 @@ class _Generator:
             elif isinstance(info,TypedListInfo)and isinstance(info.kind,ListType):
                 found.append((name,info.kind,f"&({information.slot})"))
             elif info in {"int","bool","float"}:found.append((name,info,information.slot))
+            elif isinstance(info,_DictInfo):found.append((name,"dict_int",f"&mut {information.slot}"))
             else:raise _Unsupported
         return tuple(found)
 
@@ -1638,7 +1650,9 @@ class _Generator:
                 if values.kind == "dict_int":
                     if index.kind != "int":
                         raise _Unsupported
-                    self.update_info(environment, target.value.id, _DictInfo(None, True))
+                    if target.value.id in environment:
+                        # An implicit module dict keeps its unknown-length binding.
+                        self.update_info(environment, target.value.id, _DictInfo(None, True))
                     setter=self.at(f"{values.code}.set({offset}, {result})",node)
                     return f"let {result} = {value.code};\nlet {offset} = {index.code};\n{setter};", environment
                 setter = self.at(f"native_set(&mut {values.code}, {offset}, {result})", node)
@@ -2246,6 +2260,11 @@ class _Specializations:
                 signature.append(f"{argument}: {rust_type(kind)}")
                 binding=_Binding(argument,TypedListInfo(kind,None))
                 local.register_type(kind)
+            elif kind=="dict_int":
+                signature.append(f"mut {argument}: &mut NativeDict")
+                binding=_Binding(argument,_DictInfo(None))
+                local.mutable_parameter_slots.add(argument)
+                local.has_dicts=True
             elif list_type(kind):
                 element="int" if kind=="list_int" else kind.element
                 signature.append(f"{argument}: &[{rust_type(element)}]")

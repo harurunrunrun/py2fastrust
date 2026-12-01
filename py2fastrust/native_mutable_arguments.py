@@ -162,3 +162,79 @@ def module_reads(unit, function):
                     pending.append(callee)
     cache[id(function)] = frozenset(names)
     return cache[id(function)]
+
+
+def _tree_parents(unit):
+    cached = unit.__dict__.get('_native_tree_parents')
+    if cached is None:
+        cached = {id(child): parent for parent in ast.walk(unit.tree) for child in ast.iter_child_nodes(parent)}
+        unit.__dict__['_native_tree_parents'] = cached
+    return cached
+
+
+def _named(node, name):
+    return any(isinstance(part, ast.Name) and part.id == name for part in ast.walk(node))
+
+
+def _plain_dict_uses(unit, name):
+    """Every load of the module name indexes it, tests membership, takes its
+    length or calls a method on it, so no second name refers to the dict."""
+    parents = _tree_parents(unit)
+    for node in ast.walk(unit.tree):
+        if not (isinstance(node, ast.Name) and node.id == name):
+            continue
+        if not isinstance(node.ctx, ast.Load):
+            if isinstance(node.ctx, ast.Store) and isinstance(parents.get(id(node)), (ast.Assign, ast.AnnAssign)):
+                continue
+            return False
+        parent = parents.get(id(node))
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            continue
+        if isinstance(parent, ast.Compare) and node in parent.comparators:
+            continue
+        if isinstance(parent, ast.Attribute) and isinstance(parents.get(id(parent)), ast.Call):
+            continue
+        if (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and parent.func.id in {'len', 'sorted', 'print'}
+                and node in parent.args):
+            continue
+        if isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node:
+            continue
+        return False
+    return True
+
+
+def dict_lend_safe(unit, call, name):
+    """A call may borrow the module dict `name` mutably: no enclosing loop or
+    comprehension iterates it, and the rest of the evaluated statement or
+    header does not hold a borrow of it."""
+    if unit is None or not isinstance(call, ast.Call) or not _plain_dict_uses(unit, name):
+        return False
+    parents = _tree_parents(unit)
+    child, node = call, parents.get(id(call))
+    scope = None
+    while node is not None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            break
+        if isinstance(node, (ast.For, ast.AsyncFor)) and child is not node.iter and _named(node.iter, name):
+            return False
+        if isinstance(node, ast.comprehension) and _named(node.iter, name):
+            return False
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            if any(_named(generator.iter, name) for generator in node.generators):
+                return False
+        if scope is None and isinstance(node, ast.stmt):
+            # Compound statements evaluate their header apart from the body.
+            scope = child if isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.With, ast.Try, ast.Match)) else node
+        child, node = node, parents.get(id(node))
+    if scope is None:
+        return False
+    return not any(isinstance(part, ast.Name) and part.id == name for part in ast.walk(scope)
+                   if not _within(part, call, parents))
+
+
+def _within(node, ancestor, parents):
+    while node is not None:
+        if node is ancestor:
+            return True
+        node = parents.get(id(node))
+    return False

@@ -238,6 +238,8 @@ def loop_header(g,node,environment):
         if fact is None:continue
         old=environment.get(name)
         if old is not None and not isinstance(old,_Binding):continue
+        # Module data passed as an implicit argument keeps its parameter binding.
+        if old is None and name in getattr(g,"implicit_bindings",{}):continue
         if fact.kind is None:
             raise _Unsupported(f"the compiler has not resolved a finite merged type for loop variable {name!r}, so its loop-carried native storage cannot be selected",node=node,types=((name,None),),proof="type fixed point across loop backedges")
         kind=native_kind(facts.header_storage.get(site,{}).get(name,fact.kind),g.bits)

@@ -369,6 +369,13 @@ class Solver:
     def allocation_context(self,context):
         return self.allocation_contexts.get(context,context)
 
+    def frame_allocation(self,part,context):
+        """The allocation was made by this call or by a call nested within it."""
+        own=self.allocation_context(context);made=part.site[0]
+        if made==own:return True
+        return (isinstance(own,tuple)and len(own)==3 and isinstance(made,tuple)and len(made)==3
+                and len(made[2])>len(own[2])and made[2][:len(own[2])]==own[2])
+
     def allocation(self,site,category,context):
         key=(self.allocation_context(context),site)
         result=Allocation(key,category)
@@ -532,7 +539,7 @@ class Solver:
         incoming=self.incoming_allocations(context)
         borrowed=self.borrowed_parameter_lists(context)if item_store else frozenset()
         for part in self.provenance(receiver).alternatives:
-            if isinstance(part,Allocation)and part.category=="list"and(part in incoming or part.site[0]!=self.allocation_context(context)):
+            if isinstance(part,Allocation)and part.category=="list"and(part in incoming or not self.frame_allocation(part,context)):
                 if part in borrowed:continue
                 self.shared_references.add(part)
 
@@ -983,11 +990,12 @@ class Solver:
             with self.iteration_access.function(context):
                 flow=(yield Request(self._block,(definition.body,state,globals,definition.signature.local_names,context)))
             result=flow.returns.join(value("none")) if flow.normal is not None else flow.returns
-            # A returned caller reference outlives this function frame. New local
-            # allocations can still move out as uniquely owned vectors.
+            # A returned caller reference outlives this function frame. Lists
+            # this call or its nested calls allocated can still move out as
+            # uniquely owned vectors.
             incoming=self.incoming_allocations(context)
             self.shared_references.update(part for part in self.provenance(result).alternatives
-                if isinstance(part,Allocation)and part.category=="list"and(part in incoming or part.site[0]!=self.allocation_context(context)))
+                if isinstance(part,Allocation)and part.category=="list"and(part in incoming or not self.frame_allocation(part,context)))
             self.cache[context]=result
             return result
         finally:
