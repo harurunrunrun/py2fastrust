@@ -53,7 +53,9 @@ class NativeIntegerJoinTests(unittest.TestCase):
     def test_only_the_canonical_integer_formatter_is_fused(self):
         direct=transpile(SOURCES['integer_join_order'],TranspileOptions(license='none'))
         self.assertTrue(direct.success,direct.diagnostics)
-        self.assertIn('struct NativeIntegerJoin',direct.rust_source)
+        # Either backend formats each integer straight into the joined text.
+        self.assertTrue('struct NativeIntegerJoin' in direct.rust_source
+                        or 'native_int_text(' in direct.rust_source and 'native_text_join_append(' in direct.rust_source)
         for name in ('integer_join_custom','integer_join_bytes','integer_join_keyword','integer_join_float'):
             result=transpile(SOURCES[name],TranspileOptions(license='none'))
             self.assertTrue(result.success,result.diagnostics)

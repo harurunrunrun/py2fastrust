@@ -319,6 +319,13 @@ class TypedContinuationProofTests(unittest.TestCase):
                      'recursive_range_loop_else_break','used_class_recursive_prefix'):
             for mode in ('i64','i128','bigint'):
                 with self.subTest(source=name,integer=mode):
+                    if name=='long_acyclic_module_data_40' and mode!='bigint':
+                        # Fixed-width module data reads are implicit call
+                        # arguments on the scalar backend, which needs no frames.
+                        lowered=transpile(SOURCES[name][0],TranspileOptions(license='none',integer=mode))
+                        self.assertTrue(lowered.success,lowered.diagnostics)
+                        self.assertNotIn('ClassScope',lowered.rust_source)
+                        continue
                     result,model=self.capture(name,mode)
                     self.assertTrue(model.typed_continuations.plans)
                     self.assertIn('fn class_native_region(',result.rust_source)

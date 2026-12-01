@@ -506,6 +506,7 @@ class _Generator:
         self.has_stdio = False
         self.has_native_modules = False
         self.borrowed_slots = set()
+        self.implicit_bindings = {}
         self.trusted_imports = frozenset()
         self.entry_local_names = set()
         self.entry_scope = None
@@ -824,11 +825,14 @@ class _Generator:
             kinds.append(value.kind)
             arguments.append(f"&({value.code})" if list_type(value.kind)and not isinstance(value.kind,SharedListType) else value.code)
         namespace=getattr(self,"inline_callback_globals",None)
+        implicit=self.implicit_arguments(function,environment,namespace)
+        for _,kind,code in implicit:arguments.append(code)
         if namespace is not None:globals_at_call,names=namespace
         else:
             globals_at_call = environment if self.function is None else self.global_environment
             names=set(environment)if self.function is None else self.global_names
-        variant = self.specializations.get(function, tuple(kinds), globals_at_call,global_names=names)
+        variant = self.specializations.get(function, tuple(kinds), globals_at_call,global_names=names,
+                                           implicit=tuple((name,kind)for name,kind,_ in implicit))
         if self.function is None:
             # A callee's globals are looked up at call time, including indirect
             # callees whose definitions may follow the caller definition.
@@ -854,6 +858,46 @@ class _Generator:
         trace = f"{self.expression_trace_id}(error)" if self.expression_trace_id is not None else "error"
         call += f".map_err(|mut error| {{ error.frames.push(({line}, {scope})); {trace} }})?"
         return _Expression(call,variant.return_kind)
+
+    def module_read(self,node):
+        """This load resolves to a main-module binding."""
+        unit=self.source_unit
+        try:ordinal=unit.ordinal(node)
+        except (KeyError,AttributeError):return False
+        cache=unit.__dict__.setdefault("_native_module_loads",None)
+        if cache is None:
+            cache=unit.__dict__["_native_module_loads"]=frozenset(binding.node for binding in unit.bindings
+                                                                     if binding.role=="load"and binding.owner==0)
+        return ordinal in cache
+
+    def implicit_arguments(self,function,environment,namespace):
+        """Module data the callee reads, passed as its value at this call.
+
+        No reached function writes a module binding, and module statements do
+        not run while a call is active, so every read inside the call observes
+        the binding the caller sees. Lists are borrowed read-only, like list
+        arguments; any other binding keeps the namespace frame path.
+        """
+        names=self.specializations.implicit_reads(function)
+        if not names:return ()
+        from .native_types import SharedListType
+        if namespace is not None:raise _Unsupported
+        bindings=environment if self.function is None else self.implicit_bindings
+        found=[]
+        for name in names:
+            information=bindings.get(name)
+            static=environment.get(name)if self.function is None else getattr(self,"global_environment",{}).get(name)
+            if _static_reference(static):continue
+            if not isinstance(information,_Binding):raise _Unsupported
+            info=information.info
+            if isinstance(info,_ListInfo):found.append((name,"list_int",f"&({information.slot})"))
+            elif isinstance(info,TypedListInfo)and isinstance(info.kind,SharedListType):
+                found.append((name,info.kind,f"({information.slot}).clone()"))
+            elif isinstance(info,TypedListInfo)and isinstance(info.kind,ListType):
+                found.append((name,info.kind,f"&({information.slot})"))
+            elif info in {"int","bool","float"}:found.append((name,info,information.slot))
+            else:raise _Unsupported
+        return tuple(found)
 
     def user_call_values(self,node,function,values,environment,*,reference_node):
         """Bind captured callback items without constructing a Python Call AST."""
@@ -964,6 +1008,8 @@ class _Generator:
                 return _Expression(literal.rust_atom(self.literal,_string),literal.kind,value)
             raise _Unsupported
         if isinstance(node, ast.Name):
+            if node.id not in environment and node.id in self.implicit_bindings and self.module_read(node):
+                environment = {node.id: self.implicit_bindings[node.id]}
             if node.id not in environment:
                 # A settled module integer constant is the same value at every
                 # read from any scope; frame selection admits only these reads.
@@ -2055,7 +2101,36 @@ class _Specializations:
                 if rooted(value.func.value) and value.func.attr not in {"count", "index", "copy"}:
                     raise _Unsupported(f"method {value.func.attr!r} may mutate a borrowed container argument; this ordinary-function path has no alias-preserving mutable argument/call-effect representation",node=value,proof="mutable function-argument identity and caller-visible effects")
 
-    def get(self, function, kinds, global_environment, global_names=None):
+    def implicit_reads(self, function):
+        """Main-module data names read by this function or its source callees."""
+        cache=self.__dict__.setdefault("_implicit_reads",{})
+        if id(function.node) in cache:return cache[id(function.node)]
+        unit=self.source_unit
+        if unit is None:return ()
+        stored={binding.name for binding in unit.bindings if binding.owner==0 and binding.role=="store"}
+        defined={binding.name for binding in unit.bindings if binding.owner==0 and binding.role=="definition"}
+        definitions={}
+        for statement in unit.tree.body:
+            if isinstance(statement,ast.FunctionDef):definitions.setdefault(statement.name,[]).append(statement)
+        from .native_constant_divisors import settled_module_constant
+        names,seen,pending=set(),set(),[function.node]
+        while pending:
+            node=pending.pop()
+            if id(node)in seen:continue
+            seen.add(id(node))
+            ordinals={unit.ordinal(part)for part in ast.walk(node)if isinstance(part,ast.Name)}
+            for binding in unit.bindings:
+                if binding.role!="load"or binding.owner!=0 or binding.node not in ordinals:continue
+                if binding.name in defined and binding.name not in stored:
+                    pending.extend(definitions.get(binding.name,()))
+                elif binding.name in stored:
+                    read=next((part for part in ast.walk(node)if isinstance(part,ast.Name)and unit.ordinal(part)==binding.node),None)
+                    if read is None or settled_module_constant(unit,read)is None:names.add(binding.name)
+        result=tuple(sorted(names))
+        cache[id(function.node)]=result
+        return result
+
+    def get(self, function, kinds, global_environment, global_names=None, implicit=()):
         # Function bodies can only read proved callable globals. Numeric or
         # mutable globals still require another direct representation. Snapshot
         # identities are part of the cache key so later rebindings cannot reuse
@@ -2064,7 +2139,7 @@ class _Specializations:
                            if _static_reference(value)}
         names=frozenset(global_environment)if global_names is None else frozenset(global_names)
         context=(tuple((name,id(value))for name,value in sorted(globals_at_call.items())),tuple(sorted(names)))
-        key = (id(function.node), kinds, context)
+        key = (id(function.node), kinds, context, implicit)
         if key in self.variants:
             return self.variants[key]
         # Type-changing recursion is still recursion. Keep Python's frame and
@@ -2121,6 +2196,29 @@ class _Specializations:
             else:
                 signature.append(f"{argument}: {rust_type(kind)}")
                 initializers.append(f"{local.bind(name, kind, environment)} = {argument};")
+        local.implicit_bindings={}
+        for index,(name,kind) in enumerate(implicit):
+            argument=f"native_global_{index}"
+            from .native_types import SharedListType
+            if isinstance(kind,SharedListType):
+                signature.append(f"{argument}: {rust_type(kind)}")
+                binding=_Binding(argument,TypedListInfo(kind,None))
+                local.register_type(kind)
+            elif list_type(kind):
+                element="int" if kind=="list_int" else kind.element
+                signature.append(f"{argument}: &[{rust_type(element)}]")
+                binding=_Binding(argument,_ListInfo(None) if kind=="list_int" else TypedListInfo(kind,None))
+                local.borrowed_slots.add(argument)
+                local.has_lists |= kind=="list_int"
+                local.has_typed_lists |= isinstance(kind,ListType)
+            else:
+                signature.append(f"{argument}: {rust_type(kind)}")
+                slot=local.bind(name,kind,environment)
+                initializers.append(f"{slot} = {argument};")
+                binding=environment[name]
+            environment[name]=binding
+            local.implicit_bindings[name]=binding
+        self.readonly_arrays(function.node,{name for name,kind in implicit if list_type(kind)and not isinstance(kind,SharedListType)})
         if self.function_input and services.input:
             signature.append("mut native_input: &mut NativeInput")
         if services.output:
@@ -2188,7 +2286,12 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
     except (SyntaxError,_Unsupported,RecursionError,ConstraintFailure)as error:
         if diagnostic_out is not None:diagnostic_out.append(_direct_diagnostic(source,filename,error,unit=unit))
         return None
-    if frame_selection.required:
+    fallback=None
+    if frame_selection.required and frame_selection.reasons==("module data binding reads",) and integer in {"i64","i128"}:
+        # Module data reads become implicit call arguments on the scalar path;
+        # the namespace frame path stays the general one when that fails.
+        fallback=frame_selection
+    elif frame_selection.required:
         from .native_classes import try_generate_classes
         return try_generate_classes(source, filename, integer, trusted_imports=trusted_imports,
                                     prune_output=prune_output, diagnostic_out=diagnostic_out, unit=unit,
@@ -2258,6 +2361,11 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
         if wrapper:
             body = f"'native_entrypoint: {{\n{body}\n}}"
     except (SyntaxError, _Unsupported, RecursionError, ConstraintFailure) as error:
+        if fallback is not None:
+            from .native_classes import try_generate_classes
+            return try_generate_classes(source, filename, integer, trusted_imports=trusted_imports,
+                                        prune_output=prune_output, diagnostic_out=diagnostic_out, unit=unit,
+                                        string_mode=string_mode,frame_selection=fallback)
         if diagnostic_out is not None:
             diagnostic_out.append(_direct_diagnostic(source, filename, error, unit=unit))
         return None
