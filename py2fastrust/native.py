@@ -2247,7 +2247,7 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
             generator.union_types.update(local.union_types)
             generator.text_predicates.update(local.text_predicates)
         for local in specializations.generators:
-            for flag in ("needs_integer_runtime", "has_fixed_parsing", "has_input", "has_borrowed_word_input", "has_lists", "has_dicts", "has_mapping_delete", "has_sets", "has_deques", "has_scalar_union", "has_extended_scalars", "has_iterator_frames", "has_callback_frames", "has_slices", "has_text_methods", "has_stdio", "has_tuples", "has_typed_lists", "has_native_modules", "has_key_containers", "has_native_words", "has_empty_type"):
+            for flag in ("needs_integer_runtime", "has_fixed_parsing", "has_input", "has_borrowed_word_input", "has_lists", "has_dicts", "has_mapping_delete", "has_sets", "has_deques", "has_scalar_union", "has_extended_scalars", "has_iterator_frames", "has_callback_frames", "has_slices", "has_text_methods", "has_stdio", "has_tuples", "has_typed_lists", "has_native_modules", "has_key_containers", "has_native_words", "has_empty_type", "uses_int_text"):
                 setattr(generator, flag, getattr(generator, flag) or getattr(local, flag))
         if wrapper:
             body = f"'native_entrypoint: {{\n{body}\n}}"
@@ -2303,6 +2303,9 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
         result.append(render_helpers(generator.bits,integer_runtime=generator.needs_integer_runtime,input_runtime=generator.has_input))
     if generator.has_extended_scalars:
         result.append(SCALAR_HELPERS)
+    if generator.uses_int_text:
+        from .native_scalar import INT_TEXT_HELPER
+        result.append(INT_TEXT_HELPER)
         for license_name in ("PYTHON_LICENSE.txt", "UNICODE_LICENSE.txt"):
             license_text = files("py2fastrust").joinpath("stdlib", license_name).read_text(encoding="utf-8")
             result.append("\n".join("// " + line for line in license_text.splitlines()) + "\n")

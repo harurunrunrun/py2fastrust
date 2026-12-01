@@ -31,6 +31,28 @@ impl NativeInput {
 '''
 
 
+INT_TEXT_HELPER = r'''
+/// str(int) for fixed-width integers: digits are written on the stack, so
+/// short results become inline text without a temporary String.
+fn native_int_text(value: NativeInt) -> NativeText {
+    let mut bytes = [0u8; 48];
+    let mut position = bytes.len();
+    let negative = value < 0;
+    let magnitude = value.unsigned_abs() as u128;
+    if magnitude <= u64::MAX as u128 {
+        let mut rest = magnitude as u64;
+        loop { position -= 1; bytes[position] = b'0' + (rest % 10) as u8; rest /= 10; if rest == 0 { break; } }
+    } else {
+        let mut rest = magnitude;
+        loop { position -= 1; bytes[position] = b'0' + (rest % 10) as u8; rest /= 10; if rest == 0 { break; } }
+    }
+    if negative { position -= 1; bytes[position] = b'-'; }
+    // SAFETY: only ASCII digits and '-' were written.
+    NativeText::from(unsafe { std::str::from_utf8_unchecked(&bytes[position..]) })
+}
+'''
+
+
 SCALAR_HELPERS = r'''
 fn native_float_divmod(a: f64, b: f64) -> Result<(f64, f64), String> {
     // Quotient/remainder adaptation: CPython 3.14 Objects/floatobject.c,
@@ -259,6 +281,7 @@ class ScalarGenerator(_Generator):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.has_extended_scalars = False
+        self.uses_int_text = False
 
     def slot(self, kind):
         if kind not in {"float", "str"}:
@@ -470,6 +493,9 @@ class ScalarGenerator(_Generator):
                     self.has_extended_scalars = True
                     if value.kind == "str":
                         return value
+                    if value.kind == "int":
+                        self.uses_int_text = True
+                        return _Expression(f"native_int_text({value.code})", "str")
                     code = (f"native_float_text({value.code})" if value.kind == "float" else
                             f'(if {value.code} {{ "True" }} else {{ "False" }}).to_owned()' if value.kind == "bool" else
                             f"({value.code}).to_string()")

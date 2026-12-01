@@ -3953,9 +3953,9 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
             pieces.extend([_named_helpers(SCALAR_HELPERS,{"native_float_text","native_float_div","native_float_divmod"}|getattr(model,"native_float_parsers",set())),
                            "impl ClassDisplay for f64 {fn class_str(&self)->String{native_float_text(*self)}}"])
     else:
-        from .native_scalar import SCALAR_HELPERS
+        from .native_scalar import SCALAR_HELPERS,INT_TEXT_HELPER
         from .native_integer_parsing import render_helpers as parsing_helpers
-        pieces.extend([_HELPERS,_named_helpers(_INPUT_HELPERS,{"native_space"}),parsing_helpers(string_mode),_SCALAR_UNION_HELPERS,SCALAR_HELPERS,
+        pieces.extend([_HELPERS,_named_helpers(_INPUT_HELPERS,{"native_space"}),parsing_helpers(string_mode),_SCALAR_UNION_HELPERS,SCALAR_HELPERS,INT_TEXT_HELPER,
                        "fn native_parse_bytes_integer(value:&[u8])->Result<NativeInt,String>{native_fixed_parse_ascii(value).ok_or_else(native_fixed_int_invalid)}",
                        "impl ClassDisplay for f64 {fn class_str(&self)->String{native_float_text(*self)}}"])
     from .native_float_identity import runtime as float_identity_runtime

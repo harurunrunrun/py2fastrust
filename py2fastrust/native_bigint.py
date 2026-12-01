@@ -86,6 +86,7 @@ class BigIntGenerator(BigIntText, BigIntLists, _Generator):
     def __init__(self, bits=0, functions=None, function=None, function_input=False, constructors=None, specializations=None):
         super().__init__(0, functions, function, function_input, constructors, specializations)
         self.has_extended_scalars = False
+        self.uses_int_text = False
 
     def normalize(self, value):
         from .literal_semantics import integer_policy

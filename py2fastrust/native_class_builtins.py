@@ -507,6 +507,9 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
             name=_type_name(emitter,arguments[0],node)
             return _error(emitter,node,wanted,f'format!("TypeError: int() argument must be a string, a bytes-like object or a real number, not \'{{}}\'",{name})')
     elif name == "str":
+        if arguments and arguments[0].kind=="int"and self.model.integer!="bigint":
+            # Fixed-width digits go straight into (usually inline) text.
+            return self.encoded(f"native_int_text({arguments[0].code})","str",wanted,node)
         code=('NativeText::new()'if not arguments else arguments[0].code+'.clone()'
               if arguments[0].kind=="str"else self.show(arguments[0],node))
     elif name == "bool":

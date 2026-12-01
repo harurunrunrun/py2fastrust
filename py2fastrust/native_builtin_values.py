@@ -66,6 +66,9 @@ def unary(g, identity, value, node):
     if name == "str" and value.kind in {"int","bool","int_bool","str"}:
         if g.bits:g.has_extended_scalars=True
         else:g.has_big_text=True
+        if value.kind=="int"and g.bits:
+            g.uses_int_text=True
+            return _Expression(f"native_int_text({value.code})","str")
         code=(g.coerce(value,"str") if value.kind=="str" else
               f'(if {value.code} {{"True"}}else{{"False"}}).to_owned()' if value.kind=="bool" else
               f"({value.code}).to_string()")

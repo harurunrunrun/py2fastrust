@@ -30,6 +30,13 @@ fn native_text_count(text:&str,pattern:&str,start:Option<i128>,stop:Option<i128>
         Some(part)=>if pattern.is_empty(){part.chars().count()+1}else{part.matches(pattern).count()},
     }
 }
+#[inline]
+fn native_text_join_append(result:&mut String,first:&mut bool,separator:&str,value:&str)->Result<(),String> {
+    let extra=if *first{0}else{separator.len()};
+    result.try_reserve(extra+value.len()).map_err(|_|"MemoryError: string is too large".to_owned())?;
+    if !*first{result.push_str(separator);}
+    *first=false;result.push_str(value);Ok(())
+}
 fn native_text_join_push(values:&mut Vec<NativeText>,value:NativeText)->Result<(),String> {
     values.try_reserve(1).map_err(|_|"MemoryError: string sequence is too large".to_owned())?;
     values.push(value);Ok(())
@@ -61,17 +68,20 @@ def try_text_method(generator, node, environment):
         lines=[f"let {receiver}=&({join_plan.method.receiver.captured.code});"]
         stream=Planner(g).lower(join_plan.source,environment)
         g.has_text_methods=True
-        values=g.temporary()
+        values,first=g.temporary(),g.temporary()
         lines.append(stream.construct())
-        lines.append(f"let mut {values}=Vec::<NativeText>::new();")
+        # Every item is already proved to be str, so no item can raise the
+        # join TypeError: append directly instead of collecting the items.
+        lines.append(f"let mut {values}=String::new();let mut {first}=true;")
         if stream.length==0:
             action='unreachable!("proved empty join source yielded");'
         else:
             if stream.tupled or len(stream.values)!=1 or stream.values[0].kind!="str":raise _Unsupported
-            action=g.at(f"native_text_join_push(&mut {values},{stream.values[0].code})",node)+";"
+            item=g.temporary()
+            action=(f"let {item}={stream.values[0].code};"
+                    +g.at(f"native_text_join_append(&mut {values},&mut {first},{receiver},&{item})",node)+";")
         lines.append(stream.emit(action,TraceContext(g.scope_name(),g.expression_trace_id),g.line_code(node)))
-        result=g.at(f"native_text_join({receiver},{values})",node)
-        return _text_expression("{ "+" ".join(lines)+f" {result} }}")
+        return _text_expression("{ "+" ".join(lines)+f" {values} }}")
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
             and node.func.attr in {"strip", "lstrip", "rstrip", "count"}):
         return None
