@@ -357,6 +357,9 @@ def try_statement(g,node,environment):
             lines.append(f'({storage.mutable})[{write_position}]={item};')
             return '\n'.join(lines),environment
     if isinstance(node,ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0],ast.Subscript):
+        from .native_list_slice_store import try_statement as slice_store
+        stored=slice_store(g,node,environment)
+        if stored is not None:return stored
         target = node.targets[0]
         if(isinstance(target.value,ast.Subscript)and not isinstance(target.slice,ast.Slice)
            and(type(kind_for(g,target.value,environment))is ListType

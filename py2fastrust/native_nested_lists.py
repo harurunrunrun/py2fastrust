@@ -176,6 +176,14 @@ def try_expression(g,node,environment):
         elif isinstance(node.op,ast.Add) and left.kind==right.kind and isinstance(left.kind,SharedListType):
             kind=left.kind
             code=g.at(f"native_typed_concat(&({a}.borrow())[..],&({b}.borrow())[..],|item|item,|item|item)",node)
+        elif (isinstance(node.op,ast.Add)and all(kind=="list_int"or type(kind)in{ListType,SharedListType}for kind in(left.kind,right.kind))
+              and _flat_element(left.kind)==_flat_element(right.kind)and immutable(_flat_element(left.kind))
+              and isinstance(kind_for(g,node,environment),SharedListType)):
+            # One shared and one owned operand: both are read once, in order,
+            # into a new list; immutable items need no identity sharing.
+            kind=left.kind if isinstance(left.kind,SharedListType)else right.kind
+            view=lambda name,operand:f"&({name}.borrow())[..]"if isinstance(operand.kind,SharedListType)else f"&({name})[..]"
+            code=g.at(f"native_typed_concat({view(a,left)},{view(b,right)},|item|item,|item|item)",node)
         else:raise _Unsupported("these shared list operand layouts do not have a compatible native list operator",node=node,types=(("left",left.kind),("right",right.kind)))
         result=g.temporary()
         return _Expression("{"+"".join(lines)+f"let {result}=native_shared_list({code});{result}"+"}",kind)
@@ -244,6 +252,9 @@ def _inplace(g,left,operator,right_node,node,environment):
     raise _Unsupported("this shared-list in-place operator is not implemented",node=node,types=(("left",left.kind),))
 
 
+def _flat_element(kind):return "int"if kind=="list_int"else kind.element
+
+
 def try_statement(g,node,environment):
     from .native import _Binding,_Expression,_Unsupported
     if isinstance(node,ast.AugAssign)and isinstance(node.target,ast.Name):
@@ -266,7 +277,11 @@ def try_statement(g,node,environment):
     if not isinstance(node,(ast.Assign,ast.AugAssign,ast.Delete)):return None
     target=(node.targets[0] if isinstance(node,(ast.Assign,ast.Delete)) and len(node.targets)==1 else node.target if isinstance(node,ast.AugAssign) else None)
     if not isinstance(target,ast.Subscript) or not isinstance(kind_for(g,target.value,environment),SharedListType):return None
-    if isinstance(target.slice,ast.Slice):raise _Unsupported("shared list slice assignment/deletion is not implemented",node=target)
+    if isinstance(target.slice,ast.Slice):
+        from .native_list_slice_store import try_statement as slice_store
+        stored=slice_store(g,node,environment)
+        if stored is not None:return stored
+        raise _Unsupported("shared list slice assignment/deletion is not implemented",node=target)
     from .native_shared_access import statement
     borrowed=statement(g,node,target,environment)
     if borrowed is not None:return borrowed

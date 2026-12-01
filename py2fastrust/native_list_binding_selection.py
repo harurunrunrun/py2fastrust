@@ -1,7 +1,7 @@
 """Select typed binding alternatives from actual solved list provenance."""
 import ast
 
-from .native_types import ListType
+from .native_types import EmptyType,ListType
 from .native_positional_selection import Provenance
 
 
@@ -22,5 +22,8 @@ def requires_frames(unit,analysis):
             # certify an allocation layout or treat MAY-alias sites as unique.
             choices=set()
             for origin in origins:choices.update(layouts.get(origin.site[1],()))
+            # An empty list literal whose element type was never constrained
+            # holds no values, so it fits the layout of any typed list.
+            if len(choices)>1:choices={kind for kind in choices if not isinstance(kind.element,EmptyType)}
             if len(choices)>1:return True
     return False

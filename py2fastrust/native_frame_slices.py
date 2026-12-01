@@ -36,9 +36,22 @@ def requires_frames(unit,analysis):
     from .native_types import TupleSequenceType,ListType,immutable
     from .native_range_slices import has_range_value
     nodes={unit.ordinal(node):node for node in ast.walk(unit.tree)}
+    parents={id(child):parent for parent in nodes.values()for child in ast.iter_child_nodes(parent)}
+    def flat_list(kind):
+        return type(kind)is ListType and immutable(kind.element)
+    def plain_store(facts,node):
+        # A single-target store of a typed immutable-element list into a
+        # typed immutable-element list has a direct scalar lowering.
+        parent=parents.get(id(node))
+        if not(isinstance(parent,ast.Assign)and parent.targets==[node]):return False
+        if not flat_list(facts.expressions.get(unit.ordinal(node.value))):return False
+        if not flat_list(facts.expressions.get(unit.ordinal(parent.value))):return False
+        return all(bound is None or set(alternatives(facts.expressions.get(unit.ordinal(bound))))<=INTEGRAL|{"none"}
+                   for bound in(node.slice.lower,node.slice.upper,node.slice.step))
     for facts in analysis.scopes.values():
         if any(isinstance(node,ast.Subscript)and isinstance(node.ctx,ast.Store)
                and isinstance(node.slice,ast.Slice)and unit.ordinal(node.value)in facts.values
+               and not plain_store(facts,node)
                for node in nodes.values()):return True
         for site in facts.expressions:
             node=nodes.get(site)

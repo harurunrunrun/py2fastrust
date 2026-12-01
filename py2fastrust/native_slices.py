@@ -47,6 +47,18 @@ fn native_slice_indices(length:usize,start:Option<i128>,stop:Option<i128>,step:O
     let bounded_step=step.clamp(-limit,limit);
     Ok(NativeSlice {cursor:start,step:bounded_step,remaining})
 }
+fn native_slice_assign<T>(values:&mut Vec<T>,indices:NativeSlice,simple:bool,items:Vec<T>)->Result<(),String> {
+    if simple {
+        let start=usize::try_from(indices.cursor).expect("validated slice index");
+        values.splice(start..start+indices.remaining,items);
+        return Ok(());
+    }
+    if indices.remaining!=items.len() {
+        return Err(format!("ValueError: attempt to assign sequence of size {} to extended slice of size {}",items.len(),indices.remaining));
+    }
+    for (index,item) in indices.zip(items) {values[index]=item;}
+    Ok(())
+}
 fn native_flat_slice<T:Clone>(values:&[T],indices:NativeSlice)->Vec<T> {
     let mut result=Vec::with_capacity(indices.len());
     for index in indices {result.push(values[index].clone());}

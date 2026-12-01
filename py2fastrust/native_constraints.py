@@ -232,6 +232,8 @@ class SemanticGraph:
             op="slice" if isinstance(node.slice,ast.Slice) else "index"
             args=(self.expression(node.value),tuple(self.expression(bound) for bound in (node.slice.lower,node.slice.upper,node.slice.step) if bound is not None)) if op=="slice" else (self.expression(node.value),self.expression(node.slice))
         elif isinstance(node,ast.BinOp):op="binary";args=(self.expression(node.left),self.expression(node.right));data=type(node.op).__name__
+        elif isinstance(node,ast.Slice):
+            op="slice_bounds";args=tuple(self.expression(bound) for bound in (node.lower,node.upper,node.step) if bound is not None)
         elif isinstance(node,ast.JoinedStr):
             op="formatted"
             args=tuple(self.expression(part.value)for part in node.values if isinstance(part,ast.FormattedValue))
@@ -713,6 +715,10 @@ class Solver:
                 joined=merge([state,possible])
                 state.clear();state.update(joined)
             result=value("bool")
+        elif op=="slice_bounds":
+            # A stored slice evaluates its present bounds left to right; the
+            # slice object itself is not a typed value.
+            for child in args:self.iteration_access.implicit((yield evaluate(child)))
         elif op=="formatted":
             # Every f-string evaluates to str; fields are read left to right.
             for child in args:self.iteration_access.implicit((yield evaluate(child)))
@@ -1028,6 +1034,11 @@ class Solver:
                 for target in operation.data:
                     if target[0]=="index":
                         receiver=(yield evaluate(target[1]));index=(yield evaluate(target[2]))
+                        if isinstance(self.graph.nodes.get(target[2].site),ast.Slice):
+                            # Slice assignment stores the items of its iterable.
+                            item_values=self.field_values(item,"iteration")
+                            self.store_index(receiver,index,item_values,context)
+                            continue
                         self.store_index(receiver,index,item,context)
                     elif target[0]=="attribute":
                         (yield evaluate(target[1]));self.iteration_access.unknown()
