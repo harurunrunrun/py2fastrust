@@ -2,7 +2,8 @@
 
 The fixture exercises input parsing, containers, collections, heapq, cached
 recursion, classes, exceptions, generators and formatting; its output must
-equal CPython's in every mode, so it stays within 64-bit integer results.
+equal CPython's in every mode, so it is converted with Python arithmetic and
+stays within 64-bit integer results.
 
 Use --wheel to check the packaged compiler from an isolated directory.  The
 generated executables run with PATH pointing to a nonexistent directory.
@@ -129,7 +130,7 @@ def check(root, wheel):
                    f"sys.path.insert(0, {str(package_root)!r})\n"
                    "from py2fastrust import TranspileOptions, transpile\n"
                    f"result = transpile({SOURCE!r}, TranspileOptions(integer={integer!r}, "
-                   "filename='standalone.py', optimize=False, license='MIT'))\n"
+                   "filename='standalone.py', optimize=False, license='MIT', arithmetic='python'))\n"
                    "assert result.success, '\\n'.join(map(str, result.diagnostics))\n"
                    "assert result.rust_source.startswith('// LICENSE: Unlicense\\n')\n"
                    "assert 'If the original Python source specifies a license, that license takes precedence.' in result.rust_source\n"
