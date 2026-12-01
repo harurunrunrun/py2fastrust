@@ -138,6 +138,7 @@ class Planner:
         self.iteration_site=iteration_site
         self.borrow_input_words=borrow_input_words
         self.row_view=False
+        self.row_view_mut=False
 
     def leaf(self, setup, begin, iterator, fields, owners=(), eager=False, tupled=False,
              length=None, nonempty=False, unpack_length=None):
@@ -315,6 +316,15 @@ class Planner:
             mode = view[1] if view else "keys"
             fields = (("int", "@.0", False), ("int", "@.1", False)) if mode == "items" else (
                 ("int", "@.1" if mode == "values" else "@.0", False),)
+        elif value.kind == "matrix_int" and self.row_view_mut:
+            # A proved writing row view: rows are replaced item by item in place
+            # and the body never reads the owner.
+            if owner.endswith('.as_ref().expect("validated container binding")'):
+                owner = owner.replace('.as_ref()', '.as_mut()', 1)
+            elif setup:
+                raise _Unsupported
+            begin = f"let {cursor} = {owner}.iter_mut();"
+            fields = (("list_int", "@", False),)
         else:
             begin = f"let {cursor} = {owner}.iter();"
             from .native_sequence_plans import element_type
@@ -708,10 +718,11 @@ def try_reduction(generator, node, environment):
     return _Expression(code, kind)
 
 
-def _row_view_site(g,node):
+def _row_view_site(g,node,*,mutable=False):
     analysis=getattr(g,"type_analysis",None)
-    if analysis is None or not analysis.row_views or node.orelse:return False
-    try:return analysis.graph.unit.ordinal(node)in analysis.row_views
+    views=analysis.mutable_row_views if mutable and analysis is not None else getattr(analysis,"row_views",None)
+    if not views or node.orelse:return False
+    try:return analysis.graph.unit.ordinal(node)in views
     except KeyError:return False
 
 
@@ -762,7 +773,8 @@ def _view_loop(g,node,environment,plan,planner,stream,view):
     context["edges"]=[(marker,kind,without_view(state))for marker,kind,state in context["edges"]]
     initialization,body,joined=g.finish_loop(node,environment,widened,context,body,without_view(remaining),
                                               nonempty,stream.length is None or stream.length>1,zero)
-    binding=f"let {slot}:&{rust_type(value.kind)}=&({value.code});"
+    binding=(f"#[allow(unused_mut)] let mut {slot}:&mut {rust_type(value.kind)}={value.code};"if planner.row_view_mut
+             else f"let {slot}:&{rust_type(value.kind)}=&({value.code});")
     loop=region.emit(stream,binding+"\n"+body,TraceContext(g.scope_name(),g.expression_trace_id),
                      g.line_code(node),continue_label)
     return (stream.construct()+"\n"+header_initializers+"\n"+initialization
@@ -782,6 +794,7 @@ def try_for_loop(generator, node, environment):
     planner = Planner(g, snapshot_strings=written,
                       iteration_site=node if borrowable_for(plan.source)else None)
     planner.row_view=_row_view_site(g,node)
+    planner.row_view_mut=planner.row_view and _row_view_site(g,node,mutable=True)
     stream = planner.lower(plan.source, environment)
     # Validate tuple shape independently of the function/module bindings.
     pairs = planner.target_values(node.target,stream)

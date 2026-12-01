@@ -13,7 +13,7 @@ def allocations(solver):
     if any(fact.identity.unknown or fact.identity.unbound
             or any(getattr(identity, 'name', None) in observers for identity in fact.identity.alternatives)
             for fact in solver.calls.values()):
-        solver.row_views = frozenset()
+        solver.row_views = solver.mutable_row_views = frozenset()
         return frozenset()
     parents = {id(child): parent for parent in ast.walk(unit.tree) for child in ast.iter_child_nodes(parent)}
     bindings = {row.node: row for row in unit.bindings}
@@ -117,7 +117,7 @@ def allocations(solver):
             scope = unit.scopes[scope].parent
         return True
 
-    proved, views = set(), set()
+    proved, views, mutable = set(), set(), set()
     for root in solver.allocations.values():
         shape=solver.kind(value(root))
         if(root.category!='list'or not isinstance(shape,ListType)
@@ -141,7 +141,7 @@ def allocations(solver):
         if any(id(solver.graph.nodes[child.site[1]]) not in fresh_nodes for child in children):
             continue
         valid = True
-        rows, mutations, iterations, walks = set(), set(), [], []
+        rows, mutations, iterations, walks, stores = set(), set(), [], [], set()
         for context, node in uses.get(root, ()):
             if node is creation:
                 continue
@@ -184,6 +184,17 @@ def allocations(solver):
             if (isinstance(parent, ast.Subscript) and parent.value is node
                     and isinstance(parent.ctx, ast.Load) and scalar(context, parent.slice)):
                 return True
+            if (isinstance(parent, ast.Subscript) and parent.value is node
+                    and isinstance(parent.ctx, ast.Store) and scalar(context, parent.slice)):
+                # An item store replaces one scalar in place; the row keeps its
+                # length, so the walk over the rows stays valid.
+                statement = parents.get(id(parent))
+                if (isinstance(statement, ast.AugAssign) or isinstance(statement, ast.Assign)
+                        and statement.targets == [parent]) and scalar(context, statement.value):
+                    stores.update(unit.ordinal(loop) for loop in walks
+                                  if unit.name_for(loop.target) == unit.name_for(node) and inside(loop, node))
+                    return True
+                return False
             if isinstance(parent, ast.Call) and parent.args == [node] and not parent.keywords:
                 return any(builtin(context, parent, name) for name in ('sum', 'min', 'max'))
             if isinstance(parent, ast.Call) and len(parent.args) == 2 and parent.args[1] is node:
@@ -238,10 +249,17 @@ def allocations(solver):
         def changes_owner(node):
             return (isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
                 and unit.name_for(node) == binding_name)
+        # A writing view borrows the rows mutably for the whole walk, so its
+        # body must not read the owner at all.
+        writers = [loop for loop in walks if unit.ordinal(loop) in stores]
+        if any(inside(loop, node) for loop in writers for _, node in uses.get(root, ())):
+            continue
         if valid and all(not any(id(node) in mutations or changes_owner(node)
                 for statement in loop.body for node in ast.walk(statement)) for loop in iterations):
             proved.add(root)
             proved.update(children)
             views.update(unit.ordinal(loop) for loop in walks)
+            mutable.update(stores)
     solver.row_views = frozenset(views)
+    solver.mutable_row_views = frozenset(mutable)
     return frozenset(proved)
