@@ -20,9 +20,46 @@ fn native_modular_product(a:u128,b:u128,modulus:u128)->u128 {
     }
     result
 }
+// Moduli below 2^32: residues multiply within u64 and a Barrett reciprocal
+// replaces each 64-bit division with a widening multiply.
+fn native_small_modpow(base:u128,negative:bool,exponent:NativeInt,m:u64)->Result<u64,String> {
+    let mut b=if base>>64==0{(base as u64)%m}else{(base%(m as u128))as u64};
+    if negative&&b!=0{b=m-b;}
+    if exponent<0 {
+        // Bezout coefficients stay within the modulus in magnitude.
+        let(mut old_r,mut r)=(m,b);
+        let(mut old_t,mut t)=(0i64,1i64);
+        while r!=0 {
+            let q=old_r/r;
+            (old_r,r)=(r,old_r-q*r);
+            (old_t,t)=(t,old_t-q as i64*t);
+        }
+        if old_r!=1{return Err("ValueError: base is not invertible for the given modulus".into());}
+        b=old_t.rem_euclid(m as i64)as u64%m;
+    }
+    let reciprocal=u64::MAX/m;
+    let reduce=|x:u64|->u64 {
+        let q=((x as u128*reciprocal as u128)>>64)as u64;
+        let mut r=x-q*m;
+        while r>=m{r-=m;}
+        r
+    };
+    let mut e=exponent.unsigned_abs() as u128;
+    let mut result=1%m;
+    while e!=0 {
+        if e&1!=0{result=reduce(result*b);}
+        e>>=1;
+        if e!=0{b=reduce(b*b);}
+    }
+    Ok(result)
+}
 fn native_fixed_modpow(base:NativeInt,exponent:NativeInt,modulus:NativeInt)->Result<NativeInt,String> {
     if modulus==0{return Err("ValueError: pow() 3rd argument cannot be 0".into());}
     let m=modulus.unsigned_abs() as u128;
+    if m<=u32::MAX as u128 {
+        let result=native_small_modpow(base.unsigned_abs() as u128,base<0,exponent,m as u64)? as u128;
+        return Ok(if modulus<0&&result!=0{-((m-result)as NativeInt)}else{result as NativeInt});
+    }
     let mut b=(base.unsigned_abs() as u128)%m;
     if base<0&&b!=0{b=m-b;}
     if exponent<0 {
@@ -39,18 +76,6 @@ fn native_fixed_modpow(base:NativeInt,exponent:NativeInt,modulus:NativeInt)->Res
         b=old_t;
     }
     let mut e=exponent.unsigned_abs() as u128;
-    if m<=u32::MAX as u128 {
-        // Residues below 2^32 multiply within u64.
-        let (m,mut b)=(m as u64,b as u64);
-        let mut result=1%m;
-        while e!=0 {
-            if e&1!=0{result=result*b%m;}
-            e>>=1;
-            if e!=0{b=b*b%m;}
-        }
-        let result=result as u128;
-        return Ok(if modulus<0&&result!=0{-((m as u128-result)as NativeInt)}else{result as NativeInt});
-    }
     let mut result=1%m;
     while e!=0 {
         if e&1!=0{result=native_modular_product(result,b,m);}
