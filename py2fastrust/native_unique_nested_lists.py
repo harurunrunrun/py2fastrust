@@ -13,6 +13,7 @@ def allocations(solver):
     if any(fact.identity.unknown or fact.identity.unbound
             or any(getattr(identity, 'name', None) in observers for identity in fact.identity.alternatives)
             for fact in solver.calls.values()):
+        solver.row_views = frozenset()
         return frozenset()
     parents = {id(child): parent for parent in ast.walk(unit.tree) for child in ast.iter_child_nodes(parent)}
     bindings = {row.node: row for row in unit.bindings}
@@ -64,7 +65,28 @@ def allocations(solver):
             return all(scalar(context,element)for element in node.elts)
         return scalar(context,node)
 
-    proved = set()
+    def inside(loop, node):
+        return any(node is part for statement in loop.body for part in ast.walk(statement))
+
+    def named(context, node, name):
+        # The expression's value is exactly this builtin object.
+        item = solver.records.get((context, unit.ordinal(node)))
+        found = None if item is None else solver.provenance(item)
+        return (found is not None and not found.unknown and not found.unbound
+                and found.alternatives == {BuiltinIdentity(name)})
+
+    def consumed_text(context, call):
+        # map(str, row) consumed at once by a join call: no lazy iterator survives.
+        if not builtin(context, call, 'map') or len(call.args) != 2 or call.keywords:
+            return False
+        if not named(context, call.args[0], 'str'):
+            return False
+        join = parents.get(id(call))
+        return (isinstance(join, ast.Call) and join.args == [call] and not join.keywords
+                and isinstance(join.func, ast.Attribute) and join.func.attr == 'join'
+                and kind(context, join.func.value) == 'str')
+
+    proved, views = set(), set()
     for root in solver.allocations.values():
         shape=solver.kind(value(root))
         if(root.category!='list'or not isinstance(shape,ListType)
@@ -88,7 +110,7 @@ def allocations(solver):
         if any(id(solver.graph.nodes[child.site[1]]) not in fresh_nodes for child in children):
             continue
         valid = True
-        rows, mutations, iterations = set(), set(), []
+        rows, mutations, iterations, walks = set(), set(), [], []
         for context, node in uses.get(root, ()):
             if node is creation:
                 continue
@@ -100,6 +122,13 @@ def allocations(solver):
                 break
             if length(context, node):
                 continue
+            if (isinstance(parent, ast.For) and parent.iter is node and not parent.orelse
+                    and isinstance(parent.target, ast.Name)):
+                # `for row in rows`: the row name is a read-only view inside
+                # this body; every read of it is checked below.
+                walks.append(parent)
+                iterations.append(parent)
+                continue
             if (not isinstance(parent, ast.Subscript) or parent.value is not node
                     or not isinstance(parent.ctx, ast.Load) or not scalar(context, parent.slice)):
                 valid = False
@@ -107,14 +136,42 @@ def allocations(solver):
             rows.add(id(parent))
         if not valid:
             continue
+
+        def view(context, node, parent):
+            if (not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load)
+                    or not any(unit.name_for(loop.target) == unit.name_for(node) and inside(loop, node)
+                               for loop in walks)):
+                return False
+            if isinstance(parent, ast.For) and parent.iter is node:
+                iterations.append(parent)
+                return True
+            if length(context, node):
+                return True
+            if (isinstance(parent, (ast.If, ast.While, ast.IfExp)) and parent.test is node
+                    or isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not)):
+                return True
+            if (isinstance(parent, ast.Subscript) and parent.value is node
+                    and isinstance(parent.ctx, ast.Load) and scalar(context, parent.slice)):
+                return True
+            if isinstance(parent, ast.Call) and parent.args == [node] and not parent.keywords:
+                return any(builtin(context, parent, name) for name in ('sum', 'min', 'max'))
+            if isinstance(parent, ast.Call) and len(parent.args) == 2 and parent.args[1] is node:
+                return consumed_text(context, parent)
+            if isinstance(parent, ast.Starred):
+                call = parents.get(id(parent))
+                return isinstance(call, ast.Call) and named(context, call.func, 'print')
+            return False
+
         for child in children:
             for context, node in uses.get(child, ()):
                 if id(node) in fresh_nodes:
                     continue
-                if id(node) not in rows:
-                    valid = False
-                    break
                 parent = parents.get(id(node))
+                if id(node) not in rows:
+                    if not view(context, node, parent):
+                        valid = False
+                        break
+                    continue
                 if isinstance(parent, ast.For) and parent.iter is node:
                     iterations.append(parent)
                 elif length(context, node):
@@ -154,4 +211,6 @@ def allocations(solver):
                 for statement in loop.body for node in ast.walk(statement)) for loop in iterations):
             proved.add(root)
             proved.update(children)
+            views.update(unit.ordinal(loop) for loop in walks)
+    solver.row_views = frozenset(views)
     return frozenset(proved)

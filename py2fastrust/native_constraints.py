@@ -307,6 +307,8 @@ class Analysis:
     scopes: object
     iterations: int
     heap: object=field(default_factory=dict)
+    # `for row in rows` loops whose row name is a read-only view of a unique row.
+    row_views: frozenset=frozenset()
 
     def scope(self,function=None,kinds=()):
         key=(None,()) if function is None else (self.graph.unit.ordinal(function),tuple(canonical_kind(kind) for kind in kinds))
@@ -350,6 +352,9 @@ class Solver:
         self.resets={}
         self.calls={}
         self.shared_references=set()
+        # Lists bound to two live names at once; waived only for rows whose
+        # every use is proved by native_unique_nested_lists.
+        self.alias_references=set()
         self.allocation_contexts={}
         self.incoming_sources={}
         self.active_iterations=[]
@@ -543,7 +548,7 @@ class Solver:
             incoming={part for part in self.provenance(item).alternatives if isinstance(part,Allocation)and part.category=="list"}
             if incoming:
                 for name,other in state.items():
-                    if name!=target[1]:self.shared_references.update(incoming&self.provenance(other).alternatives)
+                    if name!=target[1]:self.alias_references.update(incoming&self.provenance(other).alternatives)
             state[target[1]]=item
         elif target[0]=="unpack":
             fields=None
@@ -1195,9 +1200,9 @@ class Solver:
         from .native_types import shared_storage_payload
         def shared_lists(kind):
             return shared_storage_payload(kind)or isinstance(kind,ListType)and shared_lists(kind.element)
-        shared={part for part in self.shared_references if shared_lists(self.kind(value(part)))}
         from .native_unique_nested_lists import allocations as unique_nested_allocations
         unique_nested=unique_nested_allocations(self)
+        shared={part for part in self.shared_references|(self.alias_references-unique_nested) if shared_lists(self.kind(value(part)))}
         for allocation in self.allocations.values():
             if allocation.category!="list" or not shared_lists(self.kind(value(allocation))):continue
             children=self.provenance(self.field(allocation,"element"))
@@ -1270,7 +1275,7 @@ class Solver:
         iteration_access=self.iteration_access.export(key)
         keys=set(allocations)|set(headers)|set(expressions)|set(resets)|set(calls)
         scopes={scope:ScopeFacts(MappingProxyType(allocations.get(scope,{})),MappingProxyType({site:MappingProxyType(state) for site,state in headers.get(scope,{}).items()}),MappingProxyType(expressions.get(scope,{})),frozenset(site for context,site in self.constructors if key(context)==scope),MappingProxyType(resets.get(scope,{})),MappingProxyType(calls.get(scope,{})),MappingProxyType(values.get(scope,{})),MappingProxyType(storage.get(scope,{})),MappingProxyType({site:MappingProxyType(state)for site,state in header_storage.get(scope,{}).items()}),MappingProxyType(iteration_access.get(scope,{}))) for scope in keys}
-        return Analysis(self.graph,MappingProxyType(scopes),iteration+1,MappingProxyType(self.variables.copy()))
+        return Analysis(self.graph,MappingProxyType(scopes),iteration+1,MappingProxyType(self.variables.copy()),getattr(self,'row_views',frozenset()))
 
 
 def analyze(unit):return Solver(SemanticGraph(unit)).solve()

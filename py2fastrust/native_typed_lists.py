@@ -570,7 +570,9 @@ def stream(g,node,environment,planner,*,value=None):
     if shared is not None:return shared
     if not isinstance(value.kind,ListType):
         return None
-    if not immutable(value.kind.element):
+    # A proved row-view loop reads each mutable row in place.
+    view=not immutable(value.kind.element)and planner.row_view
+    if not immutable(value.kind.element)and not view:
         raise _Unsupported
     _enable(g)
     cursor = g.temporary()
@@ -578,7 +580,7 @@ def stream(g,node,environment,planner,*,value=None):
     from .native_container_reads import capture
     read = capture(g,node,value,environment)
     owner,setup = read.owner,read.setup
-    fields = ((value.kind.element,"@.clone()",True),)
+    fields = ((value.kind.element,"@",False),)if view else((value.kind.element,"@.clone()",True),)
     return planner.leaf(setup,f"let {cursor}={owner}.iter();",cursor,fields,owners,length=value.length,
                         unpack_length=("",f"{owner}.len()"))
 

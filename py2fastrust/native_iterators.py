@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from .native import _Binding, _DequeInfo, _Expression, _MaybeInfo, _Unsupported, _string
-from .native_types import TupleType,TupleSequenceType,DequeType,deque_type, immutable, maybe_type, rust_type, tuple_code, tuple_field
+from .native_types import ListType,TupleType,TupleSequenceType,DequeType,deque_type, immutable, maybe_type, rust_type, tuple_code, tuple_field
 from .call_semantics import CallBindingError
 from .native_stream_plans import ConsumerKind, ProducerKind, consumer_plan, context
 from .references import BuiltinIdentity
@@ -137,6 +137,7 @@ class Planner:
         self.snapshot_strings = frozenset(snapshot_strings)
         self.iteration_site=iteration_site
         self.borrow_input_words=borrow_input_words
+        self.row_view=False
 
     def leaf(self, setup, begin, iterator, fields, owners=(), eager=False, tupled=False,
              length=None, nonempty=False, unpack_length=None):
@@ -154,6 +155,11 @@ class Planner:
                 values.append(g.text_from_codepoint(name))
                 continue
             code = raw.replace("@", item)
+            if not owned and self.row_view and type(kind) is ListType:
+                # A proved row view borrows the row in place.
+                assignments.append(f"let {name} = {code};")
+                values.append(_Expression(name, kind, owned=False))
+                continue
             if not owned and kind != "list_int":
                 from .native_dictionary_copy_places import copy_kind
                 from .native_types import EmptyType, reference_cloneable
@@ -702,6 +708,67 @@ def try_reduction(generator, node, environment):
     return _Expression(code, kind)
 
 
+def _row_view_site(g,node):
+    analysis=getattr(g,"type_analysis",None)
+    if analysis is None or not analysis.row_views or node.orelse:return False
+    try:return analysis.graph.unit.ordinal(node)in analysis.row_views
+    except KeyError:return False
+
+
+def _row_view(g,node,pairs):
+    # The analysis proved every read of this row name is a read-only use in
+    # the body, and the body never mutates the rows or rebinds their owner.
+    from .native_types import ListType
+    analysis=getattr(g,"type_analysis",None)
+    if analysis is None or not analysis.row_views or node.orelse or len(pairs)!=1:return None
+    try:ordinal=analysis.graph.unit.ordinal(node)
+    except KeyError:return None
+    target,value=pairs[0]
+    if ordinal not in analysis.row_views or value.owned:return None
+    if value.kind!="list_int"and type(value.kind)is not ListType:return None
+    return target,value
+
+
+def _view_loop(g,node,environment,plan,planner,stream,view):
+    from .native_types import TypedListInfo
+    from .native import _ListInfo
+    target,value=view
+    header_initializers,widened=g.loop_header(node,environment)
+    inside=widened.copy()
+    slot=g.temporary()
+    inside[target.id]=_Binding(slot,_ListInfo(None)if value.kind=="list_int"else TypedListInfo(value.kind))
+    break_label,continue_label=g.temporary(),g.temporary()
+    context={"label":continue_label,"break_label":break_label,"continue_label":continue_label,"edges":[]}
+    guard_depth=len(g.iterating_lists)
+    g.iterating_lists.extend(stream.owners-{target.id})
+    g.loops.append(context)
+    from .native_regions import scope,site
+    region=scope(g,site(g,node),inside,stream)
+    try:
+        with region:
+            body,remaining=g.statements(node.body,inside)
+    finally:
+        g.loops.pop()
+        del g.iterating_lists[guard_depth:]
+    nonempty=stream.nonempty or stream.length is not None and stream.length>0
+    zero=stream.length==0
+    # The view lives only inside each iteration; every loop exit sees the name
+    # exactly as it was before the loop.
+    def without_view(state):
+        if state is None:return None
+        state=state.copy();state.pop(target.id,None)
+        if target.id in widened:state[target.id]=widened[target.id]
+        return state
+    context["edges"]=[(marker,kind,without_view(state))for marker,kind,state in context["edges"]]
+    initialization,body,joined=g.finish_loop(node,environment,widened,context,body,without_view(remaining),
+                                              nonempty,stream.length is None or stream.length>1,zero)
+    binding=f"let {slot}:&{rust_type(value.kind)}=&({value.code});"
+    loop=region.emit(stream,binding+"\n"+body,TraceContext(g.scope_name(),g.expression_trace_id),
+                     g.line_code(node),continue_label)
+    return (stream.construct()+"\n"+header_initializers+"\n"+initialization
+            +f"\n'{break_label}: {{\n{loop}\n}}"),joined
+
+
 def try_for_loop(generator, node, environment):
     """Lower a typed stream with the common binding and loop-edge proofs."""
     if not isinstance(node, ast.For):
@@ -714,6 +781,7 @@ def try_for_loop(generator, node, environment):
     from .native_iteration_effects import borrowable_for
     planner = Planner(g, snapshot_strings=written,
                       iteration_site=node if borrowable_for(plan.source)else None)
+    planner.row_view=_row_view_site(g,node)
     stream = planner.lower(plan.source, environment)
     # Validate tuple shape independently of the function/module bindings.
     pairs = planner.target_values(node.target,stream)
@@ -722,6 +790,9 @@ def try_for_loop(generator, node, environment):
     refinement=""
     if any(target.id in g.iterating_lists for target in targets):
         raise _Unsupported
+    view=_row_view(g,node,pairs)
+    if view is not None:
+        return _view_loop(g,node,environment,plan,planner,stream,view)
     if any(value.kind == "list_int" and not value.owned for value in values):
         # A Python row binding may survive mutation/replacement of its owner.
         # Those persistent shared rows need the shared-container backend.
