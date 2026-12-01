@@ -54,11 +54,21 @@ def allocations(solver):
         return (isinstance(parent, ast.Call) and parent.args == [node]
             and not parent.keywords and builtin(context, parent, 'len'))
 
+    from .native_types import TupleType
+    def row_item(item):
+        # Scalars, or immutable tuples of scalars: neither can alias a row.
+        return item in SCALARS or (isinstance(item,TupleType)and item.fields
+                                   and all(field in SCALARS for field in item.fields))
+    def item_value(context,node):
+        if isinstance(node,ast.Tuple)and isinstance(node.ctx,ast.Load):
+            return all(scalar(context,element)for element in node.elts)
+        return scalar(context,node)
+
     proved = set()
     for root in solver.allocations.values():
         shape=solver.kind(value(root))
         if(root.category!='list'or not isinstance(shape,ListType)
-           or not isinstance(shape.element,ListType)or shape.element.element not in SCALARS):
+           or not isinstance(shape.element,ListType)or not row_item(shape.element.element)):
             continue
         if root in solver.shared_references or root in ambiguous:
             continue
@@ -109,6 +119,10 @@ def allocations(solver):
                     iterations.append(parent)
                 elif length(context, node):
                     continue
+                elif (isinstance(parent, (ast.If, ast.While, ast.IfExp)) and parent.test is node
+                        or isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not)):
+                    # A truth test only observes the row length.
+                    continue
                 elif (isinstance(parent, ast.Subscript) and parent.value is node
                         and isinstance(parent.ctx, ast.Load) and scalar(context, parent.slice)):
                     continue
@@ -124,7 +138,7 @@ def allocations(solver):
                 elif isinstance(parent, ast.Attribute) and parent.value is node and parent.attr == 'append':
                     call = parents.get(id(parent))
                     if (not isinstance(call, ast.Call) or call.func is not parent
-                            or len(call.args) != 1 or call.keywords or not scalar(context, call.args[0])):
+                            or len(call.args) != 1 or call.keywords or not item_value(context, call.args[0])):
                         valid = False
                         break
                     mutations.add(id(call))
