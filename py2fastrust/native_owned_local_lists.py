@@ -368,7 +368,8 @@ fn class_owned_list_repeat<T:Clone>(values:&[T],count:&NativeInt)->Result<Vec<T>
     if count==0||values.is_empty(){return Ok(Vec::new());}
     let length=values.len().checked_mul(count).ok_or_else(||"MemoryError: list is too large".to_owned())?;
     let mut result=Vec::new();result.try_reserve(length).map_err(|_|"MemoryError: cannot allocate list".to_owned())?;
-    for _ in 0..count{result.extend(values.iter().cloned());}
+    if values.len()==1{result.resize(length,values[0].clone());}
+    else{for _ in 0..count{result.extend(values.iter().cloned());}}
     Ok(result)
 }
 '''
