@@ -57,7 +57,18 @@ def compare_values(g,node,values,environment=None):
     if any(type(operator)not in operators for operator in node.ops):
         raise _Unsupported("non-None object identity is not proved")
     names=[g.temporary()for _ in values];tail="true"
+    codes=[g.number(value)for value in values]
+    if getattr(g,"bits",1)==0 or getattr(g,"bits",1) is None:
+        # Big integers are compared by reference; a cloned local read is
+        # borrowed unless a later operand's code assigns that local.
+        import re
+        for index,code in enumerate(codes):
+            found=re.fullmatch(r"\((native_var_\d+)\)\.clone\(\)",code)
+            later="".join(codes[index+1:])
+            if found is not None and not re.search(re.escape(found.group(1))+r"\s*=(?!=)",later):
+                codes[index]=f"&({found.group(1)})"
+            else:codes[index]=f"&({code})"
     for index in reversed(range(len(node.ops))):
         test=f"{names[index]}{operators[type(node.ops[index])]}{names[index+1]}"
-        tail=f"{{let {names[index+1]}={g.number(values[index+1])};({test})&&({tail})}}"
-    return _Expression(f"{{let {names[0]}={g.number(values[0])};{tail}}}","bool")
+        tail=f"{{let {names[index+1]}={codes[index+1]};({test})&&({tail})}}"
+    return _Expression(f"{{let {names[0]}={codes[0]};{tail}}}","bool")

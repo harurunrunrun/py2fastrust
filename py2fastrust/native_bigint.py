@@ -359,7 +359,18 @@ class BigIntGenerator(BigIntText, BigIntLists, _Generator):
         real=real_binary(self,operator,left,right,node)
         if real is not None:return real
         first,second = self.temporary(),self.temporary()
-        setup = f"let {first}={self.number(left)}; let {second}={self.number(right)};"
+        left_code,right_code=self.number(left),self.number(right)
+        def borrowed(code,other):
+            # A cloned local read is borrowed instead when the other operand's
+            # code cannot assign that local; both are evaluated in order.
+            import re
+            found=re.fullmatch(r"\((native_var_\d+)\)\.clone\(\)",code)
+            if found is None or re.search(re.escape(found.group(1))+r"\s*=(?!=)",other):return None
+            return found.group(1)
+        left_slot,right_slot=borrowed(left_code,right_code),borrowed(right_code,left_code)
+        setup = (f"let {first}=&({left_slot});" if left_slot else f"let {first}={left_code};")
+        setup += (f" let {second}=&({right_slot});" if right_slot else f" let {second}={right_code};")
+        if right_slot:second=f"(*{second})"
         if isinstance(operator,ast.Div):
             self.has_extended_scalars=True
             return _Expression('{'+setup+self.at(first+'.ratio(&'+second+')',node)+'}','float')
