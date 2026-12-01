@@ -181,6 +181,8 @@ class Program:
     units: tuple[SourceUnit, ...]
     modules: tuple[Module, ...]
     source_map: tuple[SourceLocation, ...]
+    # Module-scope exec(<str literal>) calls: (main call ordinal, unit name).
+    exec_units: tuple[tuple[int, str], ...] = ()
 
     @property
     def native_imports(self):
@@ -614,6 +616,16 @@ def build_program(source, filename="<input>", module_paths=(), include_modules=(
     resolver.units[main.name] = main
     resolver.order.append(main.name)
     resolver.scan(main)
+    exec_units = []
+    for index, call in enumerate(_exec_literals(main)):
+        # The literal is the user's own source text, compiled as CPython does
+        # when exec runs it: a separate "<string>" module code object.
+        try:unit = parse_source(call.args[0].value, "<string>", name=f"\0exec:{index}")
+        except (SyntaxError, CompilationError):continue
+        resolver.units[unit.name] = unit
+        resolver.order.append(unit.name)
+        resolver.scan(unit)
+        exec_units.append((main.ordinal(call), unit.name))
     for name in include_modules:resolver.load(name, main, main.tree)
     unsafe = {name for name,module in resolver.modules.items() if module.origin not in {"builtin","vendored"}}
     while True:
@@ -635,7 +647,25 @@ def build_program(source, filename="<input>", module_paths=(), include_modules=(
             locations.append(SourceLocation(scope_offset + node.scope, counters[node.scope], unit.filename, node.line, node.column))
             counters[node.scope] += 1
         scope_offset += len(unit.scopes)
-    return Program(units[0], units, tuple(resolver.modules.values()), tuple(locations))
+    return Program(units[0], units, tuple(resolver.modules.values()), tuple(locations), tuple(exec_units))
+
+
+def _exec_literals(unit):
+    """Calls of the builtin exec with one str literal, in module scope."""
+    if any(binding.name == "exec" and binding.role not in {"load"} for binding in unit.bindings):
+        return []
+    found = []
+    def visit(node):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef,
+                             ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            return
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "exec"
+                and len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Constant)
+                and type(node.args[0].value) is str):
+            found.append(node)
+        for child in ast.iter_child_nodes(node):visit(child)
+    for statement in unit.tree.body:visit(statement)
+    return found
 
 
 def native_namespace_diagnostic(unit):

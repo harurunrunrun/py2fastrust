@@ -92,9 +92,16 @@ class LinkedUnit:
         self.future_flags=self.main.future_flags
         self.native_imports=self.main.native_imports
         self._unit_numbers={unit.name:i for i,unit in enumerate(self.source_units)}
-        self.module_numbers=dict(self._unit_numbers)
+        # exec(<literal>) code runs in the main module's globals: its module
+        # level names are main module names, and it is not a module object.
+        self.exec_units=dict(getattr(program,'exec_units',()))
+        executed=set(self.exec_units.values())
+        self.module_numbers={}
+        for unit in self.source_units:
+            if unit.name not in executed:self.module_numbers[unit.name]=len(self.module_numbers)
+        for name in executed:self.module_numbers[name]=self.module_numbers[self.main.name]
         for module in program.modules:
-            if module.name not in self.module_numbers:self.module_numbers[module.name]=len(self.module_numbers)
+            if module.name not in self.module_numbers:self.module_numbers[module.name]=len(set(self.module_numbers.values()))
         self._units_by_name={unit.name:unit for unit in self.source_units}
         self._node_units={}
         self._scope_units={}
@@ -110,9 +117,11 @@ class LinkedUnit:
         for unit in self.source_units:
             self._offsets[unit.name]=(node_offset,scope_offset)
             roots[unit.name]=scope_offset
-            module_writes={binding.name for binding in unit.bindings
-                           if unit.scopes[binding.owner].kind=="module" and binding.role not in {"load","parameter"}}
-            module_writes.update(self.star_imports.module_writes.get(unit.name,()))
+            shared=(unit,)if unit is not self.main and unit.name not in self.exec_units.values()else tuple(
+                value for value in self.source_units if value is self.main or value.name in self.exec_units.values())
+            module_writes={binding.name for member in shared for binding in member.bindings
+                           if member.scopes[binding.owner].kind=="module" and binding.role not in {"load","parameter"}}
+            for member in shared:module_writes.update(self.star_imports.module_writes.get(member.name,()))
             raw_bindings={binding.node:binding for binding in unit.bindings}
             for node in ast.walk(unit.tree):
                 if isinstance(node,_TOKENS):continue
@@ -282,6 +291,7 @@ class ModuleLinker:
         metadata={module.name:module for module in linked.program.modules}
         units={unit.name:unit for unit in self.unit.source_units}
         for name,number in self.unit.module_numbers.items():
+            if name in self.unit.exec_units.values():continue
             source=None if name in self.unit.native_adapter_modules else units.get(name)
             record=metadata.get(name)
             self.modules[name]=ModulePlan(name,number,source,
@@ -522,6 +532,8 @@ class ModuleLinker:
 def needs_linking(program,*,integer="i64",scalar_stdout=False):
     from .native_star_imports import is_star
     if any(is_star(node)for unit in program.units for node in ast.walk(unit.tree)):return True
+    # exec(<literal>) code shares the module namespace of the linked path.
+    if getattr(program,'exec_units',()):return True
     from .module_catalog import VENDORED_MODULES
     from .native_module_capabilities import needs_linked_members
     from .native_class_namespaces import requires_namespaces

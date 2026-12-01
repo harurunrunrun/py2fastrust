@@ -152,6 +152,15 @@ class LinkedModel(Model):
 
     def is_module_plan(self,plan):return plan in self.module_plans.values()or plan is self.module
 
+    def exec_plan(self,node):
+        """The module-body plan an exec(<literal>) call runs, if node is one."""
+        if not isinstance(node,ast.Call)or not self.unit.exec_units:return None
+        try:ordinal=self.unit.main.ordinal(node)
+        except KeyError:return None
+        name=self.unit.exec_units.get(ordinal)
+        if name is None or self.unit.original_unit(node)is not self.unit.main:return None
+        return getattr(self,'exec_plans',{}).get(name)
+
     def iter_nodes(self):
         from .native_annotations import executable_nodes
         for unit in self.unit.executable_source_units:
@@ -168,6 +177,7 @@ class LinkedModel(Model):
 
     def discover(self):
         linker=self.module_linker
+        self.exec_plans={}
         for unit in self.unit.executable_source_units:
             if unit is self.unit.main:plan=self.module
             else:
@@ -176,6 +186,9 @@ class LinkedModel(Model):
                 merge(plan.result,Cell("none"),unit.tree)
                 self.plans.append(plan)
             self.module_plans[unit.name]=plan
+            if unit.name in self.unit.exec_units.values():
+                self.exec_plans[unit.name]=plan
+                continue
             linker.modules[unit.name].initializer=plan
         for unit in self.unit.executable_source_units:
             for node in unit.tree.body:
@@ -197,6 +210,11 @@ class LinkedModel(Model):
         linker.seed_namespaces()
 
     def expression(self,plan,node,environment):
+        plan_of_exec=self.exec_plan(node)
+        if plan_of_exec is not None:
+            # exec(<literal>) runs its code object in these module globals.
+            self.activate_frame(plan,node,plan_of_exec,environment)
+            return self.remember(plan,node,Cell("none"))
         from .native_typing_metadata import registry
         metadata=registry(self).analyze(plan,node,environment)
         if metadata is not None:return metadata
@@ -658,6 +676,13 @@ class LinkedEmitter(Emitter):
         return Expression(code,wanted)
 
     def call(self,node):
+        exec_plan=self.model.exec_plan(node)
+        if exec_plan is not None:
+            from .native_class_calls import call as plan_call
+            return Expression('{let _='+plan_call(self,f"class_function_{exec_plan.index}(class_scope.clone())",exec_plan,node)+';}','none')
+        return self.linked_call(node)
+
+    def linked_call(self,node):
         from .native_class_inheritance import emit_super_call
         inherited=emit_super_call(self,node)
         if inherited is not None:return inherited
