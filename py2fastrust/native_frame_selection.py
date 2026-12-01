@@ -18,6 +18,9 @@ class FrameSelection:
     recursive_definitions: frozenset[int]
     call_targets: object
     references: object=None
+    # Reasons only an exemption removed; the scalar path tries first and the
+    # frame path still lowers the program when that fails.
+    relaxed: tuple[str,...]=()
 
 
 def _cyclic_nodes(edges):
@@ -244,7 +247,9 @@ def select_frames(unit,*,integer="i64"):
     from .native_aot_callables import requires_cells
     if requires_cells(unit,analysis,references):reasons+=("first-class AOT function references",)
     from .native_class_capabilities import shared_tuple_storage,mapping_handles
+    relaxed=()
     if shared_tuple_storage(analysis,unit):reasons+=("shared mutable tuple storage",)
+    elif shared_tuple_storage(analysis):relaxed+=("shared mutable tuple storage",)
     if mapping_handles(unit,analysis):reasons+=("native mapping identity/key storage",)
     from .native_class_deques import requires_frames as deque_requires_frames
     if deque_requires_frames(unit,analysis):reasons+=("shared deque identity and element storage",)
@@ -320,4 +325,4 @@ def select_frames(unit,*,integer="i64"):
     from .native_owned_matrix_places import requires_frames as matrix_requires_frames
     if matrix_requires_frames(unit,analysis):reasons+=("private recursive vector matrix places",)
     if not reasons:references=None
-    return FrameSelection(bool(reasons),reasons,analysis,recursive,MappingProxyType(targets),references)
+    return FrameSelection(bool(reasons),reasons,analysis,recursive,MappingProxyType(targets),references,relaxed)

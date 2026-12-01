@@ -2333,16 +2333,26 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
         # Module data reads become implicit call arguments on the scalar path;
         # the namespace frame path stays the general one when that fails.
         fallback=frame_selection
-    elif frame_selection.required:
+    elif not frame_selection.required and frame_selection.relaxed:
+        from dataclasses import replace as replace_selection
+        fallback=replace_selection(frame_selection,required=True,reasons=frame_selection.relaxed)
+    if frame_selection.required and fallback is None:
         from .native_classes import try_generate_classes
         return try_generate_classes(source, filename, integer, trusted_imports=trusted_imports,
                                     prune_output=prune_output, diagnostic_out=diagnostic_out, unit=unit,
                                     string_mode=string_mode,frame_selection=frame_selection)
     if integer == "bigint":
         from .native_bigint import try_generate_bigint
-        return try_generate_bigint(source, filename, prune_output=prune_output,
-                                   diagnostic_out=diagnostic_out,trusted_imports=trusted_imports,unit=unit,
-                                   string_mode=string_mode,type_analysis=frame_selection.analysis)
+        attempt = [] if fallback is not None else diagnostic_out
+        generated = try_generate_bigint(source, filename, prune_output=prune_output,
+                                        diagnostic_out=attempt,trusted_imports=trusted_imports,unit=unit,
+                                        string_mode=string_mode,type_analysis=frame_selection.analysis)
+        if generated is None and fallback is not None:
+            from .native_classes import try_generate_classes
+            return try_generate_classes(source, filename, integer, trusted_imports=trusted_imports,
+                                        prune_output=prune_output, diagnostic_out=diagnostic_out, unit=unit,
+                                        string_mode=string_mode,frame_selection=fallback)
+        return generated
     if integer not in {"i64", "i128"}:
         if diagnostic_out is not None:
             diagnostic_out.append(_direct_diagnostic(source, filename, unit=unit))
