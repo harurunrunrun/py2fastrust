@@ -388,7 +388,9 @@ def direct_diagnostic(source, filename, error=None, node=None, unit=None):
     if proof:
         message += " Required proof: " + proof + "."
     if node is not None:
-        segment = ast.get_source_segment(source, node)
+        # A linked program's node can belong to another module's source.
+        try:segment = ast.get_source_segment(source, node)
+        except (IndexError, UnicodeError):segment = None
         if segment:
             snippet = " ".join(segment.split())
             if len(snippet) > 100:

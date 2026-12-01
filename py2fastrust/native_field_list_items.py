@@ -57,6 +57,9 @@ def reference(emitter, target):
     setup, value = emitter.capture(emitter.expression(receiver))
     if not isinstance(value.kind, InstanceType) or value.kind.name != kind.name:return None
     more, index = emitter.capture(emitter.expression(target.slice))
+    if index.kind not in {'int', 'bool'}:
+        # Other index kinds keep the general attribute-then-index path.
+        return None
     used = emitter.model.__dict__.setdefault('field_list_items', set())
     used.add((owner.index, position))
     return setup + more, ('field_index', value, owner, position, index, field)
