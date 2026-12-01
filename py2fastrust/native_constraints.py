@@ -232,6 +232,10 @@ class SemanticGraph:
             op="slice" if isinstance(node.slice,ast.Slice) else "index"
             args=(self.expression(node.value),tuple(self.expression(bound) for bound in (node.slice.lower,node.slice.upper,node.slice.step) if bound is not None)) if op=="slice" else (self.expression(node.value),self.expression(node.slice))
         elif isinstance(node,ast.BinOp):op="binary";args=(self.expression(node.left),self.expression(node.right));data=type(node.op).__name__
+        elif isinstance(node,ast.JoinedStr):
+            op="formatted"
+            args=tuple(self.expression(part.value)for part in node.values if isinstance(part,ast.FormattedValue))
+            args+=tuple(self.expression(part.format_spec)for part in node.values if isinstance(part,ast.FormattedValue)and part.format_spec is not None)
         elif isinstance(node,ast.UnaryOp):op="unary";args=(self.expression(node.operand),);data=type(node.op).__name__
         elif isinstance(node,ast.Compare):op="compare";args=tuple(self.expression(item) for item in (node.left,*node.comparators));data=tuple(type(operator).__name__ for operator in node.ops)
         elif isinstance(node,ast.BoolOp):op="join";args=tuple(self.expression(item) for item in node.values)
@@ -709,6 +713,10 @@ class Solver:
                 joined=merge([state,possible])
                 state.clear();state.update(joined)
             result=value("bool")
+        elif op=="formatted":
+            # Every f-string evaluates to str; fields are read left to right.
+            for child in args:self.iteration_access.implicit((yield evaluate(child)))
+            result=value("str")
         elif op=="unary":
             operand=(yield evaluate(args[0]));self.iteration_access.implicit(operand)
             result=value("bool") if term.data=="Not" else self.compute("unary:"+term.data,(operand,))
@@ -730,6 +738,8 @@ class Solver:
                         from .native_float_powers import real_node
                         if self.kind(second)=='float'and real_node(self.graph.nodes[term.site]):operation+=':real_float'
                 result=self.compute(operation,(first,second))
+                # printf-style formatting of a str always produces str.
+                if term.data=="Mod"and first.alternatives==frozenset({"str"})and not result.alternatives:result=value("str")
         elif op in {"join","conditional"}:
             result=BOTTOM
             if op=="conditional":

@@ -129,8 +129,12 @@ def select_frames(unit,*,integer="i64"):
     if match_frames(unit):
         return FrameSelection(True,('structural pattern matching',),None,frozenset(),MappingProxyType({}))
     from .native_percent_format import requires_frames as percent_frames
+    from .native_scalar_text_format import admitted as plain_percent_formats
+    plain_formats=()
     if percent_frames(unit):
-        return FrameSelection(True,('printf-style text formatting',),None,frozenset(),MappingProxyType({}))
+        if not plain_percent_formats(unit):
+            return FrameSelection(True,('printf-style text formatting',),None,frozenset(),MappingProxyType({}))
+        plain_formats=('printf-style text formatting',)
     from .native_stdin_iteration import requires_frames as stdin_frames
     if stdin_frames(unit):
         return FrameSelection(True,('standard input line iteration',),None,frozenset(),MappingProxyType({}))
@@ -303,7 +307,13 @@ def select_frames(unit,*,integer="i64"):
     from .native_generator_effects import requires_frames as generator_error_requires_frames
     if generator_error_requires_frames(unit,analysis):reasons+=('generator body StopIteration error boundary',)
     from .native_formatting import requires_frames as formatting_requires_frames
-    if formatting_requires_frames(unit,analysis):reasons+=("typed format fields and canonical formatting calls",)
+    from .native_formatting import requires_canonical_calls
+    if requires_canonical_calls(analysis):reasons+=("typed format fields and canonical formatting calls",)
+    elif formatting_requires_frames(unit,analysis):
+        from .native_scalar_text_format import plain_joined
+        if all(plain_joined(node)for node in ast.walk(unit.tree)if isinstance(node,ast.JoinedStr)):
+            relaxed+=("typed format fields and canonical formatting calls",)
+        else:reasons+=("typed format fields and canonical formatting calls",)
     from .native_character_builtins import requires_frames as character_requires_frames
     if character_requires_frames(analysis):reasons+=('character codes and integer radix output',)
     from .native_math_calls import requires_frames as math_requires_frames
@@ -325,4 +335,5 @@ def select_frames(unit,*,integer="i64"):
     from .native_owned_matrix_places import requires_frames as matrix_requires_frames
     if matrix_requires_frames(unit,analysis):reasons+=("private recursive vector matrix places",)
     if not reasons:references=None
+    relaxed+=plain_formats
     return FrameSelection(bool(reasons),reasons,analysis,recursive,MappingProxyType(targets),references,relaxed)

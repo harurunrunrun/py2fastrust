@@ -8,9 +8,13 @@ from .references import BuiltinIdentity
 
 def requires_frames(unit,analysis):
     recorded={site for facts in analysis.scopes.values()for site in facts.expressions}
-    return any(isinstance(node,ast.JoinedStr)and unit.ordinal(node)in recorded for node in ast.walk(unit.tree)) or any(
-        any(BuiltinIdentity(name)in fact.identity.alternatives for name in ('format','repr','ascii'))
-        for facts in analysis.scopes.values()for fact in facts.calls.values())
+    return any(isinstance(node,ast.JoinedStr)and unit.ordinal(node)in recorded for node in ast.walk(unit.tree)) or requires_canonical_calls(analysis)
+
+
+def requires_canonical_calls(analysis):
+    """format/repr/ascii calls, and format fields beyond plain str display."""
+    return any(any(BuiltinIdentity(name)in fact.identity.alternatives for name in ('format','repr','ascii'))
+               for facts in analysis.scopes.values()for fact in facts.calls.values())
 
 
 def analyze_joined(model,plan,node,environment):

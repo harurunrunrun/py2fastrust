@@ -389,6 +389,10 @@ class ScalarGenerator(_Generator):
 
     @result_shapes
     def expression(self, node, environment):
+        if isinstance(node,(ast.JoinedStr,ast.BinOp)):
+            from .native_scalar_text_format import try_expression as format_expression
+            formatted=format_expression(self,node,environment)
+            if formatted is not None:return formatted
         from .native_float_constructor import try_expression as float_expression
         converted=float_expression(self,node,environment)
         if converted is not None:return converted
