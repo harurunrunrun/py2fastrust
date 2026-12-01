@@ -36,8 +36,11 @@ class NativeFunctionTests(unittest.TestCase):
         self.assertTrue(result.success, result.diagnostics)
         self.assertEqual(result.backend, "native")
         rust = result.rust_source
-        expected_function = "fn class_function_" if selection.required else "fn native_function_"
-        self.assertIn(expected_function, rust)
+        if selection.required:self.assertIn("fn class_function_", rust)
+        elif selection.relaxed:
+            # Relaxed reasons try the scalar path first and may keep frames.
+            self.assertTrue("fn native_function_" in rust or "fn class_function_" in rust)
+        else:self.assertIn("fn native_function_", rust)
         for marker in ("enum Value", "enum Op", "struct Runtime", "struct PegParser"):
             self.assertNotIn(marker, rust)
         type(self).counter += 1

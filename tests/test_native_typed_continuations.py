@@ -299,7 +299,9 @@ class TypedContinuationProofTests(unittest.TestCase):
         return result,models[-1]
 
     def test_result_entry_does_not_grant_no_suspend_or_borrow_traits(self):
-        result,model=self.capture('mutual_game_states')
+        # Fixed-width recursion runs as checked scalar calls; big integers keep
+        # the frame path whose continuation ABI this checks.
+        result,model=self.capture('mutual_game_states','bigint')
         registry=model.typed_continuations
         self.assertTrue(registry.plans)
         for plan in registry.plans.values():
@@ -326,6 +328,13 @@ class TypedContinuationProofTests(unittest.TestCase):
                         self.assertTrue(lowered.success,lowered.diagnostics)
                         self.assertNotIn('ClassScope',lowered.rust_source)
                         continue
+                    if mode!='bigint':
+                        lowered=transpile(SOURCES[name][0],TranspileOptions(license='none',integer=mode))
+                        self.assertTrue(lowered.success,lowered.diagnostics)
+                        if 'ClassScope' not in lowered.rust_source:
+                            # Fixed-width recursion now uses checked scalar calls.
+                            self.assertIn('native_depth_check',lowered.rust_source)
+                            continue
                     result,model=self.capture(name,mode)
                     self.assertTrue(model.typed_continuations.plans)
                     self.assertIn('fn class_native_region(',result.rust_source)
@@ -338,6 +347,12 @@ class TypedContinuationProofTests(unittest.TestCase):
                      'type_change_keeps_old_path','comparison_suspend_keeps_old_path',
                      'call_before_later_definition','for_recursive_target_with_direct_edge'):
             with self.subTest(source=name):
+                lowered=transpile(SOURCES[name][0],TranspileOptions(license='none'))
+                self.assertTrue(lowered.success,lowered.diagnostics)
+                if 'ClassScope' not in lowered.rust_source:
+                    # Fixed-width recursion now uses checked scalar calls.
+                    self.assertIn('native_depth_check',lowered.rust_source)
+                    continue
                 result,model=self.capture(name)
                 self.assertFalse(bool(model.typed_continuations.plans),model.typed_continuations.reason)
                 self.assertTrue(model.typed_continuations.reason)

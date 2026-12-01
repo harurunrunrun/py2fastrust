@@ -16,7 +16,9 @@ class ContinuationContainerTests(unittest.TestCase):
         for mode in ('i64','i128','bigint'):
             result=transpile(source,TranspileOptions(integer=mode,license='none'))
             self.assertTrue(result.success,result.diagnostics)
-            self.assertIn('enum ClassNativeState',result.rust_source)
+            # Recursion runs as typed native frames: the scalar path's checked
+            # direct calls, or the frame path's native continuation states.
+            self.assertTrue('enum ClassNativeState'in result.rust_source or'native_depth_check'in result.rust_source)
             self.assertNotIn('Box::pin',result.rust_source)
             self.assertNotIn('dyn Future',result.rust_source)
             self.assertNotIn('enum Value',result.rust_source)
@@ -44,7 +46,9 @@ print(total([3],depth),total([7],0),total([5],depth))
 '''
         self.exercise(source,('0\n','80\n','12000\n'))
         self.selected(source)
-        result=transpile(source,TranspileOptions(license='none'))
+        # Fixed-width recursion now runs on checked scalar calls; big integers
+        # keep the frame path whose reused native stack segments this checks.
+        result=transpile(source,TranspileOptions(license='none',integer='bigint'))
         self.assertIn('_direct(',result.rust_source)
         self.assertIn('class_native_enter()',result.rust_source)
 
@@ -150,7 +154,7 @@ print(visit([3],int(input())))
 '''
         self.exercise(source,('0\n','4\n'))
         self.selected(source)
-        result=transpile(source,TranspileOptions(license='none'))
+        result=transpile(source,TranspileOptions(license='none',integer='bigint'))
         self.assertIn('let mut pc=pc;loop{',result.rust_source)
 
     def test_constructor_list_arguments_allow_recursive_methods(self):

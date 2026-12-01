@@ -81,7 +81,10 @@ def lower(g,node,environment):
         for value in reversed(values[:-1]):
             name=g.temporary()
             check=g.truth(_Expression(name,kind))
-            continued=f"{{drop({name});{code}}}"
+            # A discarded owned operand is released first; Copy values have
+            # nothing to release.
+            copied=kind in {"bool","none","float"}or kind=="int"and getattr(g,"bits",None)
+            continued=code if copied else f"{{drop({name});{code}}}"
             yes,no=(continued,name) if isinstance(node.op,ast.And)else(name,continued)
             code=f"{{let {name}:{rust_type(kind)}={g.coerce(value,kind)};if {check}{{{yes}}}else{{{no}}}}}"
         return _Expression(code,kind)

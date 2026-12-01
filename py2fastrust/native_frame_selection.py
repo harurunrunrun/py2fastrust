@@ -187,7 +187,9 @@ def select_frames(unit,*,integer="i64"):
     recursive=_cyclic_nodes(edges)
     from .native_frame_references import prove
     from .native_lexical_cells import requires_environments
-    reasons=(('recursive source calls',)if recursive else())+_semantic_requirements(unit,analysis,targets)
+    # Recursive source calls are tried on the scalar path first; frames keep
+    # resumable recursion when that path cannot represent the program.
+    reasons=_semantic_requirements(unit,analysis,targets)
     # The ordinary emitter has no assignment-expression bindings; keep the other reasons too.
     if any(isinstance(node,ast.NamedExpr)for node in ast.walk(unit.tree)):reasons+=('assignment expression bindings',)
     from .native_mapping_deletion import requires_frames as mapping_delete_requires_frames
@@ -243,7 +245,13 @@ def select_frames(unit,*,integer="i64"):
     reached={definition for definitions in targets.values()for definition in definitions}
     if any(unit.signature_for(nodes[definition]).variadic_positional for definition in reached):reasons+=("positional variadic argument packs",)
     references=prove(unit,analysis,targets)
-    if requires_environments(unit,analysis,targets):reasons+=('lexical closure environments',)
+    from .native_scalar_closures import lifted
+    lifted_closures=False
+    if requires_environments(unit,analysis,targets):
+        # Nested functions that never escape are tried as lifted scalar
+        # functions first; frames keep general closure environments.
+        if lifted(unit):lifted_closures=True
+        else:reasons+=('lexical closure environments',)
     from .native_class_unpacking import requires_frames as unpack_requires_frames
     if unpack_requires_frames(unit,analysis):reasons+=('extended assignment unpacking',)
     from .native_lambda_cells import requires_instances
@@ -336,4 +344,6 @@ def select_frames(unit,*,integer="i64"):
     if matrix_requires_frames(unit,analysis):reasons+=("private recursive vector matrix places",)
     if not reasons:references=None
     relaxed+=plain_formats
+    if recursive:relaxed+=('recursive source calls',)
+    if lifted_closures:relaxed+=('lexical closure environments',)
     return FrameSelection(bool(reasons),reasons,analysis,recursive,MappingProxyType(targets),references,relaxed)

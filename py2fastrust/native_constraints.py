@@ -30,6 +30,27 @@ class Value:
 
 
 BOTTOM=Value()
+
+
+RECURSION_KIND_DEPTH=6
+
+
+def _kind_depth(kind,seen=0):
+    """Nesting depth of a solved kind; None counts as unresolved depth 0."""
+    if seen>RECURSION_KIND_DEPTH:return seen
+    children=()
+    if isinstance(kind,(ListType,TupleSequenceType,DequeType,SetType)):children=(getattr(kind,'element',None)or getattr(kind,'key',None),)
+    elif isinstance(kind,TupleType):children=kind.fields
+    elif isinstance(kind,DictType):children=(kind.key,kind.value)
+    elif isinstance(kind,UnionType):return max((_kind_depth(child,seen)for child in kind.alternatives),default=seen)
+    elif isinstance(kind,NullableType):return _kind_depth(kind.value,seen)
+    return max((_kind_depth(child,seen+1)for child in children),default=seen+1 if children else seen)
+
+
+@dataclass(frozen=True)
+class PendingRecursion:
+    """The not yet summarized result of a recursive call; it has no kind."""
+    key: object
 MISSING=Value(unbound=True)
 UNKNOWN=Value(unknown=True)
 
@@ -438,6 +459,17 @@ class Solver:
             else:result=result.join(value(part))
         return result
 
+    def lifted_enclosing(self):
+        """{lifted nested definition ordinal: enclosing definition ordinal}."""
+        cached=self.__dict__.get("_lifted_enclosing")
+        if cached is None:
+            unit=self.graph.unit
+            from .native_scalar_closures import lifted
+            try:mapping=lifted(unit)or {}
+            except (AttributeError,KeyError):mapping={}
+            cached=self.__dict__["_lifted_enclosing"]={unit.ordinal(node):unit.ordinal(owner)for node,owner in mapping.items()}
+        return cached
+
     def lookup(self,name,state,globals,locals):
         if name in state:return state[name]
         if name in locals:return MISSING
@@ -626,6 +658,13 @@ class Solver:
         # back edge instead of reaching a finite type fixed point.
         kinds=tuple(self.kind(operand) for operand in operands)
         if None in kinds:return UNKNOWN
+        pending=frozenset(part for operand,kind in zip(operands,kinds)if kind==EMPTY
+                          for part in operand.alternatives if isinstance(part,PendingRecursion))
+        if pending:
+            # A result derived from an unsummarized recursive call stays
+            # pending; the solver repeats once the summary is known. A nested
+            # expression would grow at every loop back edge instead.
+            return Value(pending)
         kind=self.computed(operation,kinds)
         if EMPTY not in kinds:return UNKNOWN if kind is None else value(kind)
         return value(Computed(operation,operands))
@@ -795,7 +834,13 @@ class Solver:
 
     def _call(self,identity,args,keywords,term,state,globals,locals,context):
         from .native_constraint_calls import Request
-        if isinstance(identity,FunctionValue):return (yield Request(self._function,(identity,args,keywords,state if context[0] is None else globals,context,term.site)))
+        if isinstance(identity,FunctionValue):
+            scope=state if context[0] is None else globals
+            if context[0] is not None and self.lifted_enclosing().get(identity.definition)==context[0]:
+                # A lifted nested function reads the enclosing frame's
+                # current bindings, as its closure cells do at this call.
+                scope={**globals,**state}
+            return (yield Request(self._function,(identity,args,keywords,scope,context,term.site)))
         if isinstance(identity,DequeConstructor):
             result=value(self.allocation(term.site,"deque",context))
             if args:self.insert(result,"element",self.field_values(args[0],"iteration"))
@@ -976,6 +1021,35 @@ class Solver:
         except CallBindingError:return UNKNOWN
         kinds=tuple(self.kind(item) for item in bound.values)
         global_key=tuple(sorted((name,tuple(sorted((part.definition for part in item.alternatives if isinstance(part,FunctionValue))))) for name,item in globals.items() if any(isinstance(part,FunctionValue) for part in item.alternatives)))
+        # A recursive call with the active argument kinds is summarized: its
+        # arguments join the active parameters, so the one evaluated body also
+        # covers the recursive invocation's effects, and its result is the
+        # summary from the previous solver iteration. The solver iterates
+        # until every summary and joined input is stable.
+        recursion_key=(definition.site,kinds,global_key)
+        active_keys=self.__dict__.setdefault("active_recursion",[])
+        summaries=self.__dict__.setdefault("recursion_summaries",{})
+        inputs=self.__dict__.setdefault("recursion_inputs",{})
+        # Argument kinds can still grow while the active frame runs (a list
+        # gains its first items); the nearest active frame of the same
+        # definition summarizes the call, and its parameters join these values.
+        enclosing=next((key for key in reversed(active_keys)if key[0]==definition.site and key[2]==global_key),None)
+        if definition.site in self.active and enclosing is not None and max((_kind_depth(kind)for kind in kinds),default=0)>RECURSION_KIND_DEPTH:
+            # Arguments whose types nest deeper at each recursive call have
+            # no finite summary; such a call stays unknown, as before.
+            self.iteration_access.unknown()
+            return UNKNOWN
+        if definition.site in self.active and enclosing is not None:
+            recursion_key=enclosing
+            joined=inputs.setdefault(recursion_key,{})
+            for name,item in zip(bound.parameters,bound.values):joined[name]=joined.get(name,BOTTOM).join(item)
+            self.__dict__.setdefault("recursive_keys",set()).add(recursion_key)
+            self.iteration_access.unknown()
+            return summaries.get(recursion_key,Value(frozenset({PendingRecursion(recursion_key)})))
+        if recursion_key in inputs and definition.site not in self.active:
+            from dataclasses import replace as replace_bound
+            joined=inputs[recursion_key]
+            bound=replace_bound(bound,values=tuple(item.join(joined.get(name,BOTTOM))for name,item in zip(bound.parameters,bound.values)))
         # Semantic kinds select generated function signatures. Analysis also
         # needs object provenance: same-typed calls may read/write distinct
         # allocations and may return a reference to their particular argument.
@@ -1001,11 +1075,20 @@ class Solver:
         self.incoming_sources[context]=tuple(bound.values)+tuple(globals.values())
         self.parameter_values[context]=(definition.site,dict(zip(bound.parameters,bound.values)),tuple(globals.items()))
         self.active.add(definition.site);self.contexts[context]=(definition.site,kinds)
+        active_keys.append(recursion_key)
         try:
             state=dict(zip(bound.parameters,bound.values))
             with self.iteration_access.function(context):
                 flow=(yield Request(self._block,(definition.body,state,globals,definition.signature.local_names,context)))
             result=flow.returns.join(value("none")) if flow.normal is not None else flow.returns
+            if recursion_key in self.__dict__.get("recursive_keys",()):
+                summary=summaries.get(recursion_key,BOTTOM).join(result)
+                # An immutable result is summarized by its kind: a symbolic
+                # value would nest the previous summary at every iteration.
+                resolved=self.kind(summary)
+                from .native_types import immutable as immutable_kind
+                if resolved is not None and resolved!=EMPTY and immutable_kind(resolved):summary=value(resolved)
+                summaries[recursion_key]=summary
             # A returned caller reference outlives this function frame. Lists
             # this call or its nested calls allocated can still move out as
             # uniquely owned vectors.
@@ -1016,6 +1099,7 @@ class Solver:
             return result
         finally:
             self.active.remove(definition.site)
+            active_keys.pop()
 
     def block(self,operations,incoming,globals,locals,context):
         from .native_constraint_calls import Request,run
@@ -1182,6 +1266,7 @@ class Solver:
                     elif isinstance(shape,EmptyType):item=EMPTY
                     else:return None
                     current=join_types(current,item)
+            elif isinstance(part,PendingRecursion):current=EMPTY
             elif isinstance(part,ShapeConstraint):current=part.kind
             elif isinstance(part,(str,TupleType,TupleSequenceType,ListType,DequeType,SetType,DictType,UnionType,NullableType,EmptyType)):current=part
             elif getattr(part,"_native_kind_tag",None) is not None:current=part
@@ -1256,9 +1341,12 @@ class Solver:
         for iteration in range(128):
             self.iteration_access.reset()
             before=self.variables.copy();self.cache={};self.records={};self.headers={};self.constructors=set();self.resets={};self.calls={};self.contexts={root:root}
+            summaries_before=dict(self.__dict__.get("recursion_summaries",{}))
+            inputs_before={key:dict(item)for key,item in self.__dict__.get("recursion_inputs",{}).items()}
             self.block(self.graph.body,{}, {},frozenset(),root)
             self.propagate()
-            if self.variables==before:break
+            if(self.variables==before and self.__dict__.get("recursion_summaries",{})==summaries_before
+                    and {key:dict(item)for key,item in self.__dict__.get("recursion_inputs",{}).items()}==inputs_before):break
         else:raise ConstraintFailure(self.graph.unit.tree.body[0] if self.graph.unit.tree.body else self.graph.unit.tree)
         # Nested mutable list fields carry allocation identities. Select shared
         # physical storage from these solved edges, never from source spelling.

@@ -474,7 +474,7 @@ class _Generator:
         self.has_scalar_union = False
         self.iterating_lists = []
         self.return_label = None
-        self.functions = functions or {}
+        self.functions = functions if functions is not None else {}
         self.global_environment = None
         self.global_names = None
         self.source_unit = None
@@ -857,6 +857,15 @@ class _Generator:
         else:
             globals_at_call = environment if self.function is None else self.global_environment
             names=set(environment)if self.function is None else self.global_names
+            from .native_scalar_closures import enclosing_scope
+            unit=self.source_unit
+            if (self.function is not None and unit is not None
+                    and enclosing_scope(unit,function.node)==unit.definition_scopes.get(id(self.function.node))):
+                # A lifted nested function also sees its sibling definitions.
+                local={name:value for name,value in environment.items()
+                       if name in self.function.local_names and _static_reference(value)}
+                globals_at_call={**globals_at_call,**local}
+                names=set(names)|set(local)
         variant = self.specializations.get(function, tuple(kinds), globals_at_call,global_names=names,
                                            implicit=tuple((name,kind)for name,kind,_ in implicit))
         if self.function is None:
@@ -883,6 +892,10 @@ class _Generator:
         call = f"{variant.rust_name}({', '.join(arguments)})"
         trace = f"{self.expression_trace_id}(error)" if self.expression_trace_id is not None else "error"
         call += f".map_err(|mut error| {{ error.frames.push(({line}, {scope})); {trace} }})?"
+        if getattr(self.specializations,"recursive_program",False):
+            # Python checks the recursion limit when the call is made; the
+            # error is raised at this call line in the caller's frame.
+            call = f"{{ native_depth_check({line}, {scope})?; {call} }}"
         return _Expression(call,variant.return_kind)
 
     def module_read(self,node):
@@ -894,7 +907,17 @@ class _Generator:
         if cache is None:
             cache=unit.__dict__["_native_module_loads"]=frozenset(binding.node for binding in unit.bindings
                                                                      if binding.role=="load"and binding.owner==0)
-        return ordinal in cache
+        if ordinal in cache:return True
+        # A lifted nested function reads its enclosing bindings the same way.
+        function=getattr(self,"function",None)
+        if function is None:return False
+        from .native_scalar_closures import enclosing_scope
+        enclosing=enclosing_scope(unit,function.node)
+        if enclosing is None:return False
+        owners=unit.__dict__.setdefault("_native_load_owners",None)
+        if owners is None:
+            owners=unit.__dict__["_native_load_owners"]={binding.node:binding.owner for binding in unit.bindings if binding.role=="load"}
+        return owners.get(ordinal)==enclosing
 
     def implicit_arguments(self,function,environment,namespace):
         """Module data the callee reads, passed as its value at this call.
@@ -909,9 +932,16 @@ class _Generator:
         from .native_types import SharedListType
         if namespace is not None:raise _Unsupported
         bindings=environment if self.function is None else self.implicit_bindings
+        from .native_scalar_closures import enclosing_scope
+        unit=self.source_unit
+        callee_enclosing=None if unit is None else enclosing_scope(unit,function.node)
         found=[]
         for name in names:
             information=bindings.get(name)
+            if (callee_enclosing is not None and self.function is not None
+                    and unit.definition_scopes.get(id(self.function.node))==callee_enclosing):
+                # The enclosing function passes its own current bindings.
+                if name in self.function.local_names:information=environment.get(name)
             static=environment.get(name)if self.function is None else getattr(self,"global_environment",{}).get(name)
             if _static_reference(static):continue
             if not isinstance(information,_Binding):raise _Unsupported
@@ -921,7 +951,10 @@ class _Generator:
                 found.append((name,info.kind,f"({information.slot}).clone()"))
             elif isinstance(info,TypedListInfo)and isinstance(info.kind,ListType):
                 found.append((name,info.kind,f"&({information.slot})"))
-            elif info in {"int","bool","float"}:found.append((name,info,information.slot))
+            elif info in {"int","bool","float"}:
+                # A big integer is not Copy; the callee receives its own value.
+                code=information.slot if info!="int"or self.bits else f"({information.slot}).clone()"
+                found.append((name,info,code))
             elif isinstance(info,_DictInfo):found.append((name,"dict_int",f"&mut {information.slot}"))
             else:raise _Unsupported
         return tuple(found)
@@ -1590,6 +1623,13 @@ class _Generator:
             return "", environment
         if isinstance(node, ast.FunctionDef):
             function = getattr(self.functions, "definitions", {}).get(node)
+            if self.function is not None and function is not None and function.node is node:
+                from .native_scalar_closures import lifted
+                if (lifted(self.source_unit)or {}).get(node) is self.function.node:
+                    # A lifted nested function: calls pass the enclosing
+                    # bindings it reads as implicit arguments.
+                    environment[node.name] = function
+                    return "", environment
             if self.function is not None:
                 raise _Unsupported("a nested function needs a new callable object and captured lexical cells on each enclosing call; native closure/function-object binding is not implemented",node=node,operation=f"nested function definition {node.name!r}",proof="closure-cell lifetime and callable identity")
             if function is None or function.node is not node:
@@ -2008,9 +2048,13 @@ def _main_wrapper(tree):
     return function.body, (function.name, invocation.lineno)
 
 
-def _function_plans(tree, table, bits, generator_type=_Generator, unit=None):
+def _function_plans(tree, table, bits, generator_type=_Generator, unit=None, nested_only=False):
     functions = _FunctionPlans()
-    for node in tree.body:
+    nested=()
+    if unit is not None:
+        from .native_scalar_closures import lifted
+        nested=tuple(lifted(unit)or ())
+    for node in (*(() if nested_only else tree.body),*nested):
         if not isinstance(node, ast.FunctionDef):
             continue
         parameters = node.args
@@ -2093,7 +2137,8 @@ def _function_plans(tree, table, bits, generator_type=_Generator, unit=None):
                                         set(signature.positional_only),
                                         list(signature.keyword_only), defaults,
                                         local_names, "int" if value_returns else "none", set(), set(), set(), signature=signature)
-        functions[node.name] = function
+        # A lifted nested function is reached only through its definition.
+        if node not in nested:functions[node.name] = function
         functions.definitions[node] = function
     return functions
 
@@ -2159,6 +2204,16 @@ class _Specializations:
         for statement in unit.tree.body:
             if isinstance(statement,ast.FunctionDef):definitions.setdefault(statement.name,[]).append(statement)
         from .native_constant_divisors import settled_module_constant
+        from .native_scalar_closures import lifted,enclosing_scope
+        nested=lifted(unit)or {}
+        # Bindings of the enclosing function that a lifted nested function
+        # reads are implicit arguments too; its sibling calls are followed.
+        enclosing=enclosing_scope(unit,function.node)
+        siblings={}
+        if enclosing is not None:
+            for node,owner in nested.items():
+                if owner is nested[function.node]:siblings.setdefault(node.name,[]).append(node)
+        owners={}
         names,seen,pending=set(),set(),[function.node]
         while pending:
             node=pending.pop()
@@ -2166,12 +2221,21 @@ class _Specializations:
             seen.add(id(node))
             ordinals={unit.ordinal(part)for part in ast.walk(node)if isinstance(part,ast.Name)}
             for binding in unit.bindings:
-                if binding.role!="load"or binding.owner!=0 or binding.node not in ordinals:continue
+                if binding.role!="load"or binding.node not in ordinals:continue
+                if enclosing is not None and binding.owner==enclosing:
+                    if binding.name in siblings:pending.extend(siblings[binding.name])
+                    else:
+                        if owners.setdefault(binding.name,enclosing)!=enclosing:raise _Unsupported
+                        names.add(binding.name)
+                    continue
+                if binding.owner!=0:continue
                 if binding.name in defined and binding.name not in stored:
                     pending.extend(definitions.get(binding.name,()))
                 elif binding.name in stored:
                     read=next((part for part in ast.walk(node)if isinstance(part,ast.Name)and unit.ordinal(part)==binding.node),None)
-                    if read is None or settled_module_constant(unit,read)is None:names.add(binding.name)
+                    if read is None or settled_module_constant(unit,read)is None:
+                        if owners.setdefault(binding.name,0)!=0:raise _Unsupported
+                        names.add(binding.name)
         result=tuple(sorted(names))
         cache[id(function.node)]=result
         return result
@@ -2188,6 +2252,17 @@ class _Specializations:
         key = (id(function.node), kinds, context, implicit)
         if key in self.variants:
             return self.variants[key]
+        pending=self.__dict__.setdefault("pending_variants",{})
+        if key in pending and getattr(self,"recursive_program",False):
+            # A recursive call of the specialization being generated. Its
+            # result kind is the solved summary, verified after generation.
+            variant=pending[key]
+            if getattr(self,"recursion_declined",False):
+                raise _Unsupported("this recursion limit exceeds the native stack share; resumable frames keep deep recursion",operation=f"recursive call to {function.node.name!r}",proof="native recursion stack bound")
+            if variant.return_kind is None:
+                raise _Unsupported("the recursive call result kind is not solved",operation=f"recursive call to {function.node.name!r}",proof="recursive result kind")
+            self.__dict__.setdefault("recursive_variants",set()).add(key)
+            return variant
         # Type-changing recursion is still recursion. Keep Python's frame and
         # RecursionError behavior instead of relying on Rust's host stack.
         if id(function.node) in self.active or len(self.active) >= 128:
@@ -2219,6 +2294,10 @@ class _Specializations:
             local.range_facts=derive_regions(self.type_analysis,local.constraint_facts,self.bits,
                                             body=self.type_analysis.graph.functions[self.source_unit.ordinal(function.node)].body)
         local.trusted_imports = self.trusted_imports
+        if getattr(self,"recursive_program",False):
+            from .native_scalar_recursion import predicted_result
+            variant.return_kind=predicted_result(self,function,local)
+            pending[key]=variant
         environment = {name: value for name, value in globals_at_call.items()
                        if name not in function.local_names}
         initializers, signature = [], []
@@ -2284,13 +2363,16 @@ class _Specializations:
             signature.append("mut native_input: &mut NativeInput")
         if services.output:
             signature.append("mut native_output: &mut String")
-        body, remaining = local.statements(function.node.body, environment)
+        try:body, remaining = local.statements(function.node.body, environment)
+        finally:pending.pop(key,None)
         if remaining is not None:local.return_kinds.add("none")
         from .native_expression_results import join_layouts
         result=None
         for kind in sorted(local.return_kinds,key=kind_tag):
             result=kind if result is None else join_layouts(result,kind)
             if result is None:raise _Unsupported
+        if key in self.__dict__.get("recursive_variants",()) and (result or "none")!=variant.return_kind:
+            raise _Unsupported("the generated result kind differs from the solved recursive result kind",operation=f"recursive function {function.node.name!r}",types=(("solved",variant.return_kind),("generated",result or "none")),proof="recursive result kind")
         variant.return_kind=result or "none"
         local.register_type(variant.return_kind)
         resolved={}
@@ -2300,8 +2382,9 @@ class _Specializations:
         tail=("\nOk("+local.coerce(_Expression("()","none"),variant.return_kind)+")") if remaining is not None else ""
         variant.required.update(variant.imports)
         return_type = rust_type(variant.return_kind)
+        depth = "let _native_depth = native_depth_enter();\n" if getattr(self,"recursive_program",False) else ""
         source = (f"#[inline]\nfn {variant.rust_name}({', '.join(signature)}) -> Result<{return_type}, NativeError> {{\n"
-                  "use std::fmt::Write as _;\n" + _declarations(local) + "\n"
+                  "use std::fmt::Write as _;\n" + depth + _declarations(local) + "\n"
                   + "\n".join(initializers) + "\n" + body + tail + "\n}")
         self.variants[key] = variant
         self.sources.append(source)
@@ -2395,12 +2478,21 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
                             name = alias.asname or alias.name
                             constructors.setdefault(name, _DequeConstructor(name))
         statements, wrapper = _main_wrapper(tree)
-        functions = {} if wrapper else _function_plans(tree, table, bits, ScalarGenerator, unit=unit)
-        function_input = bool(functions) and ("sys" in trusted_imports or any(isinstance(node, ast.Name) and node.id == "input" for node in executable_nodes(tree)))
+        # The entry body is lowered inline; only its lifted nested functions
+        # are planned as callable definitions.
+        functions = (_function_plans(tree, table, bits, ScalarGenerator, unit=unit, nested_only=True) if wrapper
+                     else _function_plans(tree, table, bits, ScalarGenerator, unit=unit))
+        function_input = bool(getattr(functions,"definitions",functions)) and ("sys" in trusted_imports or any(isinstance(node, ast.Name) and node.id == "input" for node in executable_nodes(tree)))
         specializations = _Specializations(bits, functions, constructors, function_input, ScalarGenerator,
                                           string_mode=string_mode)
         specializations.trusted_imports = trusted_imports
         specializations.source_unit=unit
+        specializations.recursive_program=bool(frame_selection.recursive_definitions)
+        if specializations.recursive_program:
+            from .native_scalar_recursion import limits as recursion_limits,SCALAR_LIMIT
+            found=recursion_limits(unit)
+            # Native frames share one fixed stack; deeper limits keep frames.
+            specializations.recursion_declined=found is None or any(value>SCALAR_LIMIT for value in found)
         generator = ScalarGenerator(bits, functions, function_input=function_input, constructors=constructors,
                                specializations=specializations, string_mode=string_mode)
         generator.trusted_imports = trusted_imports
@@ -2431,6 +2523,9 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
                 setattr(generator, flag, getattr(generator, flag) or getattr(local, flag))
         if wrapper:
             body = f"'native_entrypoint: {{\n{body}\n}}"
+            if specializations.recursive_program:
+                # The entry function is itself one Python frame.
+                body = "let _native_entry_depth = native_depth_enter();\n" + body
     except (SyntaxError, _Unsupported, RecursionError, ConstraintFailure) as error:
         if fallback is not None:
             from .native_classes import try_generate_classes
@@ -2523,6 +2618,10 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
     if generator.text_predicates:
         from .native_text_predicates import render_helpers
         result.append(render_helpers(generator.text_predicates,string_mode))
+    recursive_program=getattr(specializations,"recursive_program",False)
+    if recursive_program:
+        from .native_scalar_recursion import RUNTIME as RECURSION_RUNTIME
+        result.append(RECURSION_RUNTIME)
     result.extend(function_sources)
     result.append("fn main() {\nuse std::fmt::Write as _;\nuse std::io::Write as _;\n"
                   "let mut native_output = String::new();\n"
@@ -2551,6 +2650,9 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
                       f'eprintln!("Traceback (most recent call last):\\n  File {{:?}}, line {{}}, in <module>\\n{{}}", {_string(filename)}, error.line, error.message);\n'
                       "std::process::exit(1);\n}\n}\n")
     source = "\n".join(result)
+    if recursive_program:
+        from .native_scalar_recursion import wrap_main
+        source = wrap_main(source)
     from .native_text_policy import apply_text_policy
     source = apply_text_policy(source, string_mode)
     from .native_cached_text import apply_cached_text

@@ -26,7 +26,9 @@ class FrameSelectionProofTests(unittest.TestCase):
         for source in sources:
             with self.subTest(source=source):
                 selection=self.select(source)
-                self.assertTrue(selection.required)
+                # Recursion alone is tried on the scalar path first.
+                self.assertFalse(selection.required)
+                self.assertIn('recursive source calls',selection.relaxed)
                 self.assertTrue(selection.recursive_definitions)
                 self.assertTrue(selection.call_targets)
 
@@ -42,15 +44,27 @@ class FrameSelectionProofTests(unittest.TestCase):
                     self.assertTrue(transpile(source).success)
 
     def test_selected_frame_failure_never_retries_an_ordinary_or_vm_emitter(self):
+        framed=FACTORIAL+'try:\n print(1)\nexcept ValueError:\n pass\n'
+        self.assertTrue(self.select(framed).required)
         for mode in('i64','i128','bigint'):
             with patch('py2fastrust.native_classes.try_generate_classes',return_value=None)as frames, \
                  patch('py2fastrust.native_scalar.ScalarGenerator.statements',side_effect=AssertionError('scalar retry')), \
                  patch('py2fastrust.native_bigint.try_generate_bigint',side_effect=AssertionError('BigInt retry')), \
                  patch('py2fastrust.codegen.generate',side_effect=AssertionError('VM fallback')):
-                result=transpile(FACTORIAL,TranspileOptions(integer=mode))
+                result=transpile(framed,TranspileOptions(integer=mode))
             self.assertFalse(result.success)
             self.assertEqual(frames.call_count,1)
             self.assertEqual(result.diagnostics[0].code,'E006')
+
+    def test_relaxed_recursion_falls_back_to_frames_once(self):
+        from py2fastrust.native import _Unsupported
+        for mode in('i64','i128'):
+            with patch('py2fastrust.native_classes.try_generate_classes',return_value=None)as frames, \
+                 patch('py2fastrust.native_scalar.ScalarGenerator.statements',side_effect=_Unsupported('scalar declined')), \
+                 patch('py2fastrust.codegen.generate',side_effect=AssertionError('VM fallback')):
+                result=transpile(FACTORIAL,TranspileOptions(integer=mode))
+            self.assertFalse(result.success)
+            self.assertEqual(frames.call_count,1)
 
     def test_known_noncallable_has_no_invented_recursive_edge(self):
         source='def call_it(fn,n):return fn(n)\nprint(call_it(int(input()),2))\n'
