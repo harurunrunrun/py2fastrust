@@ -6,8 +6,14 @@ from .native_unions import project, union_kind
 
 INTEGER_NAMES=frozenset({'gcd','lcm','isqrt','factorial','comb','perm'})
 LOG_NAMES=frozenset({'log','log2','log10'})
-FLOAT_NAMES=frozenset({'sqrt'})|LOG_NAMES
-REAL_NAMES=frozenset({'sqrt','floor','ceil','trunc'})|LOG_NAMES
+# One-argument libm functions with CPython's math_1 error checks, in the
+# operation order of native_math_unary. cbrt is absent: Rust links its own
+# cbrt, which rounds differently from the platform libm CPython calls.
+UNARY_NAMES=('exp','exp2','expm1','sin','cos','tan','asin','acos','atan','sinh','cosh','tanh',
+             'asinh','acosh','atanh','log1p','fabs','degrees','radians','erf','erfc')
+BINARY_NAMES=('atan2','copysign','fmod','pow')
+FLOAT_NAMES=frozenset({'sqrt'})|LOG_NAMES|frozenset(UNARY_NAMES)|frozenset(BINARY_NAMES)
+REAL_NAMES=frozenset({'sqrt','floor','ceil','trunc'})|LOG_NAMES|frozenset(UNARY_NAMES)|frozenset(BINARY_NAMES)
 PREDICATE_NAMES=frozenset({'isnan','isinf','isfinite'})
 NAMES=INTEGER_NAMES|REAL_NAMES|PREDICATE_NAMES
 
@@ -33,6 +39,8 @@ def binding_error(name, arguments, keywords):
     if keywords:
         return f'TypeError: math.{name}() takes no keyword arguments'
     count = len(arguments)
+    if name in BINARY_NAMES:
+        return None if count == 2 else f'TypeError: {name} expected 2 arguments, got {count}'
     if name in ({'isqrt','factorial'}|REAL_NAMES|PREDICATE_NAMES)-{'log'} and count != 1:
         return f'TypeError: math.{name}() takes exactly one argument ({count} given)'
     if name=='log':
@@ -188,6 +196,15 @@ def emit(generator, node, identity, captured_arg_Expressions, kw_map, wanted=Non
             base=_log_argument(generator,captured_arg_Expressions[1],node,operation)
             divide=generator.at('native_float_div('+numerator+','+denominator+')',node)
             code='{let '+numerator+'='+code+';let '+denominator+'='+base+';'+divide+'}'
+    elif identity.name in UNARY_NAMES:
+        value=_real(generator,captured_arg_Expressions[0],node,'sqrt')
+        code=generator.at('native_math_unary('+value+','+str(UNARY_NAMES.index(identity.name))+')',node)
+    elif identity.name in BINARY_NAMES:
+        first,second=_temporary(generator),_temporary(generator)
+        left=_real(generator,captured_arg_Expressions[0],node,'sqrt')
+        right=_real(generator,captured_arg_Expressions[1],node,'sqrt')
+        call=generator.at('native_math_binary('+first+','+second+','+str(BINARY_NAMES.index(identity.name))+')',node)
+        code='{let '+first+':f64='+left+';let '+second+':f64='+right+';'+call+'}'
     elif identity.name in REAL_NAMES:
         value=_real(generator,captured_arg_Expressions[0],node,identity.name)
         code=generator.at('native_math_sqrt('+value+')',node)if identity.name=='sqrt'else value
@@ -328,6 +345,8 @@ def helpers(integer, names=NAMES):
             pieces.append(f'type MathUnsigned=u{bits};\n'+_FIXED)
     if 'sqrt'in names:
         pieces.append('fn native_math_sqrt(value:f64)->Result<f64,String>{if value<0.0{Err(format!("ValueError: expected a nonnegative input, got {}",native_float_text(value)))}else{Ok(value.sqrt())}}')
+    if set(names)&set(UNARY_NAMES):pieces.append(UNARY_HELPERS)
+    if set(names)&set(BINARY_NAMES):pieces.append(BINARY_HELPERS)
     if set(names)&LOG_NAMES:
         pieces.append(LOG_HELPERS)
         if integer=='bigint':pieces.append(LOG_INTEGER_HELPERS)
@@ -355,5 +374,69 @@ fn native_math_log_integer(value:&Int,operation:u8)->Result<f64,String>{
         exponent=exponent.checked_add(1).ok_or_else(||"OverflowError: integer logarithm exponent is too large".to_owned())?;
     }
     Ok(native_math_logarithm(fraction,operation)?+native_math_logarithm(2.0,operation)?*(exponent as f64))
+}
+'''
+
+
+# CPython's math_1: a NaN result from a non-NaN input is a domain error, and
+# an infinite result from a finite input is a range error for the functions
+# that can overflow, otherwise a domain error. Functions Rust implements
+# itself are called from the platform libm, as CPython does.
+UNARY_HELPERS=r'''
+extern "C" {
+    fn asinh(value:f64)->f64;
+    fn acosh(value:f64)->f64;
+    fn atanh(value:f64)->f64;
+    fn erf(value:f64)->f64;
+    fn erfc(value:f64)->f64;
+}
+fn native_math_unary(value:f64,operation:u8)->Result<f64,String>{
+    // Compile-time folding may round differently from the runtime libm.
+    let value=std::hint::black_box(value);
+    let result=match operation{
+        0=>value.exp(),1=>value.exp2(),2=>value.exp_m1(),3=>value.sin(),4=>value.cos(),5=>value.tan(),
+        6=>value.asin(),7=>value.acos(),8=>value.atan(),9=>value.sinh(),10=>value.cosh(),11=>value.tanh(),
+        12=>unsafe{asinh(value)},13=>unsafe{acosh(value)},14=>unsafe{atanh(value)},15=>value.ln_1p(),
+        16=>value.abs(),17=>value*(180.0/std::f64::consts::PI),18=>value*(std::f64::consts::PI/180.0),
+        19=>unsafe{erf(value)},_=>unsafe{erfc(value)},
+    };
+    let overflow=matches!(operation,0|1|2|9|10);
+    if result.is_nan()&&!value.is_nan()||result.is_infinite()&&value.is_finite()&&!overflow{
+        let text=native_float_text(value);
+        return Err(match operation{
+            3|4|5=>format!("ValueError: expected a finite input, got {}",text),
+            6|7=>format!("ValueError: expected a number in range from -1 up to 1, got {}",text),
+            13=>format!("ValueError: expected argument value not less than 1, got {}",text),
+            14=>format!("ValueError: expected a number between -1 and 1, got {}",text),
+            15=>format!("ValueError: expected argument value > -1, got {}",text),
+            _=>"ValueError: math domain error".to_owned(),
+        });
+    }
+    if result.is_infinite()&&value.is_finite(){return Err("OverflowError: math range error".to_owned());}
+    Ok(result)
+}
+'''
+
+BINARY_HELPERS=r'''
+fn native_math_binary(left:f64,right:f64,operation:u8)->Result<f64,String>{
+    let(left,right)=std::hint::black_box((left,right));
+    match operation{
+        0=>Ok(left.atan2(right)),
+        1=>Ok(left.copysign(right)),
+        2=>{
+            if right.is_infinite()&&left.is_finite(){return Ok(left);}
+            let result=left%right;
+            if result.is_nan()&&!left.is_nan()&&!right.is_nan(){return Err("ValueError: math domain error".to_owned());}
+            Ok(result)
+        }
+        _=>{
+            let result=left.powf(right);
+            if left.is_finite()&&right.is_finite()&&!result.is_finite(){
+                if result.is_nan()||left==0.0{return Err("ValueError: math domain error".to_owned());}
+                return Err("OverflowError: math range error".to_owned());
+            }
+            Ok(result)
+        }
+    }
 }
 '''

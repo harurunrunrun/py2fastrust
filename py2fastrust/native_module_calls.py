@@ -19,10 +19,13 @@ class BuiltinRef:
     _native_reference = True
 
 
+from .native_math_calls import UNARY_NAMES as _UNARY, BINARY_NAMES as _BINARY
+MATH_FLOAT_FUNCTIONS = _UNARY + _BINARY
 MODULES = {name: ModuleRef(name) for name in ("math", "bisect", "heapq")}
 MEMBERS = {
     "math": {name: BuiltinRef("math",name) for name in
-             ("gcd","lcm","isqrt","factorial","comb","perm","sqrt","floor","ceil","trunc","log","log2","log10","isnan","isinf","isfinite")},
+             ("gcd","lcm","isqrt","factorial","comb","perm","sqrt","floor","ceil","trunc","log","log2","log10","isnan","isinf","isfinite",
+              *MATH_FLOAT_FUNCTIONS)},
     "bisect": {name: BuiltinRef("bisect",name) for name in
                ("bisect","bisect_left","bisect_right","insort","insort_left","insort_right")},
 }
@@ -137,6 +140,8 @@ def _recursion_limit(g,call):
     limit=_constant_integer(call.args[0])if len(call.args)==1 and not call.keywords else None
     if limit is None or not 1000<=limit<=2**31-1:
         raise _Unsupported("sys.setrecursionlimit on the ordinary path accepts only a closed integer constant between 1000 and 2**31-1; checking other limits against the current Python depth is not implemented here",node=call,operation="sys.setrecursionlimit",proof="recursion limit validity independent of the current depth")
+    # Recursive scalar programs check calls against the current limit.
+    if getattr(getattr(g,"specializations",None),"recursive_program",False):return f"native_recursion_limit_set({limit});"
     return ""
 
 
