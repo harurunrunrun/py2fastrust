@@ -506,6 +506,7 @@ class _Generator:
         self.has_stdio = False
         self.has_native_modules = False
         self.borrowed_slots = set()
+        self.mutable_parameter_slots = set()
         self.implicit_bindings = {}
         self.trusted_imports = frozenset()
         self.entry_local_names = set()
@@ -821,11 +822,25 @@ class _Generator:
         """Invoke one static source target from already evaluated descriptors."""
         arguments, kinds = [], []
         from .native_types import SharedListType
-        for parameter,value in zip(bound.parameters,bound.values):
+        names=[getattr(parameter,"name",parameter)for parameter in bound.parameters]
+        writable=self.specializations.writable(function,names,[value.kind for value in bound.values])
+        lent=set()
+        for parameter,value in zip(names,bound.values):
             kinds.append(value.kind)
+            if parameter in writable:
+                # Lend the caller's own vector: never a read-only borrow, an
+                # active iteration, or storage another argument also reaches.
+                if (value.code in self.borrowed_slots or any(other is not value and other.code==value.code for other in bound.values)
+                        or any(isinstance(item,_Binding)and item.slot==value.code for key,item in environment.items()if key in self.iterating_lists)
+                        or any(isinstance(item,_Binding)and item.slot==value.code for item in self.implicit_bindings.values())):
+                    raise _Unsupported
+                arguments.append(f"&mut {value.code}")
+                lent.add(value.code)
+                continue
             arguments.append(f"&({value.code})" if list_type(value.kind)and not isinstance(value.kind,SharedListType) else value.code)
         namespace=getattr(self,"inline_callback_globals",None)
         implicit=self.implicit_arguments(function,environment,namespace)
+        if any(code in (f"&({slot})",f"({slot}).clone()",slot) for _,_,code in implicit for slot in lent):raise _Unsupported
         for _,kind,code in implicit:arguments.append(code)
         if namespace is not None:globals_at_call,names=namespace
         else:
@@ -1364,6 +1379,12 @@ class _Generator:
                     result[name] = first
                 continue
             if not isinstance(first, _Binding):
+                continue
+            if (first.slot in self.borrowed_slots or first.slot in self.mutable_parameter_slots) and all(
+                    value is None or isinstance(value, _Binding) and value.slot == first.slot for value in values):
+                # A borrowed list parameter is never rebound; its slot holds
+                # the caller's list on every path, also where the name is dead.
+                result[name] = first
                 continue
             optional = any(value is None or isinstance(value, _Binding) and isinstance(value.info, _MaybeInfo)
                            for value in values)
@@ -2101,6 +2122,17 @@ class _Specializations:
                 if rooted(value.func.value) and value.func.attr not in {"count", "index", "copy"}:
                     raise _Unsupported(f"method {value.func.attr!r} may mutate a borrowed container argument; this ordinary-function path has no alias-preserving mutable argument/call-effect representation",node=value,proof="mutable function-argument identity and caller-visible effects")
 
+    def writable(self, function, parameters, kinds):
+        """Parameters lent mutably: proved item-only uses of a unique scalar list."""
+        unit=self.source_unit
+        if unit is None:return frozenset()
+        from .native_mutable_arguments import writable_parameters
+        from .native_types import SharedListType
+        names=writable_parameters(unit).get(unit.ordinal(function.node),frozenset())
+        return frozenset(name for name,kind in zip(parameters,kinds)if name in names
+                         and(kind=="list_int"or isinstance(kind,ListType)and not isinstance(kind,SharedListType)
+                             and kind.element in {"int","bool","float"}))
+
     def implicit_reads(self, function):
         """Main-module data names read by this function or its source callees."""
         cache=self.__dict__.setdefault("_implicit_reads",{})
@@ -2178,7 +2210,8 @@ class _Specializations:
         initializers, signature = [], []
         parameters = function.positional + function.kwonly
         from .native_types import SharedListType
-        arrays = {name for name, kind in zip(parameters, kinds) if list_type(kind)and not isinstance(kind,SharedListType)}
+        writable=self.writable(function,parameters,kinds)
+        arrays = {name for name, kind in zip(parameters, kinds) if list_type(kind)and not isinstance(kind,SharedListType)and name not in writable}
         self.readonly_arrays(function.node, arrays)
         for index, (name, kind) in enumerate(zip(parameters, kinds)):
             argument = f"native_argument_{index}"
@@ -2186,6 +2219,15 @@ class _Specializations:
                 signature.append(f"{argument}: {rust_type(kind)}")
                 environment[name]=_Binding(argument,TypedListInfo(kind,None))
                 local.register_type(kind)
+            elif list_type(kind) and name in writable:
+                # Item stores replace values in the caller's list; its length
+                # and identity stay with the caller (native_mutable_arguments).
+                element="int" if kind=="list_int" else kind.element
+                signature.append(f"mut {argument}: &mut [{rust_type(element)}]")
+                local.mutable_parameter_slots.add(argument)
+                environment[name]=_Binding(argument,_ListInfo(None) if kind=="list_int" else TypedListInfo(kind,None))
+                local.has_lists |= kind=="list_int"
+                local.has_typed_lists |= isinstance(kind,ListType)
             elif list_type(kind):
                 element="int" if kind=="list_int" else kind.element
                 signature.append(f"{argument}: &[{rust_type(element)}]")

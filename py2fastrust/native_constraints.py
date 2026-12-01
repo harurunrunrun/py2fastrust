@@ -356,6 +356,7 @@ class Solver:
         # Lists bound to two live names at once; waived only for rows whose
         # every use is proved by native_unique_nested_lists.
         self.alias_references=set()
+        self.parameter_values={}
         self.allocation_contexts={}
         self.incoming_sources={}
         self.active_iterations=[]
@@ -483,7 +484,10 @@ class Solver:
 
     def incoming_allocations(self,context):
         """Reachable caller storage, including children inserted during a call."""
-        pending=list(self.incoming_sources.get(context,()))
+        return self.reachable_allocations(self.incoming_sources.get(context,()))
+
+    def reachable_allocations(self,sources):
+        pending=list(sources)
         seen=set();allocations=set()
         while pending:
             item=pending.pop()
@@ -520,19 +524,49 @@ class Solver:
         try:yield
         finally:self.active_iterations.pop()
 
-    def record_mutation(self,receiver,context):
+    def record_mutation(self,receiver,context,item_store=False):
         """Preserve caller-owned list identity across a proved mutable call."""
         self.iteration_access.mutation(receiver)
         self.retain_iteration(receiver)
         if context is None or context[0]is None:return
         incoming=self.incoming_allocations(context)
+        borrowed=self.borrowed_parameter_lists(context)if item_store else frozenset()
         for part in self.provenance(receiver).alternatives:
             if isinstance(part,Allocation)and part.category=="list"and(part in incoming or part.site[0]!=self.allocation_context(context)):
+                if part in borrowed:continue
                 self.shared_references.add(part)
+
+    def borrowed_parameter_lists(self,context):
+        """Scalar lists that exactly one writable parameter borrows for this call.
+
+        The function only indexes, item-stores and forwards that parameter
+        (native_mutable_arguments), so its caller keeps the list's single
+        owner and lends it mutably for the call.
+        """
+        found=self.parameter_values.get(context)
+        if found is None:return frozenset()
+        site,parameters,globals=found
+        from .native_mutable_arguments import writable_parameters,module_reads
+        names=writable_parameters(self.graph.unit).get(site,frozenset())
+        if not names:return frozenset()
+        read=module_reads(self.graph.unit,self.graph.nodes[site])
+        globals=[item for key,item in globals if key in read]
+        from .native_scalar_effects import SCALARS
+        result=set()
+        for name in names:
+            item=parameters.get(name)
+            if item is None:continue
+            others=self.reachable_allocations([other for key,other in parameters.items()if key!=name]+list(globals))
+            for part in self.provenance(item).alternatives:
+                kind=self.kind(value(part))if isinstance(part,Allocation)else None
+                if(isinstance(part,Allocation)and part.category=="list"and part not in others
+                   and isinstance(kind,ListType)and kind.element in SCALARS):
+                    result.add(part)
+        return frozenset(result)
 
     def store_index(self,receiver,index,item,context=None):
         self.iteration_access.implicit(receiver,index)
-        self.record_mutation(receiver,context)
+        self.record_mutation(receiver,context,item_store=True)
         original=receiver
         receiver=self.provenance(receiver)
         categories={part.category for part in receiver.alternatives if isinstance(part,Allocation)}
@@ -942,6 +976,7 @@ class Solver:
             return UNKNOWN
         self.allocation_contexts[context]=allocation_context
         self.incoming_sources[context]=tuple(bound.values)+tuple(globals.values())
+        self.parameter_values[context]=(definition.site,dict(zip(bound.parameters,bound.values)),tuple(globals.items()))
         self.active.add(definition.site);self.contexts[context]=(definition.site,kinds)
         try:
             state=dict(zip(bound.parameters,bound.values))

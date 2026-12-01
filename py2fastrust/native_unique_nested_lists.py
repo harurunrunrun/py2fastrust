@@ -117,6 +117,28 @@ def allocations(solver):
             scope = unit.scopes[scope].parent
         return True
 
+    from .native_constraints import FunctionValue
+    from .native_mutable_arguments import writable_parameters
+    writable = writable_parameters(unit)
+
+    def lent(context, node, parent):
+        if (not isinstance(parent, ast.Call) or parent.keywords or node not in parent.args
+                or any(isinstance(item, ast.Starred) for item in parent.args)):
+            return False
+        fact = solver.calls.get((context, unit.ordinal(parent)))
+        if fact is None or fact.identity.unknown or fact.identity.unbound or len(fact.identity.alternatives) != 1:
+            return False
+        target = next(iter(fact.identity.alternatives))
+        if not isinstance(target, FunctionValue):
+            return False
+        definition = solver.graph.nodes.get(target.definition)
+        if not isinstance(definition, ast.FunctionDef):
+            return False
+        position = parent.args.index(node)
+        parameters = definition.args.posonlyargs + definition.args.args
+        return (position < len(parameters) and parameters[position].arg in writable.get(target.definition, ())
+                and all(item is node or scalar(context, item) for item in parent.args))
+
     proved, views, mutable = set(), set(), set()
     for root in solver.allocations.values():
         shape=solver.kind(value(root))
@@ -141,7 +163,7 @@ def allocations(solver):
         if any(id(solver.graph.nodes[child.site[1]]) not in fresh_nodes for child in children):
             continue
         valid = True
-        rows, mutations, iterations, walks, stores = set(), set(), [], [], set()
+        rows, mutations, iterations, walks, stores, lends = set(), set(), [], [], set(), []
         for context, node in uses.get(root, ()):
             if node is creation:
                 continue
@@ -195,6 +217,13 @@ def allocations(solver):
                                   if unit.name_for(loop.target) == unit.name_for(node) and inside(loop, node))
                     return True
                 return False
+            if lent(context, node, parent):
+                # A source function borrows the row mutably for the call and
+                # only replaces its items (native_mutable_arguments).
+                lends.append(parent)
+                stores.update(unit.ordinal(loop) for loop in walks
+                              if unit.name_for(loop.target) == unit.name_for(node) and inside(loop, node))
+                return True
             if isinstance(parent, ast.Call) and parent.args == [node] and not parent.keywords:
                 return any(builtin(context, parent, name) for name in ('sum', 'min', 'max'))
             if isinstance(parent, ast.Call) and len(parent.args) == 2 and parent.args[1] is node:
@@ -207,6 +236,11 @@ def allocations(solver):
         for child in children:
             for context, node in uses.get(child, ()):
                 if id(node) in fresh_nodes:
+                    continue
+                if (context[0] is not None and isinstance(node, ast.Name)
+                        and node.id in writable.get(context[0], ())):
+                    # Inside a callee the borrowed parameter only indexes,
+                    # item-stores and forwards the row (native_mutable_arguments).
                     continue
                 parent = parents.get(id(node))
                 if id(node) not in rows:
@@ -253,6 +287,9 @@ def allocations(solver):
         # body must not read the owner at all.
         writers = [loop for loop in walks if unit.ordinal(loop) in stores]
         if any(inside(loop, node) for loop in writers for _, node in uses.get(root, ())):
+            continue
+        # No loop over a row may contain a call that lends a row mutably.
+        if any(inside(loop, call) for loop in iterations if loop not in walks for call in lends):
             continue
         if valid and all(not any(id(node) in mutations or changes_owner(node)
                 for statement in loop.body for node in ast.walk(statement)) for loop in iterations):
