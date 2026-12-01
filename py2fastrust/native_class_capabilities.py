@@ -29,11 +29,23 @@ def _mutable_list(kind):
     return False
 
 
-def shared_tuple_storage(analysis):
+def shared_tuple_storage(analysis,unit=None):
     # The ordinary tuple ABI accepts immutable payloads. A solved mutable list
     # payload needs shared handles, also when no class/function syntax is used.
+    # The value tuple of a parallel item assignment such as a row swap
+    # `a[i], a[j] = a[j], a[i]` is never observable as a tuple; the scalar
+    # backend stores each item into its shared container place.
+    parallel=set()
+    if unit is not None:
+        import ast
+        def item(part):return isinstance(part,ast.Subscript)and not isinstance(part.slice,ast.Slice)
+        for node in ast.walk(unit.tree):
+            if(isinstance(node,ast.Assign)and len(node.targets)==1 and isinstance(node.value,ast.Tuple)
+               and isinstance(node.targets[0],(ast.Tuple,ast.List))and len(node.targets[0].elts)==len(node.value.elts)
+               and all(item(part)for part in(*node.targets[0].elts,*node.value.elts))):
+                parallel.add(unit.ordinal(node.value))
     return any(isinstance(kind,(TupleType,TupleSequenceType))and _mutable_list(kind)and frame_storable(kind)
-               for facts in analysis.scopes.values()for kind in facts.expressions.values())
+               for facts in analysis.scopes.values()for site,kind in facts.expressions.items()if site not in parallel)
 
 
 def mapping_handles(unit,analysis):

@@ -244,7 +244,7 @@ def select_frames(unit,*,integer="i64"):
     from .native_aot_callables import requires_cells
     if requires_cells(unit,analysis,references):reasons+=("first-class AOT function references",)
     from .native_class_capabilities import shared_tuple_storage,mapping_handles
-    if shared_tuple_storage(analysis):reasons+=("shared mutable tuple storage",)
+    if shared_tuple_storage(analysis,unit):reasons+=("shared mutable tuple storage",)
     if mapping_handles(unit,analysis):reasons+=("native mapping identity/key storage",)
     from .native_class_deques import requires_frames as deque_requires_frames
     if deque_requires_frames(unit,analysis):reasons+=("shared deque identity and element storage",)
