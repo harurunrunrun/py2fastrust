@@ -106,6 +106,13 @@ def _record_mutation(g,storage,method,receiver,environment):
         g.expression_mutations.append(storage.mutation_binding)
     if method.mutates and storage.binding_name is not None:
         name=storage.binding_name
+        if name not in environment:
+            # An implicit module list read inside a narrowed read environment
+            # keeps its unknown length; record the mutation on its binding.
+            binding=getattr(g,"implicit_bindings",{}).get(name)
+            if binding is None:raise _Unsupported
+            g.expression_mutations.append(binding)
+            return
         binding=environment[name]
         g.expression_mutations.append(binding)
         if not is_maybe(binding.kind):

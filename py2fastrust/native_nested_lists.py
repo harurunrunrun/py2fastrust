@@ -126,13 +126,13 @@ def try_expression(g,node,environment):
         operation=method(node.slice)
         if operation is not None:
             handle,guard,value=(g.temporary()for _ in range(3))
-            code=(f"{{let {handle}={owner.code};let {value}={{let {guard}={handle}.borrow();"
+            code=(f"{{let {handle}={_handle(owner)};let {value}={{let {guard}={handle}.borrow();"
                   +end_result(guard,operation)+"};"+g.at(value,node)+"}")
             return _Expression(code,owner.kind.element)
         value=g.expression(node.slice,environment)
         handle,index,position,result=(g.temporary() for _ in range(4))
         checked=_index(g,index,f"{handle}.borrow().len()",node)
-        code=(f"{{let {handle}={owner.code};let {index}={g.number(value)};let {position}={checked};"
+        code=(f"{{let {handle}={_handle(owner)};let {index}={g.number(value)};let {position}={checked};"
               f"let {result}={handle}.borrow()[{position}].clone();{result}}}")
         return _Expression(code,owner.kind.element)
     if isinstance(node,ast.Subscript) and not isinstance(node.slice,ast.Slice):
@@ -276,7 +276,7 @@ def try_statement(g,node,environment):
     if isinstance(node,ast.Assign):
         value=g.expression(node.value,environment);lines.append(f"let {item}={value.code};")
     owner=g.expression(target.value,environment);handle,index=g.temporary(),g.temporary()
-    lines.append(f"let {handle}={owner.code};")
+    lines.append(f"let {handle}={_handle(owner)};")
     offset=g.expression(target.slice,environment);lines.append(f"let {index}={g.number(offset)};")
     if isinstance(node,ast.AugAssign):
         old=g.temporary();position=g.temporary();checked=_index(g,index,f"{handle}.borrow().len()",target)
@@ -408,3 +408,8 @@ def comparison(g,node,values):
         tested=g.temporary()
         tail=f"{{let {b}={right.code};let {tested}={test};{tested}&&({tail})}}"
     return _Expression(f"{{let {names[0]}={values[0].code};{tail}}}","bool")
+
+
+def _handle(owner):
+    """A borrowed shared-list binding is read through a reference, not moved."""
+    return owner.code if owner.owned else f"&({owner.code})"

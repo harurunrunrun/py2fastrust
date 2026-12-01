@@ -157,7 +157,9 @@ def row_expression(g,node,owner,index,environment):
 
 def capture_shared(g,receiver):
     owner=g.temporary()
-    return SequenceStorage((f"let {owner}={receiver.code};",),
+    # A borrowed shared-list binding is captured by reference, never moved.
+    captured=receiver.code if receiver.owned else f"&({receiver.code})"
+    return SequenceStorage((f"let {owner}={captured};",),
         f"&({owner}.borrow())[..]",f"&mut *{owner}.borrow_mut()",receiver.kind,shared=True,
         shared_factory="native_shared_list"if receiver.kind.__class__.__name__=="SharedListType"else"class_list")
 
