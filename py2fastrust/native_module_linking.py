@@ -519,7 +519,7 @@ class ModuleLinker:
 
 
 
-def needs_linking(program,*,integer="i64"):
+def needs_linking(program,*,integer="i64",scalar_stdout=False):
     from .native_star_imports import is_star
     if any(is_star(node)for unit in program.units for node in ast.walk(unit.tree)):return True
     from .module_catalog import VENDORED_MODULES
@@ -532,7 +532,7 @@ def needs_linking(program,*,integer="i64"):
     reached_with=any(isinstance(node,ast.With)for unit in program.units if unit.name not in native_adapters for node in ast.walk(unit.tree))
     from .native_exit import requires_linking as exit_requires_linking
     from .native_type_objects import requires_linking as type_requires_linking
-    return type_requires_linking(program)or reached_with or requires_namespaces(program)or needs_linked_members(program,integer=integer)or builtin_namespace or exit_requires_linking(program)or any(module.origin in {'user','namespace'}or module.origin=='vendored'and module.name not in VENDORED_MODULES
+    return type_requires_linking(program)or reached_with or requires_namespaces(program)or needs_linked_members(program,integer=integer,scalar_stdout=scalar_stdout)or builtin_namespace or exit_requires_linking(program)or any(module.origin in {'user','namespace'}or module.origin=='vendored'and module.name not in VENDORED_MODULES
                for module in program.modules)
 
 

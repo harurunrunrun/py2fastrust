@@ -57,6 +57,10 @@ def transpile(source: str, options: TranspileOptions | None = None) -> Transpile
         program = build_program(source, options.filename, options.module_paths, options.include_modules)
         from .native_module_linking import needs_linking,generate_linked
         linked=needs_linking(program,integer=options.integer)
+        # Plain stdout.write statements are tried on the direct path first;
+        # the linked path stays the general one for these programs.
+        linked_fallback=linked and not needs_linking(program,integer=options.integer,scalar_stdout=True)
+        if linked_fallback:linked=False
         if options.include_modules:
             return TranspileResult(None, (Diagnostic(
                 "Cannot lower --include-module: prebundled runtime module lookup for compile/eval/exec is not implemented for the requested modules (" + ", ".join(options.include_modules) + "). Fixed-name source imports use static linking without this option.",
@@ -73,7 +77,11 @@ def transpile(source: str, options: TranspileOptions | None = None) -> Transpile
                                              prune_output=options.optimize, diagnostic_out=diagnostics,
                                              string_mode=options.string_mode)
                 from .native_type_objects import requires_linking as type_requires_linking
-                if native is None and type_requires_linking(program, adapters=True):
+                if native is None and linked_fallback:
+                    diagnostics = []
+                    native = generate_linked(program,options.integer,prune_output=options.optimize,
+                                             diagnostic_out=diagnostics,string_mode=options.string_mode)
+                elif native is None and type_requires_linking(program, adapters=True):
                     # Adapter module classes alone do not select the linked
                     # backend, but it remains the general path for programs
                     # the scalar backend cannot lower.

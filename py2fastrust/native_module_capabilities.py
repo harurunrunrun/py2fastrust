@@ -6,7 +6,18 @@ LINKED_EXPORTS={'sys':frozenset({'argv','exit','stdout','stderr','maxsize','set_
 FRAME_MODULES=frozenset({'heapq','bisect','math'})
 
 
-def needs_linked_members(program,*,integer="i64"):
+def scalar_stdout_writes(unit):
+    """Every stdout member read is a statement call stdout.write(one argument)."""
+    parents={child:node for node in ast.walk(unit.tree)for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(unit.tree):
+        if not(isinstance(node,ast.Attribute)and node.attr=='stdout'):continue
+        method=parents.get(node);call=parents.get(method);statement=parents.get(call)
+        if not(isinstance(method,ast.Attribute)and method.attr=='write'and isinstance(call,ast.Call)and call.func is method
+               and len(call.args)==1 and not call.keywords and isinstance(statement,ast.Expr)):return False
+    return True
+
+
+def needs_linked_members(program,*,integer="i64",scalar_stdout=False):
     for unit in program.units:
         for imported in unit.imports:
             if imported.origin not in {'builtin','vendored'}:continue
@@ -26,5 +37,7 @@ def needs_linked_members(program,*,integer="i64"):
                 # Admission may be conservative for module arguments/aliases.
                 # The linked binder still proves the actual receiver's canonical
                 # module identity before a native member adapter is invoked.
-                if any(isinstance(node,ast.Attribute)and node.attr in exports for node in ast.walk(unit.tree)):return True
+                used={node.attr for node in ast.walk(unit.tree)if isinstance(node,ast.Attribute)and node.attr in exports}
+                if scalar_stdout and imported.module=='sys'and used=={'stdout'}and scalar_stdout_writes(unit):continue
+                if used:return True
     return False

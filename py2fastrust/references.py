@@ -63,7 +63,7 @@ def _known(value,name):
 
 def _member(owner,name):
     from .native_module_calls import ModuleRef,MEMBERS
-    from .native_stdio import _IOReference,SYS,TEXT,BINARY,READERS
+    from .native_stdio import _IOReference,SYS,TEXT,BINARY,READERS,OUTPUT,WRITER
     if isinstance(owner,ModuleRef):
         if owner.name=="collections"and name=="deque":return DequeConstructor(name)
         if owner.name=="builtins":return _BUILTINS.get(name)
@@ -71,6 +71,8 @@ def _member(owner,name):
         return MEMBERS.get(owner.name,{}).get(name)
     if isinstance(owner,_IOReference):
         if owner is SYS and name=="stdin":return TEXT
+        if owner is SYS and name=="stdout":return OUTPUT
+        if owner is OUTPUT and name=="write":return WRITER
         if owner is TEXT and name=="buffer":return BINARY
         if owner in (TEXT,BINARY)and name in {"read","readline"}:
             return READERS[(owner.binary,name=="readline")]

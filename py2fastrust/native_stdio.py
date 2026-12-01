@@ -20,6 +20,8 @@ class _IOReference:
 SYS = _IOReference("sys")
 TEXT = _IOReference("stdin")
 BINARY = _IOReference("buffer", True)
+OUTPUT = _IOReference("stdout")
+WRITER = _IOReference("writer")
 READERS = {(binary, line): _IOReference("reader", binary, line)
            for binary in (False, True) for line in (False, True)}
 
@@ -298,6 +300,14 @@ def try_statement(generator,node,environment):
             return "",environment
         if isinstance(node.value,ast.Name) and isinstance(environment.get(node.value.id),_Function):
             return None
+    if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call) and reference(node.value.func,environment) is WRITER:
+        # sys.stdout.write(text) appends to the same ordered buffer as print.
+        call=node.value
+        if len(call.args)!=1 or call.keywords or isinstance(call.args[0],ast.Starred):raise _Unsupported
+        _global_reference(generator,call.func,environment)
+        value=generator.expression(call.args[0],environment)
+        if value.kind!="str":raise _Unsupported
+        return f"native_output.push_str(&({value.code}));",environment
     if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call):
         from .references import BuiltinIdentity,callable_reference
         target=callable_reference(generator,node.value.func,environment)
