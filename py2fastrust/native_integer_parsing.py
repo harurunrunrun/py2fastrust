@@ -71,6 +71,12 @@ fn native_fixed_int_space(byte:u8)->bool {matches!(byte,9..=13|32)}
 
 #[inline]
 fn native_fixed_parse_ascii(bytes:&[u8])->Option<NativeInt> {
+    // Plain digit words (the usual case) cannot overflow below 19 digits.
+    if !bytes.is_empty()&&bytes.len()<=18 {
+        let mut value:NativeInt=0;let mut plain=true;
+        for &byte in bytes {let digit=byte.wrapping_sub(b'0');if digit>9{plain=false;break;}value=value*10+digit as NativeInt;}
+        if plain{return Some(value);}
+    }
     let mut first=0;let mut last=bytes.len();
     while first<last&&native_fixed_int_space(bytes[first]){first+=1;}
     while first<last&&native_fixed_int_space(bytes[last-1]){last-=1;}
