@@ -72,6 +72,17 @@ def transpile(source: str, options: TranspileOptions | None = None) -> Transpile
                                              unit=program.main,
                                              prune_output=options.optimize, diagnostic_out=diagnostics,
                                              string_mode=options.string_mode)
+                from .native_type_objects import requires_linking as type_requires_linking
+                if native is None and type_requires_linking(program, adapters=True):
+                    # Adapter module classes alone do not select the linked
+                    # backend, but it remains the general path for programs
+                    # the scalar backend cannot lower.
+                    # Its rejections are the more specific ones for these
+                    # programs, as they were before adapters stopped linking.
+                    linked_diagnostics = []
+                    native = generate_linked(program,options.integer,prune_output=options.optimize,
+                                             diagnostic_out=linked_diagnostics,string_mode=options.string_mode)
+                    if native is not None or linked_diagnostics:diagnostics = linked_diagnostics
             native = apply_arithmetic(native, options.integer)
         if native is None:
             return TranspileResult(None, tuple(diagnostics) or (Diagnostic(

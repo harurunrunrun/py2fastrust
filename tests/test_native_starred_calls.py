@@ -315,17 +315,17 @@ class ExpandedCallProofTests(unittest.TestCase):
             self.assertTrue(result.success,result.diagnostics)
             self.assertEqual(result.backend,'native')
 
-    def test_imported_deque_keeps_its_canonical_linked_type(self):
+    def test_imported_deque_expands_through_its_native_adapter(self):
+        # The deque adapter's own classes never run, so they do not select frames.
         source="from collections import deque\nvalues=deque([1,2])\nprint(*values,sep=':')\n"
         program=build_program(source)
         for integer in ("i64","i128","bigint"):
             self.assertFalse(select_frames(program.main,integer=integer).required)
-            self.assertTrue(needs_linking(program,integer=integer))
-            with patch("py2fastrust.native_classes.try_generate_classes",wraps=try_generate_classes)as frames,patch("py2fastrust.codegen.generate",side_effect=AssertionError("VM entered")):
+            self.assertFalse(needs_linking(program,integer=integer))
+            with patch("py2fastrust.native_classes.try_generate_classes",side_effect=AssertionError("adapter needs no frame")),patch("py2fastrust.codegen.generate",side_effect=AssertionError("VM entered")):
                 result=transpile(source,TranspileOptions(integer=integer))
             self.assertTrue(result.success,result.diagnostics)
             self.assertEqual(result.backend,'native')
-            self.assertEqual(frames.call_count,1)
 
     def test_reached_general_expansion_selects_frames_before_lowering(self):
         for source in ("print(*range(3))\n","def f(a,b):return a+b\nprint(f(*[1,2]))\n","def print(*items):return len(items)\nprint(*[1,2])\n"):

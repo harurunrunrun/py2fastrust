@@ -42,13 +42,19 @@ def requires_frames(unit,analysis):
         for facts in analysis.scopes.values()for value in facts.values.values())
 
 
-def requires_linking(program):
+def requires_linking(program,*,adapters=False):
     # A possible canonical type value in a class-containing unit needs the
     # existing class-definition holder. Selection makes no binding assumption.
-    if not any(isinstance(node,ast.ClassDef)for unit in program.units for node in ast.walk(unit.tree)):return False
+    # Modules replaced by native adapters never execute their source, so
+    # their classes and type reads are not part of the program unless
+    # `adapters` asks whether the linked backend can also run the program.
+    from .native_module_linking import native_adapter_module_names
+    skipped=frozenset()if adapters else native_adapter_module_names(program)
+    units=[unit for unit in program.units if unit.name not in skipped]
+    if not any(isinstance(node,ast.ClassDef)for unit in units for node in ast.walk(unit.tree)):return False
     return any(binding.name=='type'and binding.role=='load'
                and unit.scopes[binding.owner].kind=='module'
-               for unit in program.units for binding in unit.bindings)
+               for unit in units for binding in unit.bindings)
 
 
 def binding_error(count,keywords):
