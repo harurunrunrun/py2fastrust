@@ -47,9 +47,9 @@ def run(name, timeout):
                                 capture_output=True, text=True, timeout=timeout)
         return name, result.returncode, result.stdout + result.stderr, time.monotonic() - started
     except subprocess.TimeoutExpired as error:
-        output = (error.stdout or "") + (error.stderr or "")
-        if isinstance(output, bytes):
-            output = output.decode(errors="replace")
+        # TimeoutExpired keeps undecoded bytes even for text-mode runs.
+        output = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part
+                         for part in (error.stdout or "", error.stderr or ""))
         return name, -1, output + f"\nTIMEOUT after {timeout}s", time.monotonic() - started
 
 
