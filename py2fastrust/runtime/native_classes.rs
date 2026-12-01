@@ -190,11 +190,13 @@ fn class_unpack<T:Clone>(values:&ClassList<T>,count:usize)->Result<Vec<T>,String
 
 #[derive(Clone)]
 struct ClassRange {start:NativeInt,stop:NativeInt,step:NativeInt}
+#[inline]
 fn class_range(start:NativeInt,stop:NativeInt,step:NativeInt)->Result<ClassRange,String> {
     NativeRange::new(start.clone(),stop.clone(),step.clone())?;
     Ok(ClassRange{start,stop,step})
 }
 impl ClassRange {
+    #[inline]
     fn iter(&self)->NativeRange {NativeRange::new(self.start.clone(),self.stop.clone(),self.step.clone()).unwrap()}
 }
 

@@ -267,7 +267,12 @@ def read(emitter,node):
             first=emitter.at(f'class_index(&({emitter.number(row)}),{region.storage()}.len())',node.value)
             later,column=emitter.capture(emitter.expression(node.slice))
             second=emitter.at(f'class_index(&({emitter.number(column)}),{borrowed}.len())',node)
-            code=(f'{{{setup}{more}let {row_offset}={first};{later}let {borrowed}={region.storage()}[{row_offset}].borrow();'
+            # The row reference lives only for this bounds check and scalar
+            # copy, which run no Python code, so no row can change meanwhile.
+            # Only a mutable borrow already held elsewhere is rejected, as
+            # RefCell::borrow would.
+            code=(f'{{{setup}{more}let {row_offset}={first};{later}'
+                  f'let {borrowed}=unsafe{{{region.storage()}[{row_offset}].try_borrow_unguarded()}}.expect("already mutably borrowed");'
                   f'let {column_offset}={second};{borrowed}[{column_offset}].clone()}}')
             return _Expression(code,region.kind.element.element)
     if isinstance(node,ast.Subscript):

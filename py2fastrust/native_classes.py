@@ -3618,7 +3618,14 @@ fn class_normalize_index(index:&NativeInt,length:usize)->Option<usize> {
     if index<0{usize::try_from(index.unsigned_abs()).ok().and_then(|distance|length.checked_sub(distance))}
     else{usize::try_from(index).ok()}
 }
+#[inline(always)]
 fn class_index(index:&NativeInt,length:usize)->Result<usize,String> {
+    if let Some(offset)=class_fast_offset(index){if offset<length{return Ok(offset);}}
+    class_index_slow(index,length)
+}
+#[cold]
+#[inline(never)]
+fn class_index_slow(index:&NativeInt,length:usize)->Result<usize,String> {
     class_normalize_index(index,length).filter(|&offset|offset<length)
         .ok_or_else(||"IndexError: list index out of range".into())
 }
