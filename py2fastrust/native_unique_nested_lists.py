@@ -86,6 +86,37 @@ def allocations(solver):
                 and isinstance(join.func, ast.Attribute) and join.func.attr == 'join'
                 and kind(context, join.func.value) == 'str')
 
+    from .native_constraints import MethodValue
+    from .native_immediate_generators import CONSUMERS
+    comprehensions = {unit.definition_scopes[id(node)]: node for node in ast.walk(unit.tree)
+                      if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp))
+                      and id(node) in unit.definition_scopes}
+
+    def consumed(context, generator):
+        # The generator runs to completion inside the call that receives it.
+        call = parents.get(id(generator))
+        if not isinstance(call, ast.Call) or call.args != [generator] or call.keywords:
+            return False
+        fact = solver.calls.get((context, unit.ordinal(call)))
+        if fact is None or fact.identity.unknown or fact.identity.unbound or not fact.identity.alternatives:
+            return False
+        return all(isinstance(part, BuiltinIdentity) and part.name in CONSUMERS
+                   or isinstance(part, MethodValue) and part.name == 'join'
+                   and not part.receiver.unknown and not part.receiver.unbound
+                   and part.receiver.alternatives == {'str'}
+                   for part in fact.identity.alternatives)
+
+    def inline(context, row):
+        # Reads in comprehensions that finish before their statement does
+        # behave like reads in the owner scope.
+        scope = row.scope
+        while scope != row.owner:
+            node = comprehensions.get(scope)
+            if node is None or isinstance(node, ast.GeneratorExp) and not consumed(context, node):
+                return False
+            scope = unit.scopes[scope].parent
+        return True
+
     proved, views = set(), set()
     for root in solver.allocations.values():
         shape=solver.kind(value(root))
@@ -117,7 +148,7 @@ def allocations(solver):
             row = bindings.get(unit.ordinal(node))
             parent = parents.get(id(node))
             if (not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load)
-                    or row is None or row.scope != row.owner):
+                    or row is None or not inline(context, row)):
                 valid = False
                 break
             if length(context, node):

@@ -43,7 +43,13 @@ def requires_frames(unit,analysis):
     from .native_class_counters import CollectionsAdapter
     adapters={'itertools':ItertoolsAdapter,'functools':FunctoolsAdapter,
               'heapq':HeapAdapter,'collections':CollectionsAdapter}
+    from .native_constraints import MethodValue
     def eager(identity,position,keyword):
+        if isinstance(identity,MethodValue):
+            # str.join materializes its iterable before joining.
+            receiver=identity.receiver
+            return (identity.name=='join'and keyword is None and position==0 and not receiver.unknown
+                    and not receiver.unbound and receiver.alternatives=={'str'})
         if isinstance(identity,BuiltinIdentity):
             return keyword is None and position==0 and identity.name in CONSUMERS
         if not isinstance(identity,BuiltinRef):return False
@@ -59,6 +65,13 @@ def requires_frames(unit,analysis):
         return identities and all(not identity.unknown and not identity.unbound and identity.alternatives
             and all(eager(part,position,keyword)for part in identity.alternatives)
             for identity in identities)
+    from .native_types import EmptyType
+    def resolved(generator):
+        # Lowering a joined generator inline needs typed loop values; items
+        # of a provably empty source keep the retained frame.
+        return not any(isinstance(facts.expressions.get(unit.ordinal(child)),EmptyType)
+                       for child in ast.walk(generator)if isinstance(child,ast.Name)
+                       for facts in analysis.scopes.values())
     nodes={unit.ordinal(node):node for node in ast.walk(unit.tree)}
     parents={id(child):node for node in nodes.values()for child in ast.iter_child_nodes(node)}
     reached={site for facts in analysis.scopes.values()for site in set(facts.expressions)|set(facts.values)}
@@ -76,7 +89,8 @@ def requires_frames(unit,analysis):
             identities=calls.get(unit.ordinal(parent),())
             position=parent.args.index(node)
             if any(isinstance(part,ast.Starred)for part in parent.args[:position]):position=None
-            if proved(identities,position):continue
+            if proved(identities,position)and(resolved(node)or not any(
+                    isinstance(part,MethodValue)for identity in identities for part in identity.alternatives)):continue
         # Native member consumers retain their established eager capabilities.
         if isinstance(parent,ast.keyword):
             call=parents.get(id(parent));identities=calls.get(unit.ordinal(call),())if isinstance(call,ast.Call)else()

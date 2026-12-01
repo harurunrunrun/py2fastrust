@@ -20,4 +20,8 @@ def scalar_rhs(node,kind,field=None,read=None):
         return scalar_rhs(node.left,kind,field,read)and all(scalar_rhs(value,kind,field,read)for value in node.comparators)
     if isinstance(node,ast.IfExp):
         return all(scalar_rhs(value,kind,field,read)for value in(node.test,node.body,node.orelse))
+    if(isinstance(node,ast.Call)and isinstance(node.func,ast.Attribute)and not node.args and not node.keywords
+       and node.func.attr in {'bit_count','bit_length'}and kind(node.func.value)=='int'):
+        # Pure bit queries on an exact int receiver.
+        return scalar_rhs(node.func.value,kind,field,read)
     return False
