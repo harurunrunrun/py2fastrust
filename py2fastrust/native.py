@@ -57,7 +57,13 @@ class _EdgeMove:
     source: object = None
 
     def render(self,generator):
-        value="None" if self.source is None else generator.coerce(_Expression(self.source.slot,self.source.kind),self.kind)
+        if self.source is None:return f"{self.destination} = None;"
+        from .native_types import SharedListType,unmaybe
+        # A shared handle is cloned: the edge may run again inside an enclosing
+        # loop while its source carrier still holds the same list.
+        source=self.source.slot
+        if isinstance(unmaybe(self.source.kind),SharedListType):source=f"({source}).clone()"
+        value=generator.coerce(_Expression(source,self.source.kind),self.kind)
         return f"{self.destination} = {value};"
 
 
