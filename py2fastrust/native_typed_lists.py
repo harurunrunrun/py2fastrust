@@ -518,6 +518,11 @@ def print_call(g,call,environment,*,values=None,error_node=None):
             if star and not value.owned and isinstance(value.kind,DequeType):
                 from .native_deques import copy_code
                 code=copy_code(g,value,source)
+            elif (star and not value.owned and value.kind=="list_int"and index==len(call.args)-1
+                  and isinstance(source,ast.Name)):
+                # The last argument is evaluated last and integers print without
+                # running Python code, so nothing can change the list meanwhile.
+                code=f"&({value.code})"
             elif star and not value.owned and (value.kind in {"list_int","deque_int"} or isinstance(value.kind,ListType)):
                 code=f"({value.code}).clone()"
             elif not value.owned and immutable(value.kind):

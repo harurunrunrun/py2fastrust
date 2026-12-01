@@ -375,6 +375,14 @@ class ExpandedCalls:
                 reserve=e.at(f'{vector}.try_reserve(1).map_err(|_|"MemoryError: cannot expand positional arguments".to_owned())',node)
                 return reserve+';'+f'{vector}.push({e.coerce(item,element,node)});'
             return self.model.generators.consume(emitter,node,'expanded_arguments',source,[],{},'none',append_item=append_item).code+';'
+        from .native_types import ListType
+        if isinstance(source.kind, ListType) and source.kind.element == element:
+            # A builtin list yields clones of its items without running Python
+            # code, so the whole slice can be copied at once.
+            owner, items = emitter.fresh(), emitter.fresh()
+            reserve = emitter.at(f'{vector}.try_reserve({items}.len()).map_err(|_|"MemoryError: cannot expand positional arguments".to_owned())', node)
+            # Binding a reference keeps a temporary source alive for the borrow.
+            return f"{{let {owner}=&({source.code});let {items}={owner}.borrow();{reserve};{vector}.extend({items}.iter().cloned());}}"
         callback = lambda value:self._not_iterable(emitter, node, site, callee, value)
         # Analysis registered the iterator source at the starred argument node.
         iterator = self.model.iterators.construct(emitter, part.node, source, kind=part.iterator, not_iterable=callback)
@@ -598,10 +606,19 @@ class ExpandedCalls:
         if "file" in keywords and keywords["file"].kind != "none":
             raise ClassUnsupported(node, "expanded print needs this supplied writer's write/flush protocol; arbitrary stored output writers are not implemented", proof="print writer object protocol")
         index, value = emitter.fresh(), emitter.fresh()
-        rendered = emitter.show(Expression(value + ".clone()", element), node)
-        text = (f"for({index},{value})in {vector}.iter().enumerate(){{if {index}>0{{class_scope.io.borrow_mut().output.push_str(&{separator.code});}}"
-                f"class_scope.io.borrow_mut().output.push_str(&({rendered}));}}"
-                f"class_scope.io.borrow_mut().output.push_str(&{ending.code});")
+        if element == "int" and emitter.model.integer != "bigint":
+            # Fixed-width integers format straight into the output buffer;
+            # no Python code runs while it is borrowed.
+            io, sep = emitter.fresh(), emitter.fresh()
+            text = (f"{{let {sep}={separator.code};let mut {io}=class_scope.io.borrow_mut();"
+                    f"for({index},{value})in {vector}.iter().enumerate(){{if {index}>0{{{io}.output.push_str(&{sep});}}"
+                    f"use std::fmt::Write as _;write!(&mut {io}.output,\"{{}}\",{value}).expect(\"String formatting failed\");}}"
+                    f"{io}.output.push_str(&{ending.code});}}")
+        else:
+            rendered = emitter.show(Expression(value + ".clone()", element), node)
+            text = (f"for({index},{value})in {vector}.iter().enumerate(){{if {index}>0{{class_scope.io.borrow_mut().output.push_str(&{separator.code});}}"
+                    f"class_scope.io.borrow_mut().output.push_str(&({rendered}));}}"
+                    f"class_scope.io.borrow_mut().output.push_str(&{ending.code});")
         if "flush" in keywords:
             flush = emitter.truth(keywords["flush"])
             flush_call = emitter.at("native_flush_output(&mut class_scope.io.borrow_mut().output)", node)
