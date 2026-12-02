@@ -273,7 +273,9 @@ Canonical `random` exports `seed` (integer/None), `random`, `getrandbits`,
 `randrange`, `randint` and `shuffle` use shared native MT19937 state. Seeded
 streams match the tested CPython 3.14 implementation; rejection sampling uses
 exact structural values before public integer-policy normalization. Numeric
-lists/arrays support shuffle. Other seed encodings, generator objects and
+lists/arrays support shuffle. `choice` and `sample` (without `counts`) on
+ranges, lists and tuples follow CPython's selection, including its set-size
+threshold between pool swaps and rejection. Other seed encodings, generator objects and
 unimplemented exports retain explicit diagnostics; a partial adapter never
 stands in for the module's complete star-import namespace.
 

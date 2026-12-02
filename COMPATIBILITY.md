@@ -569,7 +569,9 @@ Canonical `random` exports `seed` (integer/None), `random`, `getrandbits`,
 `randrange`, `randint` and `shuffle` use shared native MT19937 state. Seeded
 streams match the tested CPython 3.14 implementation; rejection sampling uses
 exact structural values before public integer-policy normalization. Numeric
-lists/arrays support shuffle. Other seed encodings, generator objects and
+lists/arrays support shuffle. `choice` and `sample` (without `counts`) on
+ranges, lists and tuples follow CPython's selection, including its set-size
+threshold between pool swaps and rejection. Other seed encodings, generator objects and
 unimplemented exports retain explicit diagnostics; a partial adapter never
 stands in for the module's complete star-import namespace.
 
@@ -1639,7 +1641,11 @@ Floating exponents accept builtin int/bool/float bases on the typed native
 path. A negative finite base with a nonintegral exponent produces an immutable
 complex value; other successful cases produce binary64. Literal real-result
 proofs use the selected integer width, so an overflowing integer literal is
-never assumed positive. Unknown signs use a finite real/complex carrier.
+never assumed positive. A base built with `+`, `*` and `/` from non-negative
+float or 64-bit integer literals, or from module names bound once to such a
+value, is proved non-negative; with a float operand or a quotient no integer
+wrap can occur, so its power is real and stays on the scalar path. Unknown
+signs use a finite real/complex carrier.
 Print, `str`, `repr`, empty formatting and truth testing support both results;
 `int` and `float` reject an actual complex result with the Python type name.
 Both source operands and all explicit call arguments evaluate before arithmetic

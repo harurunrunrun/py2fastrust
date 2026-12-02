@@ -108,6 +108,30 @@ fn class_random_randint(stream:&ClassRandomStream,lower:&Int,upper:&Int)->Result
  let width=upper.exact_add(&lower.exact_neg()).exact_add(&Int::exact_small(1));
  class_random_with_stream(stream,|state|state.below(&width).map(|offset|class_random_to_native(lower.exact_add(&offset))))
 }
+fn class_random_range_len(range:&ClassRange)->usize{
+ let (start,stop,step)=(range.start as i128,range.stop as i128,range.step as i128);
+ let count=if step>0&&start<stop{(stop-start+step-1)/step}else if step<0&&start>stop{(start-stop-step-1)/(-step)}else{0};
+ count as usize
+}
+// Random.sample (Lib/random.py): the chosen population indices, in order.
+fn class_random_sample_indices(stream:&ClassRandomStream,n:usize,k:i128)->Result<Vec<usize>,String>{
+ if k<0||k>n as i128{return Err("ValueError: Sample larger than population or is negative".to_owned());}
+ let k=k as usize;
+ let mut setsize:u128=21;
+ if k>5{setsize+=4u128.pow(((((k*3) as f64).ln()/(4.0f64).ln()).ceil()) as u32);}
+ class_random_with_stream(stream,|state|{
+  let mut below=|limit:usize|->Result<usize,String>{state.below(&Int::exact_small(limit as i128))?.to_usize().ok_or_else(||"RuntimeError: random index escaped its exact range".to_owned())};
+  let mut result=Vec::with_capacity(k);
+  if (n as u128)<=setsize{
+   let mut pool:Vec<usize>=(0..n).collect();
+   for i in 0..k{let j=below(n-i)?;result.push(pool[j]);pool[j]=pool[n-i-1];}
+  }else{
+   let mut selected=std::collections::HashSet::new();
+   for _ in 0..k{let mut j=below(n)?;while selected.contains(&j){j=below(n)?;}selected.insert(j);result.push(j);}
+  }
+  Ok(result)
+ })
+}
 fn class_random_shuffle<T>(stream:&ClassRandomStream,values:&mut[T])->Result<(),String>{
  class_random_with_stream(stream,|state|{for index in(1..values.len()).rev(){let limit=Int::exact_small((index+1)as i128);let selected=state.below(&limit)?.to_usize().ok_or_else(||"RuntimeError: random index escaped its exact range".to_owned())?;values.swap(index,selected);}Ok(())})
 }

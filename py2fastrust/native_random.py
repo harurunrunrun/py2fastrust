@@ -14,6 +14,7 @@ SIGNATURES={
  'randrange':FunctionSignature.declaration(('self','start','stop','step'),default_names=('stop','step')),
  'randint':FunctionSignature.declaration(('self','a','b')),
  'shuffle':FunctionSignature.declaration(('self','x')),
+ 'sample':FunctionSignature.declaration(('self','population','k','counts'),default_names=('counts',)),
 }
 C_FUNCTIONS=frozenset({'random','getrandbits'})
 PRIMITIVE=frozenset({'int','bool','int_bool','float','none','str','bytes'})
@@ -32,7 +33,7 @@ class RandomType:
 
 
 RANDOM=RandomType()
-METHODS=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice'})
+METHODS=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','sample'})
 GLOBAL_STREAM='&class_random_global()'
 
 
@@ -49,7 +50,7 @@ def binding(name,positional,keywords,metadata):
         if name=='random'and count:return 'TypeError: Random.random() takes no arguments ('+str(count)+' given)'
         if name=='getrandbits'and count!=1:return 'TypeError: Random.getrandbits() takes exactly one argument ('+str(count)+' given)'
         return None
-    try:SIGNATURES[name].bind([None]+positional,keywords,{'a':None,'x':None,'version':None,'stop':None,'step':None})
+    try:SIGNATURES[name].bind([None]+positional,keywords,{'a':None,'x':None,'version':None,'stop':None,'step':None,'counts':None})
     except CallBindingError as error:
         from .native_aot_callables import binding_error
         target=SimpleNamespace(signature=SIGNATURES[name],qualified_name='Random.'+name,node=metadata)
@@ -65,7 +66,7 @@ def arguments(name,positional,keywords,*,emitter=None):
     else:
         from .native_classes import Expression
         none=Expression('()','none');integer=Expression(emitter.literal(1),'int')
-    defaults={'a':none,'x':none,'version':integer if emitter is None else Expression(emitter.literal(2),'int'),'stop':none,'step':integer}
+    defaults={'a':none,'x':none,'version':integer if emitter is None else Expression(emitter.literal(2),'int'),'stop':none,'step':integer,'counts':none}
     return SIGNATURES[name].bind([none]+positional,keywords,defaults).by_name
 
 
@@ -79,7 +80,7 @@ def supported_index(model,node,value,label):
 
 
 class RandomAdapter:
-    NAMES=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','Random'})
+    NAMES=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','sample','Random'})
     TYPES=frozenset({'Random'})
 
     @staticmethod
@@ -142,6 +143,22 @@ def analyze_values(model,node,name,values,factory):
         elif name=='randint':
             supported_index(model,node,values['a'],'lower bound')
             supported_index(model,node,values['b'],'upper bound')
+        elif name=='sample':
+            from .native_classes import domain
+            from .native_types import TupleSequenceType
+            if positional_counts(values):
+                raise ClassUnsupported(node,'random.sample(counts=...) needs the cumulative-count selection path; samples without counts are implemented',proof='native random sample counts')
+            supported_index(model,node,values['k'],'sample size')
+            population=shape(values['population'])
+            if not model.final and(population is None or None in alternatives(population)):return RandomCall(factory(EMPTY))
+            elements=[]
+            for kind in alternatives(population):
+                if domain(kind)=='range' and model.integer!='bigint':elements.append('int')
+                elif isinstance(kind,(ListType,TupleSequenceType)):elements.append(EMPTY if kind.element is None else kind.element)
+                else:
+                    raise ClassUnsupported(node,'random.sample() needs indexed access for this population; native ranges, lists and tuples are implemented',types=(('population',kind),),proof='native random sample population')
+            from .native_types import union_type
+            return RandomCall(factory(ListType(union_type(*elements))))
         elif name=='shuffle':
             kind=shape(values['x'])
             if kind is not None and not isinstance(kind,ListType)and not array_kind(kind):
@@ -193,6 +210,7 @@ def emit_values(emitter,node,name,record,values,stream):
         elif name=='getrandbits':code=emitter.at('class_random_bits('+stream+',&('+index_value(emitter,node,values[0])+'))',node)
         elif name=='randrange':code=range_value(emitter,node,values,stream)
         elif name=='randint':code=randint_value(emitter,node,values,stream)
+        elif name=='sample':code=sample_value(emitter,node,values,wanted,stream)
         else:code=shuffle_value(emitter,node,values['x'],stream)
         return Expression(code,wanted)
 
@@ -322,3 +340,35 @@ def shuffle_value(emitter,node,value,stream):
     elif isinstance(value.kind,ArrayType):target=value.code+'.0'
     else:raise ClassUnsupported(node,'random.shuffle() receiver storage is not a native mutable sequence',proof='native random shuffle storage')
     return emitter.at('class_random_shuffle('+stream+',&mut *('+target+').borrow_mut())',node)
+
+
+def positional_counts(values):
+    """Whether an explicit counts argument other than None is bound."""
+    from .native_classes import shape
+    counts=values.get('counts')
+    return counts is not None and any(kind!='none'for kind in alternatives(shape(counts)))
+
+
+def sample_value(emitter,node,values,wanted,stream):
+    """CPython's Random.sample: pool swaps for small populations, else rejection."""
+    from .native_classes import Expression,ClassUnsupported,domain
+    from .native_unions import project,union_kind
+    count=emitter.fresh()
+    setup='let '+count+'='+index_value(emitter,node,values['k'])+';'
+    def sampled(kind,code):
+        if domain(kind)=='range':
+            source=emitter.fresh()
+            body=('{let '+source+'=&('+code+');let indices='+emitter.at('class_random_sample_indices('+stream+',class_random_range_len('+source+'),('+count+') as i128)',node)+';'
+                  'class_list(indices.iter().map(|&index|'+source+'.start.wrapping_add(('+source+'.step).wrapping_mul(index as NativeInt))).collect::<Vec<NativeInt>>())}')
+        elif isinstance(kind,ListType):
+            items=emitter.fresh()
+            body=('{let '+items+'=('+code+').borrow();let indices='+emitter.at('class_random_sample_indices('+stream+','+items+'.len(),('+count+') as i128)',node)+';'
+                  'class_list(indices.iter().map(|&index|'+items+'[index].clone()).collect::<Vec<_>>())}')
+        else:
+            items=emitter.fresh()
+            body=('{let '+items+'=('+code+').as_slice();let indices='+emitter.at('class_random_sample_indices('+stream+','+items+'.len(),('+count+') as i128)',node)+';'
+                  'class_list(indices.iter().map(|&index|'+items+'[index].clone()).collect::<Vec<_>>())}')
+        return emitter.coerce(Expression(body,ListType(kind.element)if isinstance(kind,ListType)else ListType('int')if domain(kind)=='range'else ListType(kind.element)),wanted,node)
+    population=values['population']
+    body=project(population.kind,population.code,sampled)if union_kind(population.kind)else sampled(population.kind,population.code)
+    return '{'+setup+body+'}'
