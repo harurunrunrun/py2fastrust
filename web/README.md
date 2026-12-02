@@ -8,6 +8,8 @@ Paste a single Python file, choose an integer mode, and press **Convert**.
 The integer mode is the only conversion option shown by default. Open
 **Advanced options** to change the string mode, fallback license, or optimization
 setting. Ctrl+Enter or Command+Enter in the source editor also converts.
+**Copy**, right of **Convert**, copies the Rust output to the clipboard. The page
+requests compact Rust output.
 Leading `# pytors:` or `# py2fastrust:` directives take precedence over the
 selected options, as they do in the core API. The worker supplies the available
 integer modes, string modes and license identifiers from the installed package.

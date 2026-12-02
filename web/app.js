@@ -1,9 +1,10 @@
 // Browser UI only. All translation and source directives belong to the worker.
 export function createConverter(document, {
   createWorker = () => new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' }),
+  clipboard = globalThis.navigator?.clipboard,
 } = {}) {
   const elements = Object.fromEntries([
-    'converter', 'integer', 'string-mode', 'arithmetic', 'license', 'optimize', 'convert', 'cancel', 'retry',
+    'converter', 'integer', 'string-mode', 'arithmetic', 'license', 'optimize', 'convert', 'copy', 'cancel', 'retry',
     'source', 'output', 'output-note', 'editors', 'status', 'diagnostics', 'diagnostic-list',
   ].map((id) => [id, document.getElementById(id)]));
   let worker = null;
@@ -21,6 +22,7 @@ export function createConverter(document, {
   function render() {
     const busy = state === 'loading' || state === 'converting';
     elements.convert.disabled = state !== 'ready';
+    elements.copy.disabled = !elements.output.value;
     elements.cancel.hidden = !busy;
     elements.retry.hidden = state !== 'failed' && state !== 'cancelled';
     elements.retry.textContent = state === 'cancelled' ? 'Load Python' : 'Retry loading';
@@ -222,6 +224,21 @@ export function createConverter(document, {
     render();
   });
   elements.retry.addEventListener('click', initialize);
+  elements.copy.addEventListener('click', async () => {
+    const text = elements.output.value;
+    if (!text) return;
+    if (!clipboard?.writeText) {
+      setStatus('Error: This browser does not allow copying from the page. Select the Rust output and copy it.');
+      return;
+    }
+    try {
+      await clipboard.writeText(text);
+      setStatus(outputRevision === revision ? 'Copied the Rust output.'
+        : 'Copied the Rust output from before the last change.');
+    } catch (error) {
+      setStatus(`Error: Copying failed (${error?.message || error}). Select the Rust output and copy it.`);
+    }
+  });
   elements.source.addEventListener('input', changed);
   elements.source.addEventListener('keydown', (event) => {
     if (!event.isComposing && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {

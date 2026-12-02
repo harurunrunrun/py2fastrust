@@ -99,10 +99,10 @@ class FakeWorker extends Element {
   }
 }
 
-function setup({ startReady = true, createWorker } = {}) {
+function setup({ startReady = true, createWorker, clipboard } = {}) {
   const document = new FakeDocument();
   const workers = [];
-  createConverter(document, { createWorker: createWorker || (() => {
+  createConverter(document, { clipboard, createWorker: createWorker || (() => {
     const worker = new FakeWorker();
     workers.push(worker);
     return worker;
@@ -161,7 +161,7 @@ test('only the integer option is shown until advanced options are opened', () =>
   const ui = setup();
   ui.submit();
   assert.deepEqual(ui.workers[0].messages.at(-1).options, {
-    integer: 'i64', string_mode: 'ascii', arithmetic: 'rust', license: 'CC0-1.0', optimize: true,
+    integer: 'i64', string_mode: 'ascii', arithmetic: 'rust', license: 'CC0-1.0', optimize: true, compact: true,
   }, 'The closed advanced section must retain the converter defaults.');
 });
 
@@ -200,7 +200,7 @@ test('sends source as data, blocks duplicate submissions, and reuses its worker'
   assert.equal(ui.submit().defaultPrevented, true);
   assert.deepEqual(worker.messages[1], {
     id: 2, type: 'convert', source,
-    options: { integer: 'i128', string_mode: 'unicode', arithmetic: 'python', license: 'MIT', optimize: false },
+    options: { integer: 'i128', string_mode: 'unicode', arithmetic: 'python', license: 'MIT', optimize: false, compact: true },
   });
   ui.submit();
   assert.equal(worker.messages.length, 2);
@@ -382,4 +382,34 @@ test('the page provides labels and a read-only output with relative resource URL
   assert.match(css, /:focus-visible\s*\{/);
   assert.match(css, /::selection\s*\{/);
   assert.match(css, /@media \(max-width: 700px\)/);
+});
+
+test('Copy sits right of Convert and copies the current Rust output', async () => {
+  assert.match(html, /<button id="convert"[^>]*>Convert<\/button>\s*<button id="copy" type="button" disabled>Copy<\/button>/);
+  const copied = [];
+  const ui = setup({ clipboard: { writeText: async (text) => { copied.push(text); } } });
+  assert.equal(ui.element('copy').disabled, true, 'There is nothing to copy before a conversion.');
+  ui.submit();
+  ui.result('fn main() { println!("3"); }\n');
+  assert.equal(ui.element('copy').disabled, false);
+  await ui.element('copy').listeners.get('click')[0]();
+  assert.deepEqual(copied, ['fn main() { println!("3"); }\n']);
+  assert.equal(ui.element('status').textContent, 'Copied the Rust output.');
+  ui.element('source').value = 'print(4)\n';
+  ui.element('source').emit('input');
+  await ui.element('copy').listeners.get('click')[0]();
+  assert.equal(ui.element('status').textContent, 'Copied the Rust output from before the last change.');
+});
+
+test('Copy reports a clipboard that is missing or refuses', async () => {
+  const missing = setup({ clipboard: null });
+  missing.submit();
+  missing.result();
+  await missing.element('copy').listeners.get('click')[0]();
+  assert.match(missing.element('status').textContent, /^Error: This browser does not allow copying/);
+  const refused = setup({ clipboard: { writeText: async () => { throw new Error('denied'); } } });
+  refused.submit();
+  refused.result();
+  await refused.element('copy').listeners.get('click')[0]();
+  assert.equal(refused.element('status').textContent, 'Error: Copying failed (denied). Select the Rust output and copy it.');
 });

@@ -26,7 +26,8 @@ class ConversionResultTests(unittest.TestCase):
                 directory = Path(temporary) / str(index)
                 directory.mkdir()
                 (directory / "main.py").write_text(source, encoding="utf-8")
-                converted = transpile(source, TranspileOptions(filename="main.py", module_paths=(directory,)))
+                # The CLI and the page write compact Rust.
+                converted = transpile(source, TranspileOptions(filename="main.py", module_paths=(directory,), compact=True))
                 cli = subprocess.run([sys.executable, "-m", "py2fastrust", "main.py", "-o", "main.rs"],
                                      cwd=directory, env={**os.environ, "PYTHONPATH": str(ROOT)},
                                      capture_output=True, text=True, timeout=30)
