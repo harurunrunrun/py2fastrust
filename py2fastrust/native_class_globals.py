@@ -468,6 +468,9 @@ def narrow_binding(emitter,node,stored,wanted,loaded):
             return project(kind,code,lambda branch,value:narrow(branch,f"({value}).clone()"))
         if kind in alternatives(wanted)or wanted=="int_bool"and kind in {"int","bool"}:
             return emitter.coerce(Expression(code,kind),wanted,node)
+        if "wide"in(kind,wanted)and{kind,wanted}<={"int","bool","wide"}:
+            # A wide slot holds every integer the solved flow narrows to.
+            return emitter.coerce(Expression(code,kind),wanted,node)
         if kind=="int_bool"and wanted in {"int","bool"}:
             variant="Int"if wanted=="int"else"Bool"
             return f'match {code}{{NativeScalar::{variant}(value)=>value,_=>unreachable!("local binding contradicts solved control flow")}}'

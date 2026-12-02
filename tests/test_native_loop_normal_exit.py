@@ -197,7 +197,8 @@ class LoopNormalExitProofTests(unittest.TestCase):
 
  def test_reached_literal_loop_selects_capability_before_codegen(self):
   unit=parse_source(CASES['return_from_always_true_search'],'main.py')
-  self.assertTrue(select_frames(unit).required)
+  # A literal-test loop tries the scalar backend first and keeps frames as fallback.
+  self.assertIn('literal loop exhaustion',select_frames(unit).relaxed)
   unit=parse_source('def forever():\n while True:continue\nprint(2)\n','main.py')
   self.assertNotIn('loop exhaustion and else control flow',select_frames(unit).reasons)
 

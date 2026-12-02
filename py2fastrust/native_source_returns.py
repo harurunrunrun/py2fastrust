@@ -88,6 +88,8 @@ def _narrow(emitter,node,stored,wanted,code):
     if stored==wanted:return code
     if union_kind(stored):return project(stored,code,lambda child,value:_narrow(emitter,node,child,wanted,'('+value+').clone()'))
     candidates=alternatives(wanted)
+    if "wide"in(stored,wanted)and{stored,wanted}<={"int","bool","wide"}:
+        return emitter.coerce(Expression(code,stored),wanted,node)
     if isinstance(stored,TupleType):
         targets=[kind for kind in candidates if isinstance(kind,TupleType)and len(kind.fields)==len(stored.fields)]
         if len(targets)==1:

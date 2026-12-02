@@ -253,7 +253,13 @@ for j in range({minimum}+1, {minimum}, -2):
             binary = self.compile(source, integer)
             actual = subprocess.run([str(binary)], capture_output=True, text=True, timeout=5)
             inverse = pow(3, -1, minimum)
-            expected = f"{minimum} -2 {minimum} {minimum}\n{minimum} 0\n0 -1\n{inverse}\n{maximum-1}\n{minimum+1}\n"
+            # Constant expressions beyond the width are exact. abs() of the
+            # fitting minimum is a runtime operation: i64 programs whose wide
+            # values are only printed run on 128-bit integers, where it is exact;
+            # in i128 mode it keeps wrapping.
+            absolute = -minimum if integer == "i64" else minimum
+            expected = (f"{maximum+1} {2*maximum} {-minimum} {absolute}\n{-minimum} 0\n{1<<bits} -1\n"
+                        f"{inverse}\n{maximum-1}\n{minimum+1}\n")
             self.assertEqual(actual.returncode, 0, actual.stderr)
             self.assertEqual(actual.stdout, expected)
 

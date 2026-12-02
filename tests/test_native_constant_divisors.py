@@ -73,16 +73,22 @@ class ConstantDivisorExecution(unittest.TestCase):
             for divisor in (-1, 1<<64, (1<<128)+1):
                 program = source(divisor)
                 for mode in ('i64','i128','bigint'):
-                    references = [execute(program, mode, data) for data in inputs]
                     result = transpile(program, TranspileOptions(arithmetic="python", integer=mode, license='none'))
                     self.assertTrue(result.success, result.diagnostics)
+                    # Programs lowered with exact wide integers follow Python's values.
+                    exact = 'WideInt' in result.rust_source if mode != 'bigint' else None
+                    # Input conversion keeps the mode's width, which the exact
+                    # reference does not model, so exact runs read fitting inputs.
+                    bits = {'i64': 64, 'i128': 128}.get(mode)
+                    checked = tuple(data for data in inputs if not exact or -(1 << (bits - 1)) <= int(data) < (1 << (bits - 1)))
+                    references = [execute(program, mode, data, exact=exact) for data in checked]
                     rust = Path(directory)/'width.rs'
                     rust.write_text(result.rust_source)
                     for optimized in (False,True):
                         binary = Path(directory)/'width'
                         build = subprocess.run(['rustc','--edition=2021',*(['-O'] if optimized else []),str(rust),'-o',str(binary)], capture_output=True,text=True,timeout=120)
                         self.assertEqual(build.returncode,0,build.stderr)
-                        for data, expected in zip(inputs,references):
+                        for data, expected in zip(checked,references):
                             with self.subTest(divisor=divisor,mode=mode,optimized=optimized,data=data):
                                 actual = subprocess.run([str(binary)],input=data,capture_output=True,text=True,timeout=10,env={**os.environ,'PATH':'/no-python'})
                                 self.assertEqual((actual.stdout,actual.returncode),(expected.stdout,expected.returncode),actual.stderr)

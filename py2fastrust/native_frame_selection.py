@@ -294,8 +294,11 @@ def select_frames(unit,*,integer="i64"):
     if float_requires_frames(analysis):reasons+=("captured float argument and signature protocols",)
     from .native_frame_slices import requires_frames as slice_requires_frames
     if slice_requires_frames(unit,analysis):reasons+=("finite sequence slice alternatives and bounds",)
+    from .native_wide_ints import requires_frames as wide_requires_frames
+    if wide_requires_frames(unit,integer):reasons+=("exact integers beyond the native width",)
     from .native_loop_else import requires_frames as loop_else_requires_frames
-    if loop_else_requires_frames(unit,analysis,integer=integer):reasons+=("loop exhaustion and else control flow",)
+    if loop_else_requires_frames(unit,analysis,integer=integer,literal=False):reasons+=("loop exhaustion and else control flow",)
+    elif loop_else_requires_frames(unit,analysis,integer=integer):relaxed+=("literal loop exhaustion",)
     from .native_class_extrema import requires_frames as extrema_requires_frames
     if extrema_requires_frames(unit,analysis):reasons+=('captured extrema keys and defaults',)
     from .native_float_sorting import requires_frames as float_sort_frames

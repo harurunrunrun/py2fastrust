@@ -21,6 +21,7 @@ class TranspileOptions:
     license: str = "CC0-1.0"
     string_mode: str = "ascii"
     arithmetic: str = "rust"
+    compact: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,37 +66,56 @@ def transpile(source: str, options: TranspileOptions | None = None) -> Transpile
             return TranspileResult(None, (Diagnostic(
                 "Cannot lower --include-module: prebundled runtime module lookup for compile/eval/exec is not implemented for the requested modules (" + ", ".join(options.include_modules) + "). Fixed-name source imports use static linking without this option.",
                 options.filename, code="E006"),))
-        diagnostics = []
-        from .native_arithmetic import selected as arithmetic, apply as apply_arithmetic
-        with arithmetic(options.arithmetic):
-            if linked:
-                native=generate_linked(program,options.integer,prune_output=options.optimize,
-                                       diagnostic_out=diagnostics,string_mode=options.string_mode)
-            else:
-                native = try_generate_native(source, options.filename, options.integer,
-                                             unit=program.main,
-                                             prune_output=options.optimize, diagnostic_out=diagnostics,
-                                             string_mode=options.string_mode)
-                from .native_type_objects import requires_linking as type_requires_linking
-                if native is None and linked_fallback:
-                    diagnostics = []
-                    native = generate_linked(program,options.integer,prune_output=options.optimize,
-                                             diagnostic_out=diagnostics,string_mode=options.string_mode)
-                elif native is None and type_requires_linking(program, adapters=True):
-                    # Adapter module classes alone do not select the linked
-                    # backend, but it remains the general path for programs
-                    # the scalar backend cannot lower.
-                    # Its rejections are the more specific ones for these
-                    # programs, as they were before adapters stopped linking.
-                    linked_diagnostics = []
-                    native = generate_linked(program,options.integer,prune_output=options.optimize,
-                                             diagnostic_out=linked_diagnostics,string_mode=options.string_mode)
-                    if native is not None or linked_diagnostics:diagnostics = linked_diagnostics
-            native = apply_arithmetic(native, options.integer)
+        from .native_wide_ints import sentinel_width
+        # Constants beyond 64 bits that are only sentinels stay exact as
+        # 128-bit native integers instead of the slower exact wide carrier.
+        integer = sentinel_width(program, options.integer) or options.integer
+        def generate(integer):
+            diagnostics = []
+            from .native_arithmetic import selected as arithmetic, apply as apply_arithmetic
+            with arithmetic(options.arithmetic):
+                if linked:
+                    native=generate_linked(program,integer,prune_output=options.optimize,
+                                           diagnostic_out=diagnostics,string_mode=options.string_mode)
+                else:
+                    native = try_generate_native(source, options.filename, integer,
+                                                 unit=program.main,
+                                                 prune_output=options.optimize, diagnostic_out=diagnostics,
+                                                 string_mode=options.string_mode)
+                    from .native_type_objects import requires_linking as type_requires_linking
+                    if native is None and linked_fallback:
+                        diagnostics = []
+                        native = generate_linked(program,integer,prune_output=options.optimize,
+                                                 diagnostic_out=diagnostics,string_mode=options.string_mode)
+                    elif native is None and type_requires_linking(program, adapters=True):
+                        # Adapter module classes alone do not select the linked
+                        # backend, but it remains the general path for programs
+                        # the scalar backend cannot lower.
+                        # Its rejections are the more specific ones for these
+                        # programs, as they were before adapters stopped linking.
+                        linked_diagnostics = []
+                        native = generate_linked(program,integer,prune_output=options.optimize,
+                                                 diagnostic_out=linked_diagnostics,string_mode=options.string_mode)
+                        if native is not None or linked_diagnostics:diagnostics = linked_diagnostics
+                native = apply_arithmetic(native, integer)
+            return native, diagnostics
+        native, diagnostics = generate(integer)
+        if native is None and integer != options.integer:
+            integer = options.integer
+            native, diagnostics = generate(integer)
+        from .native_wide_ints import program_enabled, disabled as wide_disabled
+        if native is None and program_enabled(program, integer):
+            # Exact wide integers are not lowered for every operation yet; such
+            # a program keeps the fixed-width wrapping of its integer mode.
+            with wide_disabled():
+                native, diagnostics = generate(integer)
         if native is None:
             return TranspileResult(None, tuple(diagnostics) or (Diagnostic(
                 "Cannot lower program analysis: native generation returned without a supported operation/storage path or a specific rejection context.",
                 options.filename, code="E006"),))
+        if options.compact:
+            from .rust_compact import compact, unobserved_messages
+            native = compact(native, unobserved_messages(program.units))
         source_map = program.source_map
         return TranspileResult(add_header(native, source, options, "native"), source_map=source_map, backend="native")
     except CompilationError as exc:

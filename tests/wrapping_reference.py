@@ -288,7 +288,7 @@ class _Operations:
         return self.normal(result)
 
 
-def execute(source, integer="i64", stdin="", *, filename="<wrapping-reference>"):
+def execute(source, integer="i64", stdin="", *, filename="<wrapping-reference>", exact=None):
     """Run one supported program, returning stdout and its uncaught error type."""
     normalize(0, integer)  # Validate the mode before executing any source.
     tree = ast.parse(source, filename=filename)
@@ -309,8 +309,13 @@ def execute(source, integer="i64", stdin="", *, filename="<wrapping-reference>")
         counter += 1
         helper_name = f"_wrapping_reference_{counter}"
     operations = _Operations(integer)
-    tree = ast.fix_missing_locations(_Instrument(helper_name).visit(tree))
-    code = compile(tree, filename, "exec", dont_inherit=True)
+    if exact:
+        # A program lowered with exact wide integers (callers check the
+        # generated code) is referenced by the unmodified Python program.
+        code = compile(source, filename, "exec", dont_inherit=True)
+    else:
+        tree = ast.fix_missing_locations(_Instrument(helper_name).visit(tree))
+        code = compile(tree, filename, "exec", dont_inherit=True)
     safe_builtins = {name: getattr(builtins, name) for name in _SAFE_NAMES}
     safe_builtins.update({name: value for name, value in vars(builtins).items()
                           if isinstance(value, type) and issubclass(value, BaseException)})

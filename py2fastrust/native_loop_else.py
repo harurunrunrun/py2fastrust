@@ -2,12 +2,17 @@
 import ast
 
 
-def requires_frames(unit,analysis,integer="i64"):
+def requires_frames(unit,analysis,integer="i64",*,literal=True):
+    """Whether a reached loop has an else clause or, with ``literal``, a literal test.
+
+    The scalar backend lowers literal-test loops as well; frame selection
+    keeps them as a relaxed reason, so frames remain the fallback.
+    """
     reached={site for facts in analysis.scopes.values()for site in facts.expressions}
     from .native_assertions import literal_truth
     bits=0 if integer=='bigint'else 128 if integer=='i128'else 64
     return any(isinstance(node,(ast.For,ast.While))
-               and (node.orelse or isinstance(node,ast.While)and literal_truth(node.test,bits)is not None)
+               and (node.orelse or literal and isinstance(node,ast.While)and literal_truth(node.test,bits)is not None)
                and unit.ordinal(node.iter if isinstance(node,ast.For)else node.test)in reached
                for node in ast.walk(unit.tree))
 

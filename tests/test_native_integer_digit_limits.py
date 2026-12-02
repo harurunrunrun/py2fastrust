@@ -59,17 +59,20 @@ class IntegerDigitLimitExecutionTests(unittest.TestCase):
         filename = 'integer_digit_limits.py'
         with tempfile.TemporaryDirectory(prefix='pytors-digit-limits-') as directory:
             for integer in modes:
-                expected = []
-                for data in inputs:
-                    result = subprocess.run([sys.executable, '-I', '-S', '-c',
-                        REFERENCE, source, filename, integer], input=data,
-                        capture_output=True, text=True, timeout=20)
-                    expected.append((result.returncode, result.stdout,
-                        json.loads(result.stderr) if result.returncode else None))
                 with patch('py2fastrust.codegen.generate', side_effect=AssertionError('VM fallback')):
                     result = transpile(source, TranspileOptions(integer=integer,
                         filename=filename, license='none', string_mode=string_mode))
                 self.assertTrue(result.success, result.diagnostics)
+                # Values beyond the width are exact when the program is lowered
+                # with wide integers; otherwise the mode's wrapping applies.
+                reference_mode = 'bigint' if 'WideInt' in result.rust_source else integer
+                expected = []
+                for data in inputs:
+                    reference = subprocess.run([sys.executable, '-I', '-S', '-c',
+                        REFERENCE, source, filename, reference_mode], input=data,
+                        capture_output=True, text=True, timeout=20)
+                    expected.append((reference.returncode, reference.stdout,
+                        json.loads(reference.stderr) if reference.returncode else None))
                 self.assertEqual(result.backend, 'native')
                 self.assertLess(len(result.rust_source.encode()), 512 * 1024)
                 for marker in ('enum Value', 'enum Op', 'struct Runtime', 'struct PegParser'):

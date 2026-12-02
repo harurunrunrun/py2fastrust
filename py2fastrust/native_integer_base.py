@@ -44,6 +44,10 @@ def emit(emitter,node,arguments,keywords,wanted):
     if error:return _error(emitter,node,wanted,_string(error)+'.to_owned()')
     base=arguments[1]if len(arguments)>1 else keywords['base']
     def convert_base(kind,code):
+        if kind=='wide':
+            # A base beyond the native width is outside 2..36, as is -1.
+            code=f'({code}).to_i128().and_then(|value|NativeInt::try_from(value).ok()).unwrap_or(-1)'
+            kind='int'
         if domain(kind)not in {'int','bool','int_bool'}:
             failure='format!("TypeError: \'{}\' object cannot be interpreted as an integer",'+_type_name(emitter,Expression(code,kind),node)+')'
             return emitter.at('Err::<u32,String>('+failure+')',node)

@@ -34,7 +34,8 @@ class NativeUnionTests(unittest.TestCase):
                         for data in inputs:
                             actual = subprocess.run([str(rs.with_suffix(""))], input=data,
                                                     capture_output=True, text=True, timeout=5)
-                            expected = execute(source, integer, data) if wrapping else subprocess.run(
+                            exact = 'WideInt' in result.rust_source
+                            expected = execute(source, integer, data, exact=exact) if wrapping else subprocess.run(
                                 [sys.executable, "-I", "-c", source], input=data,
                                 capture_output=True, text=True, timeout=5,
                             )

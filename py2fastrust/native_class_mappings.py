@@ -624,6 +624,13 @@ class Mappings:
         key,item,read=(emitter.fresh()for _ in range(3))
         a=emitter.show(Expression(key+'.clone()',shape(record.key)),node,True)
         b=emitter.show(Expression(item+'.clone()',shape(record.value)),node,True)
+        from .native_wide_ints import contains as contains_wide
+        if contains_wide(shape(record.key))or contains_wide(shape(record.value)):
+            # Wide integer text can raise; a plain loop propagates the error.
+            parts=emitter.fresh()
+            return ('{'+before+f'let {read}={value.code}.borrow();let mut {parts}=Vec::new();'
+                    f'for ({key},{item}) in {read}.entries.iter(){{{parts}.push(format!("{{}}: {{}}",{a},{b}));}}'
+                    f'format!("{{{{{{}}}}}}",{parts}.join(", "))'+'}')
         return '{'+before+f'let {read}={value.code}.borrow();format!("{{{{{{}}}}}}",{read}.entries.iter().map(|({key},{item})|format!("{{}}: {{}}",{a},{b})).collect::<Vec<_>>().join(", "))'+'}'
 
     def comparison(self,emitter,operator,left,right,node):

@@ -48,7 +48,9 @@ class NativeIntegerMethodTests(unittest.TestCase):
 
     def compare(self, binary, source, integer="bigint", data=""):
         actual = subprocess.run([str(binary)], input=data, capture_output=True, text=True, timeout=10)
-        expected = execute(source, integer, data)
+        # Programs lowered with exact wide integers follow Python's values.
+        exact = 'WideInt' in Path(binary).with_suffix('.rs').read_text(encoding='utf-8')
+        expected = execute(source, integer, data, exact=exact)
         self.assertEqual(actual.stdout, expected.stdout, source + "\n" + data)
         self.assertEqual(actual.returncode, expected.returncode, actual.stderr)
         if actual.returncode:

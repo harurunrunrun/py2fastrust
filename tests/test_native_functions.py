@@ -54,9 +54,13 @@ class NativeFunctionTests(unittest.TestCase):
     def differential(self, source, inputs=("",), modes=("i64", "i128"), optimized=(False, True), wrapping=False, trace=False):
         for integer in modes:
             expected = []
+            if wrapping:
+                # Programs lowered with exact wide integers follow Python's values.
+                lowered = transpile(source, TranspileOptions(arithmetic="python", integer=integer))
+                exact = lowered.success and 'WideInt' in lowered.rust_source
             for data in inputs:
                 if wrapping:
-                    value = execute(source, integer, data)
+                    value = execute(source, integer, data, exact=exact)
                     expected.append((value.stdout, value.returncode, value.exception_type, None))
                 else:
                     value = subprocess.run([sys.executable, "-I", "-c", source], input=data, capture_output=True, text=True, timeout=5)

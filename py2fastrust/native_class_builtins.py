@@ -343,6 +343,7 @@ def _type_name(emitter,value,node):
     if hasattr(value.kind,'_native_python_type_name'):return _string(value.kind._native_python_type_name)
     if getattr(value.kind,'_native_builtin_singleton',False):return _string(value.kind.type_name)
     tag=domain(value.kind)
+    if tag=='wide':return '"int"'
     if tag=='cmp_key':return '"functools.KeyWrapper"'
     if tag=="int_bool":return f'match {value.code}{{NativeScalar::Int(_)=>"int",NativeScalar::Bool(_)=>"bool"}}'
     if tag=="object":return _string(emitter.model.classes[value.kind.name].node.name)

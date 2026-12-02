@@ -52,9 +52,9 @@ class NativeIteratorReductionTests(unittest.TestCase):
         return source, binary, rust
 
     def compare(self, compiled, data="", *, mode="i64", wrapping=False, trace=False):
-        source, binary, _ = compiled
+        source, binary, rust = compiled
         actual = subprocess.run([str(binary)], input=data, capture_output=True, text=True, timeout=10)
-        expected = (execute(source, mode, data) if wrapping else
+        expected = (execute(source, mode, data, exact='WideInt' in rust) if wrapping else
                     subprocess.run([sys.executable, "-I", "-c", source], input=data,
                                    capture_output=True, text=True, timeout=10))
         self.assertEqual(actual.stdout, expected.stdout, source + "\n" + data)

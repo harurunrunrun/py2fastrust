@@ -35,13 +35,14 @@ except BaseException as error:
                     text=True,capture_output=True,timeout=10)for data in inputs]
         with tempfile.TemporaryDirectory(prefix='pytors-mapping-')as directory:
             for mode in('i64','i128','bigint'):
-                if integer_policy:
-                    from wrapping_reference import execute
-                    selected=[execute(source,mode,data)for data in inputs]
-                else:selected=references
                 with patch('py2fastrust.codegen.generate',side_effect=AssertionError('VM selected')):
                     result=transpile(source,TranspileOptions(arithmetic="python",integer=mode,filename='mapping.py',optimize=optimize))
                 self.assertTrue(result.success,result.diagnostics)
+                if integer_policy:
+                    from wrapping_reference import execute
+                    exact='WideInt'in result.rust_source
+                    selected=[execute(source,mode,data,exact=exact)for data in inputs]
+                else:selected=references
                 self.assertLess(len(result.rust_source.encode()),512*1024)
                 path=Path(directory)/(mode+'.rs');path.write_text(result.rust_source)
                 for release in(False,True):

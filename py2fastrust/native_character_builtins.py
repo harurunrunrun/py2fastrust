@@ -75,6 +75,13 @@ def emit(emitter, node, name, arguments, keywords, wanted):
             else:
                 body = f'let {length}={size};if {length}==1{{{success}}}else{{{fail}}}'
             return '{' + before + body + '}'
+        if tag == 'wide' and name in {'bin', 'oct', 'hex'}:
+            prefix = {'bin': '0b', 'oct': '0o', 'hex': '0x'}[name]
+            base = {'bin': 2, 'oct': 8, 'hex': 16}[name]
+            before, held = emitter.capture(value)
+            rendered = (f'NativeText::from(format!("{{}}{prefix}{{}}",if {held.code}.is_negative(){{"-"}}else{{""}},'
+                        f'{held.code}.unsigned_radix({base},false)))')
+            return '{' + before + emitter.coerce(Expression(rendered, 'str'), wanted, node) + '}'
         if tag not in {'int', 'bool', 'int_bool'}:
             return _error(emitter, node, wanted,
                 'format!("TypeError: \'{}\' object cannot be interpreted as an integer",'

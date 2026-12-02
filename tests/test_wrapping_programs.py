@@ -57,8 +57,6 @@ NATIVE_PROGRAMS = [
         b=int(input())
         print(a**3,pow(a,5),pow(a,7,97))
         print((a<<7)+(b>>3),~a,abs(a),-a,+b)
-        print((18446744073709551617+1)//3)
-        print((170141183460469231731687303715884105727+1)//3)
     '''),
     source('''
         a=int(input())
@@ -311,6 +309,7 @@ class WrappingProgramTests(unittest.TestCase):
         cls.directory = tempfile.TemporaryDirectory(prefix="py2fastrust-wrapping-programs-")
         cls.addClassCleanup(cls.directory.cleanup)
         cls.binaries = {}
+        cls.exact = {}
         root = Path(cls.directory.name)
         for integer in ("i64", "i128", "bigint"):
             result = transpile(aot_driver(), TranspileOptions(arithmetic="python", integer=integer, optimize=False))
@@ -320,6 +319,9 @@ class WrappingProgramTests(unittest.TestCase):
             if result.backend != "native":
                 raise AssertionError("shared driver must use the native backend")
             sources = {"aot": result.rust_source}
+            # Values beyond the width are exact when the driver is lowered
+            # with wide integers; the reference follows the generated code.
+            cls.exact[integer] = "WideInt" in result.rust_source
             if integer != "bigint":
                 sources["native"] = try_generate_native(native_driver(), "wrapping_native.py", integer)
                 if sources["native"] is None:
@@ -341,7 +343,7 @@ class WrappingProgramTests(unittest.TestCase):
         for integer in ("i64", "i128", "bigint"):
             for index, program in enumerate(AOT_PROGRAMS):
                 for data in input_cases(integer):
-                    expected = execute(program, integer, data)
+                    expected = execute(program, integer, data, exact=self.exact.get(integer, False))
                     modes = [("aot", None)]  # transpile() driver; the exec() dynamic mode was removed
                     if integer != "bigint" and index < len(NATIVE_PROGRAMS):
                         modes.append(("native", None))

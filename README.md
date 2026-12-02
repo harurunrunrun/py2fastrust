@@ -43,8 +43,18 @@ pytors main.py -o main.rs --int i128
 pytors main.py -o main.rs --int bigint
 ```
 
-In `i64` and `i128` modes, integer literals, conversions, and arithmetic results wrap to the selected signed width.
-Use `--int bigint` when you need Python's arbitrary-precision integer behavior.
+In `i64` and `i128` modes, integer literals, conversions, and arithmetic results wrap to the selected signed width,
+with one exception. When a program contains a constant integer expression that does not fit the width, such as
+`(1 << 1000) - 1` or `10**30`, those constants, left shifts that are not proven to fit, and arithmetic or
+comparisons involving such values are exact Python integers. All other values keep the native width. Large
+bitmasks therefore stay exact while the rest of the program runs on native integers. The exception applies
+only where the value reaches assignments, arithmetic, comparisons, returns, containers, printing, or functions
+the program defines. A constant passed directly to another builtin or method, used as an index or slice bound,
+or used as a `%` format operand keeps the width normalization of that operation. So does a name whose reads
+include such a use. A constant expression whose own value fits is folded with the mode's width. If an
+operation on an exact value is not supported yet, or a value may be either a `bool` or an exact integer, the
+whole program uses the mode's wrapping instead.
+Use `--int bigint` when you need Python's arbitrary-precision integer behavior everywhere.
 
 The arithmetic option selects the semantics of integer `//`, `%`, and `divmod` in `i64` and `i128` modes:
 
@@ -99,7 +109,7 @@ The parser reads blank lines and comments, including shebang and encoding commen
 and stops at the first Python statement. Later directives have no effect.
 
 Allowed options are `--int`, `--arith`, `--string-mode`, `--license`, `--module-path`, `--include-module`,
-`--no-optimize`, `--optimize`, `-o`/`--output`, and `--check`.
+`--no-optimize`, `--optimize`, `--no-compact`, `--compact`, `-o`/`--output`, and `--check`.
 Input filenames, help, and version options are not accepted in directives.
 If a scalar option appears more than once, the last value wins.
 Source declarations of repeated options, such as `--module-path` and `--include-module`,
@@ -263,6 +273,18 @@ keep their existing diagnostic categories.
 optional Rust helper pruning. Direct typed generation and its correctness
 proofs still run. Neither setting enables another execution path. `--check`
 checks conversion without writing a Rust file.
+
+The CLI and the web converter write compact Rust by default; the Python API
+does so with `TranspileOptions(compact=True)`, and the web bridge with the option
+`"compact": true`. Compact output keeps the header
+and every line break. It drops indentation and code comments, gives the
+generator's own identifiers short names in their original naming style, and
+moves repeated string literals into constants. If the program never reads an
+exception's text (no `except ... as name` and no traceback or logging API),
+builtin exception messages keep only their class name. Handlers still match
+them, and an uncaught error still exits with status 1 and names its class.
+`--no-compact` writes the readable form. Generated code builds with Rust
+editions 2021 and 2024.
 
 ## Direct generation and remaining work
 

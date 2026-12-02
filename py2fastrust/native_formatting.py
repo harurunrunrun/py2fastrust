@@ -106,6 +106,12 @@ def format_value(emitter,node,value,specification):
     if tag in {'int','bool','int_bool'}:
         number=emitter.number(value);shown=emitter.show(value,node)
         code=f'if ({spec}).is_empty(){{{shown}}}else{{'+emitter.at(f'native_format_integer(&({number}),&({spec}))',node)+'}'
+    elif tag=='wide':
+        shown=emitter.show(value,node)
+        # Decimal presentations obey the digit limit first, as in CPython.
+        decimal=f'!({spec}).ends_with(|c:char|"xXobc".contains(c))'
+        formatted=emitter.at(f'({value.code}).format_integer(&({spec})).and_then(|text|text.ok_or_else(||"ValueError: floating presentation of an exact wide integer is not supported".to_owned()))',node)
+        code=f'if ({spec}).is_empty(){{{shown}}}else{{if {decimal}{{let _={shown};}}{formatted}}}'
     elif tag=='float':code=emitter.at(f'native_format_float({emitter.scalar(value).code},&({spec}))',node)
     elif tag=='str':code=emitter.at(f'native_format_string(&({value.code}),&({spec}))',node)
     else:

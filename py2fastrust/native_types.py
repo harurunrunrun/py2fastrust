@@ -96,6 +96,14 @@ def union_type(*kinds):
         values.difference_update(functions)
         values.add(merged)
     if not values:return EMPTY if kinds else None
+    if "wide" in values:
+        # An exact wide integer carries every native integer; a bool keeps
+        # its own alternative.
+        if "int_bool" in values:values.add("bool")
+        values.difference_update({"int","int_bool"})
+        if "bool" in values:
+            from .native_classes import ClassUnsupported
+            raise ClassUnsupported(None,'a value that is either a bool or an exact wide integer is not implemented',proof='wide integer or bool')
     if "int_bool" in values or {"int","bool"} <= values:
         values.difference_update({"int","bool"})
         values.add("int_bool")
@@ -187,7 +195,7 @@ def render_type(kind, leaf_override=None):
     if getattr(kind,"_key_container",False):
         from .native_key_types import container_type
         return container_type(kind)
-    return {"int":"NativeInt","bool":"bool","int_bool":"NativeScalar","str":"NativeText",
+    return {"int":"NativeInt","wide":"WideInt","bool":"bool","int_bool":"NativeScalar","str":"NativeText",
             "bytes":"Vec<u8>","float":"f64","complex":"NativeComplex","none":"()","list_int":"Vec<NativeInt>",
             "matrix_int":"Vec<Vec<NativeInt>>","dict_int":"NativeDict","set_int":"NativeSet",
             "deque_int":"NativeDeque<NativeInt>"}[kind]
@@ -219,7 +227,7 @@ def immutable(kind):
             or isinstance(kind,NullableType) and immutable(kind.value)
             or isinstance(kind,TupleType) and all(immutable(field) for field in kind.fields)
             or isinstance(kind,TupleSequenceType) and immutable(kind.element)
-            or kind in {"int","bool","int_bool","str","bytes","float","complex","none"})
+            or kind in {"int","wide","bool","int_bool","str","bytes","float","complex","none"})
 
 
 def reference_cloneable(kind):
@@ -240,6 +248,13 @@ def join_types(left,right):
     if isinstance(right,EmptyType):return left
     if left==right:
         return left
+    if "wide" in (left,right) and {left,right} <= {"int","bool","int_bool","wide"}:
+        if {left,right} & {"bool","int_bool"}:
+            # An exact wide carrier cannot keep a bool's identity.
+            from .native_classes import ClassUnsupported
+            raise ClassUnsupported(None,'a value that is either a bool or an exact wide integer is not implemented',proof='wide integer or bool')
+        # A value that may exceed the native width keeps the exact carrier.
+        return "wide"
     if left in {"int","bool","int_bool"} and right in {"int","bool","int_bool"}:
         return "int_bool"
     if isinstance(left,TupleType) and isinstance(right,TupleType) and len(left.fields)==len(right.fields):

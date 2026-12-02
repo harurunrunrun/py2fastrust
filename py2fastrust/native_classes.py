@@ -186,7 +186,11 @@ def merge(left, right, node,*,allow_unresolved=False):
         left.args=ordered_targets(left.args+right.args)
         right.parent=left
         return left
-    if {left.tag, right.tag} <= {"int", "bool", "int_bool"}:
+    if {left.tag, right.tag} <= {"int", "bool", "int_bool", "wide"}:
+        if "wide" in (left.tag,right.tag) and {left.tag,right.tag} & {"bool","int_bool"}:
+            # An exact wide carrier cannot keep a bool's identity; the program
+            # is generated again with the mode's fixed-width integers.
+            raise ClassUnsupported(node,'a value that is either a bool or an exact wide integer is not implemented',proof='wide integer or bool')
         tag = join_types(left.tag,right.tag)
         right.parent = left
         left.tag = tag
@@ -300,7 +304,7 @@ class Environment(dict):
 class Model:
     BUILTINS = {"type","input", "property", "print", "range", "len", "int", "bool", "str", "float",
                 "list", "map", "enumerate", "filter", "iter", "next", "any", "all", "sum", "min", "max", "abs", "id"}
-    DATA = {'int_bool', 'function', 'exception_value', 'range', 'dict', 'object', 'exception_class', 'union', 'globals_dict', 'complex', 'float', 'bool', 'dict_view', 'str', 'tuple_sequence', 'none', 'bytes', 'bytearray', 'array', 'tuple', 'builtin_singleton', 'list', 'int', 'set'}
+    DATA = {'int_bool', 'function', 'exception_value', 'range', 'dict', 'object', 'exception_class', 'union', 'globals_dict', 'complex', 'float', 'bool', 'dict_view', 'str', 'tuple_sequence', 'none', 'bytes', 'bytearray', 'array', 'tuple', 'builtin_singleton', 'list', 'int', 'set', 'wide'}
     INTRINSICS = {"sys", "stdin", "stdin_buffer", "stdin_file", "stderr", "reader_text", "reader_bytes", "read_text", "read_bytes", "stdout", "write_text", "flush_text"}
 
     def __init__(self, tree, filename, integer, trusted_imports, unit=None, string_mode="ascii"):
@@ -896,6 +900,10 @@ class Model:
             if literal is None:
                 raise ClassUnsupported(node)
             if literal.kind=='complex':self.complex_values_required=True
+            from .native_wide_ints import constant as wide_constant
+            if literal.kind=='int'and wide_constant(self,node)is not None:
+                self.native_wide_used=True
+                return self.cell(plan,node,'wide')
             return self.cell(plan, node, literal.kind)
         if isinstance(node, ast.Name):
             exception=self.exceptions.name(plan,node,environment)
@@ -1029,6 +1037,8 @@ class Model:
             primitive=complex_unary(self,plan,node,node.op,value)
             if primitive is not None:return primitive
             value=value.root()
+            if value.tag=="wide"and isinstance(node.op,(ast.USub,ast.UAdd,ast.Invert)):
+                return self.cell(plan,node,"wide")
             if value.tag in {"int","bool","int_bool","float"}:
                 if value.tag == "float" and not isinstance(node.op,(ast.UAdd,ast.USub)):
                     raise ClassUnsupported(node)
@@ -1116,6 +1126,9 @@ class Model:
         if any(isinstance(shape(value),EmptyType)for value in(left,right)):
             from .native_types import EMPTY
             return self.cell(plan,node,EMPTY,identity=identity)
+        from .native_wide_ints import analyze_binary as wide_binary
+        wide=wide_binary(self,plan,node,operator,left,right,identity)
+        if wide is not None:return wide
         result=self.operators.binary(plan,node,operator,left,right,environment,identity=identity)
         if result is not None:return result
         return self.binary_builtin(plan,node,operator,left,right,identity=identity,environment=environment)
@@ -1413,7 +1426,7 @@ class Model:
             if receiver.tag == "str" and function.attr == "join" and len(arguments) == 1 and not keywords:
                 merge(self.item(arguments[0],node),Cell("str"),node)
                 return self.cell(plan,node,"str")
-            if receiver.tag in {"int","bool","int_bool"} and function.attr in {"bit_length","bit_count"} and not arguments and not keywords:
+            if receiver.tag in {"int","bool","int_bool","wide"} and function.attr in {"bit_length","bit_count"} and not arguments and not keywords:
                 return self.cell(plan,node,"int")
             if receiver.tag == "sys" and function.attr in {"setrecursionlimit","getrecursionlimit"} and not keywords:
                 if len(arguments) != (1 if function.attr == "setrecursionlimit" else 0):
@@ -1990,6 +2003,13 @@ class Emitter:
         if getattr(kind,"_native_erased_argument",False):return "{let _="+value.code+";()}"
         if value.kind == kind:return value.code
         if isinstance(value.kind,EmptyType):return f"native_empty({value.code})"
+        if kind=="wide"and value.kind in {"int","bool"}:
+            from .native_wide_ints import promote
+            self.model.native_wide_used=True
+            return promote(self,value)
+        if value.kind=="wide"and kind=="int":
+            from .native_wide_ints import narrow
+            return narrow(self,value,node)
         if getattr(value.kind,"_native_function_reference",False)and getattr(kind,"_native_function_reference",False):
             from .native_callable_carriers import convert
             return convert(self,node,value.kind,kind,value.code)
@@ -2076,6 +2096,7 @@ class Emitter:
         if getattr(value.kind,"_native_builtin_singleton",False):
             from .native_builtin_singletons import truth
             return truth(self,value,node)
+        if value.kind=="wide":return f"!({value.code}).is_zero()"
         if getattr(value.kind,'_native_class_deque',False):return self.model.deques.truth(self,value)
         if getattr(value.kind,'_native_mapping_view',False):return self.model.mappings.views.truth(self,value)
         if isinstance(value.kind,EmptyType):return f"native_empty::<bool>({value.code})"
@@ -2139,6 +2160,7 @@ class Emitter:
         if getattr(value.kind,'_native_class_deque',False):return self.model.deques.show(self,value,node)
         if getattr(value.kind,'_native_mapping_view',False):return self.model.mappings.views.show(self,value,node)
         if isinstance(value.kind,EmptyType):return f"native_empty::<String>({value.code})"
+        if value.kind=="wide":return self.at(f"wide_decimal_text(&({value.code}))",node)
         if union_kind(value.kind):return project(value.kind,value.code,
             lambda kind,code:self.show(Expression(code,kind,owned=False),node,representation))
         if isinstance(value.kind,TupleSequenceType):
@@ -2148,6 +2170,13 @@ class Emitter:
         if isinstance(value.kind,ListType):
             item=self.fresh()
             rendered=self.show(Expression(f"(*{item}).clone()",value.kind.element),node,True)
+            from .native_wide_ints import contains as contains_wide
+            if contains_wide(value.kind.element):
+                # Wide element text can raise the digit-limit ValueError; a
+                # plain loop propagates it, a mapping closure cannot.
+                parts=self.fresh()
+                return (f'{{let mut {parts}=Vec::new();for {item} in ({value.code}).borrow().iter(){{{parts}.push({rendered});}}'
+                        f'format!("[{{}}]",{parts}.join(", "))}}')
             return f'format!("[{{}}]",({value.code}).borrow().iter().map(|{item}|{rendered}).collect::<Vec<_>>().join(", "))'
         tag = domain(value.kind)
         if tag=='complex':return f"native_complex_text(&({value.code}))"
@@ -2245,6 +2274,10 @@ class Emitter:
             from .native_class_comprehensions import emit
             return emit(self,node)
         if isinstance(node,ast.Constant):
+            from .native_wide_ints import constant as wide_constant,literal as wide_literal
+            exact=wide_constant(self.model,node)if type(node.value)is int else None
+            if exact is not None:
+                return Expression(self.coerce(Expression(wide_literal(exact),'wide'),wanted,node),wanted)
             return self.literal_value(node.value,wanted,node)
         if isinstance(node,ast.Name):
             from .native_scalar_data_parameters import read as data_parameter_read
@@ -2397,6 +2430,10 @@ class Emitter:
         if isinstance(node,ast.UnaryOp):
             if isinstance(node.op,ast.Not):return self.condition(node)
             setup,value = self.capture(self.expression(node.operand))
+            if value.kind=="wide"and isinstance(node.op,(ast.USub,ast.UAdd,ast.Invert)):
+                method={ast.USub:"neg",ast.UAdd:"clone",ast.Invert:"invert"}[type(node.op)]
+                result=Expression(self.coerce(Expression(f"({value.code}).{method}()","wide"),wanted,node),wanted)
+                return Expression("{"+setup+result.code+"}",wanted)
             result=self.model.operators.emit_unary(self,node,node.op,value,wanted)
             if result is None:result=self.unary_builtin(node.op,value,node,wanted)
             return Expression("{"+setup+result.code+"}",wanted,result.constant)
@@ -2473,6 +2510,9 @@ class Emitter:
     def binary(self, operator, left, right, node, wanted, *, identity=None):
         empty=next((value for value in(left,right)if isinstance(value.kind,EmptyType)),None)
         if empty is not None:return Expression(self.coerce(empty,wanted,node),wanted)
+        from .native_wide_ints import emit_binary as wide_binary
+        wide=wide_binary(self,operator,left,right,node,wanted)
+        if wide is not None:return wide
         result=self.model.operators.emit_binary(self,operator,left,right,node,wanted,identity=identity)
         if result is not None:return result
         return self.binary_builtin(operator,left,right,node,wanted,identity=identity)
@@ -2539,6 +2579,10 @@ class Emitter:
         return self.encoded(result.code,raw,wanted,node,result.constant)
 
     def comparison(self, operator, left, right, node):
+        if "wide" in (left.kind,right.kind)and {left.kind,right.kind}<={"int","bool","wide"}:
+            from .native_wide_ints import promote
+            symbol={ast.Eq:"==",ast.NotEq:"!=",ast.Lt:"<",ast.LtE:"<=",ast.Gt:">",ast.GtE:">="}.get(type(operator))
+            if symbol is not None:return f"({promote(self,left)}{symbol}{promote(self,right)})"
         from .native_type_objects import comparison as type_comparison
         typed=type_comparison(self,operator,left,right,node)
         if typed is not None:return typed
@@ -2984,6 +3028,9 @@ class Emitter:
             if tag=="str"and method=="join":
                 if arguments[0].kind!=ListType("str"):raise ClassUnsupported(node)
                 code=f"{arguments[0].code}.borrow().join(&{receiver.code})"
+            elif tag=="wide"and method in{"bit_length","bit_count"}:
+                code=f"(({receiver.code}).{method}() as NativeInt)"
+                raw_kind='int'
             elif tag in{"int","bool","int_bool"}and method in{"bit_length","bit_count"}:
                 value=self.number(receiver)
                 if self.model.integer=="bigint":code=f"class_from_usize(({value}).{method}())"
@@ -4088,6 +4135,10 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     result=model.finish_runtime(model.generators.runtime("\n".join(pieces)))
     from .native_integer_digit_limits import runtime as integer_digit_runtime
     result=integer_digit_runtime(result,model)
+    # The exact wide integer runtime is a separate copy that the native
+    # integer's source hooks above must not edit.
+    from .native_wide_ints import runtime as wide_runtime
+    result=result+"\n"+wide_runtime(model)
     from .native_context_managers import runtime as context_runtime
     result=context_runtime(result,model)
     from .native_exception_runtime import runtime as exception_runtime
