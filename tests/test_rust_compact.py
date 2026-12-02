@@ -71,6 +71,40 @@ class RustCompactTests(unittest.TestCase):
         constant = short.split('const ')[1].split(':')[0]
         self.assertEqual(constant, constant.upper())
 
+    def test_unused_declarations_and_trait_imports_are_removed(self):
+        text = ('fn first(){use std::fmt::Write as _;let mut native_unused:Option<i64>=None;let native_kept=3;'
+                'let native_empty=NativeUnit{};let mut native_store:Option<i64>=None;native_store=Some(native_effect());'
+                'println!("{}",native_kept);}\n'
+                'fn second(){use std::fmt::Write as _;let mut native_text=String::new();write!(native_text,"x").unwrap();'
+                'let native_inline=4;println!("{native_inline}");let native_read=None::<i64>;let native_alias=native_read;'
+                'println!("{:?}",native_alias);}\n'
+                'struct NativeUnit{}\nfn native_effect()->i64{1}\nfn main(){first();second();}\n')
+        short = compact(text)
+        first = short.split('fn ', 2)[1]
+        self.assertNotIn('Write', first)
+        self.assertNotIn('None;', first)
+        self.assertEqual(first.count('let _='), 1, first)
+        second = short.split('fn ', 2)[2]
+        self.assertIn('Write as _', second)
+        self.assertIn('native_inline', second)
+        self.assertEqual(short.count('\n'), text.count('\n'))
+
+    @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
+    def test_removed_declarations_keep_behaviour(self):
+        text = ('use std::io::Write as _;\nfn effect(log:&mut Vec<i64>)->i64{log.push(7);1}\n'
+                'fn main(){let mut log=Vec::new();let mut stored:Option<i64>=None;stored=Some(effect(&mut log));'
+                'let unused=5;let mut out=String::new();{use std::fmt::Write as _;write!(out,"{:?}",log).unwrap();}'
+                'std::io::stdout().write_all(out.as_bytes()).unwrap();}\n')
+        with tempfile.TemporaryDirectory(prefix='pytors-compact-unused-') as folder:
+            for name, source in (('plain', text), ('short', compact(text))):
+                path = Path(folder) / f'{name}.rs'
+                path.write_text(source)
+                built = subprocess.run(['rustc', '--edition=2021', str(path), '-o', str(path.with_suffix(''))],
+                                       capture_output=True, text=True, timeout=120)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                run = subprocess.run([str(path.with_suffix(''))], capture_output=True, text=True, timeout=30)
+                self.assertEqual(run.stdout, '[7]')
+
     def test_inline_format_arguments_are_not_renamed(self):
         text = 'fn main(){let native_count=3;let native_other=native_count+1;println!("{native_count} {}",native_other);}\n'
         short = compact(text)

@@ -260,6 +260,152 @@ def _shorten(tokens, texts):
         tokens[position] = _Token('string', '"' + match.group(1) + '"')
 
 
+_TRAIT_METHODS = {
+    # std::fmt::Write and std::io::Write provide only these methods (and the
+    # write!/writeln! macros, which call write_fmt).
+    'Write': {'write', 'writeln', 'write_fmt', 'write_str', 'write_char', 'write_all', 'flush',
+              'by_ref', 'write_vectored', 'write_all_vectored'},
+}
+_SKIPPED = ('space', 'newline', 'comment', 'block')
+
+
+def _pairs(tokens):
+    """Matching bracket positions, or None if unbalanced."""
+    pairs, stack = {}, []
+    for index, token in enumerate(tokens):
+        if token.kind != 'punct':continue
+        if token.text in '([{':stack.append(index)
+        elif token.text in ')]}':
+            if not stack:return None
+            opening = stack.pop()
+            pairs[opening] = index
+            pairs[index] = opening
+    return None if stack else pairs
+
+
+def _significant_positions(tokens, start, end):
+    return [index for index in range(start, end) if tokens[index].kind not in _SKIPPED]
+
+
+def _enclosing_block(tokens, pairs, index):
+    depth = 0
+    for position in range(index - 1, -1, -1):
+        token = tokens[position]
+        if token.kind != 'punct':continue
+        if token.text in ')]}':depth += 1
+        elif token.text in '([{':
+            if depth == 0:
+                return (position, pairs[position]) if token.text == '{' else None
+            depth -= 1
+    return None
+
+
+def _statement_end(tokens, pairs, index):
+    position = index
+    while position < len(tokens):
+        token = tokens[position]
+        if token.kind == 'punct':
+            if token.text in '([{':position = pairs[position]
+            elif token.text in ')]}':return None
+            elif token.text == ';':return position
+        position += 1
+    return None
+
+
+def _named(tokens, start, end, name):
+    for index in range(start, end):
+        token = tokens[index]
+        if token.kind == 'word' and token.text == name:return True
+        if token.kind == 'string' and ('{' + name + '}' in token.text or '{' + name + ':' in token.text):return True
+    return False
+
+
+def _pure_initializer(tokens, positions):
+    texts = [tokens[position].text for position in positions]
+    if len(texts) == 3 and tokens[positions[0]].kind == 'word' and texts[1:] == ['{', '}'] and texts[0][:1].isupper():
+        return True  # an empty struct value
+    if len(positions) != 1:return False
+    token = tokens[positions[0]]
+    return token.kind in ('number', 'string', 'char') or token.kind == 'word' and token.text not in _KEYWORDS - {'self', 'true', 'false'}
+
+
+def _write_only(tokens, pairs, start, end, name):
+    """Positions of `name = ...;` statements if they are the name's only uses."""
+    writes = []
+    for index in range(start, end):
+        token = tokens[index]
+        if token.kind == 'string' and ('{' + name + '}' in token.text or '{' + name + ':' in token.text):return None
+        if token.kind != 'word' or token.text != name:continue
+        before = _significant(tokens, index, -1)
+        after = _significant(tokens, index, 1)
+        following = _significant(tokens, tokens.index(after, index) if after is not None else index, 1) if after is not None else None
+        if (before is None or before.kind != 'punct' or before.text not in ';{}'
+                or after is None or after.kind != 'punct' or after.text != '='
+                or following is not None and following.kind == 'punct' and following.text in '=>'):
+            return None
+        writes.append(index)
+    return writes
+
+
+def remove_unused(tokens):
+    """Drop unobservable local declarations and unused trait imports.
+
+    A let binding goes when its name occurs nowhere else in the enclosing
+    block and its initializer is a literal, None or a plain name, so it has no
+    effect. A `use ... Write as _;` goes when nothing in its block calls a
+    method of that trait. Line breaks are kept.
+    """
+    while True:
+        pairs = _pairs(tokens)
+        if pairs is None:return tokens
+        removed = set()
+        replacements = {}
+        for index, token in enumerate(tokens):
+            if token.kind != 'word' or token.text not in ('let', 'use') or index in removed:continue
+            if any(position in replacements for position in range(index, index + 1)):continue
+            end = _statement_end(tokens, pairs, index)
+            block = _enclosing_block(tokens, pairs, index)
+            if end is None or block is None:continue
+            words = _significant_positions(tokens, index, end)
+            texts = [tokens[position].text for position in words]
+            if token.text == 'use':
+                if texts[-3:] != ['Write', 'as', '_']:continue
+                inside = range(block[0], block[1])
+                if any(tokens[position].kind == 'word' and tokens[position].text in _TRAIT_METHODS['Write'] for position in inside):continue
+            else:
+                cursor = 1
+                if cursor < len(texts) and texts[cursor] == 'mut':cursor += 1
+                if cursor >= len(texts) or tokens[words[cursor]].kind != 'word':continue
+                name = texts[cursor]
+                if name == '_' or name in _KEYWORDS:continue
+                # Only a plain `let name =` or `let name: T =` binding; a
+                # destructuring pattern binds and uses other names.
+                if cursor + 1 >= len(texts) or texts[cursor + 1] not in (':', '='):continue
+                depth = 0
+                equals = None
+                for offset in range(cursor + 1, len(texts)):
+                    text = texts[offset]
+                    if text in '<([':depth += 1
+                    elif text in '>)]':depth -= 1
+                    elif text == '=' and depth == 0:
+                        equals = offset
+                        break
+                if equals is None or not _pure_initializer(tokens, words[equals + 1:]):continue
+                if _named(tokens, block[0], index, name):continue
+                writes = _write_only(tokens, pairs, end + 1, block[1], name)
+                if writes is None:continue
+                for position in writes:
+                    # `name = value;` keeps evaluating value, without storing it.
+                    replacements[position] = [_Token('word', 'let'), _Token('space', ' '), _Token('word', '_')]
+            removed.update(range(index, end + 1))
+        if not removed:return tokens
+        result = []
+        for index, token in enumerate(tokens):
+            if index in replacements:result.extend(replacements[index])
+            elif index not in removed or token.kind == 'newline':result.append(token)
+        tokens = result
+
+
 def compact(source, messages=None):
     """The compact equivalent of generated Rust source; unchanged if unsure.
 
@@ -269,6 +415,7 @@ def compact(source, messages=None):
     tokens = _tokens(source)
     if tokens is None:return source
     if messages is not None:_shorten(tokens, messages)
+    tokens = remove_unused(tokens)
     taken = {token.text for token in tokens if token.kind == 'word'}
     protected = _protected(tokens)
     words = Counter(token.text for token in tokens if token.kind == 'word'

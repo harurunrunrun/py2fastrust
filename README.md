@@ -279,7 +279,11 @@ does so with `TranspileOptions(compact=True)`, and the web bridge with the optio
 `"compact": true`. Compact output keeps the header
 and every line break. It drops indentation and code comments, gives the
 generator's own identifiers short names in their original naming style, and
-moves repeated string literals into constants. If the program never reads an
+moves repeated string literals into constants. It also removes local
+declarations whose name is never used again in their block when the
+initializer has no effect (a literal, `None`, a plain name or an empty struct),
+turns write-only locals into `let _ = value;`, and drops unused `Write` trait
+imports. Unused functions are already removed by helper pruning. If the program never reads an
 exception's text (no `except ... as name` and no traceback or logging API),
 builtin exception messages keep only their class name. Handlers still match
 them, and an uncaught error still exits with status 1 and names its class.
