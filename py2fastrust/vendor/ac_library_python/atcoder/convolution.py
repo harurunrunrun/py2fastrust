@@ -132,6 +132,128 @@ def convolution_mod(a: typing.List[Modint],
     return a
 
 
+_fft_info: typing.Dict[int, typing.List[typing.List[int]]] = {}
+
+
+def _info(mod: int) -> typing.List[typing.List[int]]:
+    # Root tables of the C++ AtCoder Library's fft_info for this modulus.
+    if mod in _fft_info:
+        return _fft_info[mod]
+    g = atcoder._math._primitive_root(mod)
+    rank2 = atcoder._bit._bsf(mod - 1)
+    root = [0] * (rank2 + 1)
+    iroot = [0] * (rank2 + 1)
+    root[rank2] = pow(g, (mod - 1) >> rank2, mod)
+    iroot[rank2] = pow(root[rank2], mod - 2, mod)
+    for i in range(rank2 - 1, -1, -1):
+        root[i] = root[i + 1] * root[i + 1] % mod
+        iroot[i] = iroot[i + 1] * iroot[i + 1] % mod
+    rate2 = [0] * max(0, rank2 - 1)
+    irate2 = [0] * max(0, rank2 - 1)
+    prod = 1
+    iprod = 1
+    for i in range(rank2 - 1):
+        rate2[i] = root[i + 2] * prod % mod
+        irate2[i] = iroot[i + 2] * iprod % mod
+        prod = prod * iroot[i + 2] % mod
+        iprod = iprod * root[i + 2] % mod
+    rate3 = [0] * max(0, rank2 - 2)
+    irate3 = [0] * max(0, rank2 - 2)
+    prod = 1
+    iprod = 1
+    for i in range(rank2 - 2):
+        rate3[i] = root[i + 3] * prod % mod
+        irate3[i] = iroot[i + 3] * iprod % mod
+        prod = prod * iroot[i + 3] % mod
+        iprod = iprod * root[i + 3] % mod
+    info = [root, iroot, rate2, irate2, rate3, irate3]
+    _fft_info[mod] = info
+    return info
+
+
+def _butterfly_values(a: typing.List[int], mod: int) -> None:
+    # Radix-4 transform of residues in [0, mod), as in the C++ library.
+    root, iroot, rate2, irate2, rate3, irate3 = _info(mod)
+    h = atcoder._bit._ceil_pow2(len(a))
+    length = 0
+    while length < h:
+        if h - length == 1:
+            p = 1 << (h - length - 1)
+            rot = 1
+            for s in range(1 << length):
+                offset = s << (h - length)
+                for i in range(offset, offset + p):
+                    left = a[i]
+                    right = a[i + p] * rot % mod
+                    a[i] = (left + right) % mod
+                    a[i + p] = (left + mod - right) % mod
+                if s + 1 != (1 << length):
+                    rot = rot * rate2[atcoder._bit._bsf(~s)] % mod
+            length += 1
+        else:
+            p = 1 << (h - length - 2)
+            rot = 1
+            imag = root[2]
+            for s in range(1 << length):
+                rot2 = rot * rot % mod
+                rot3 = rot2 * rot % mod
+                offset = s << (h - length)
+                for i in range(offset, offset + p):
+                    a0 = a[i]
+                    a1 = a[i + p] * rot % mod
+                    a2 = a[i + 2 * p] * rot2 % mod
+                    a3 = a[i + 3 * p] * rot3 % mod
+                    a1na3imag = (a1 + mod - a3) * imag % mod
+                    a[i] = (a0 + a2 + a1 + a3) % mod
+                    a[i + p] = (a0 + a2 + 2 * mod - a1 - a3) % mod
+                    a[i + 2 * p] = (a0 + mod - a2 + a1na3imag) % mod
+                    a[i + 3 * p] = (a0 + 2 * mod - a2 - a1na3imag) % mod
+                if s + 1 != (1 << length):
+                    rot = rot * rate3[atcoder._bit._bsf(~s)] % mod
+            length += 2
+
+
+def _butterfly_inv_values(a: typing.List[int], mod: int) -> None:
+    root, iroot, rate2, irate2, rate3, irate3 = _info(mod)
+    h = atcoder._bit._ceil_pow2(len(a))
+    length = h
+    while length:
+        if length == 1:
+            p = 1 << (h - length)
+            irot = 1
+            for s in range(1 << (length - 1)):
+                offset = s << (h - length + 1)
+                for i in range(offset, offset + p):
+                    left = a[i]
+                    right = a[i + p]
+                    a[i] = (left + right) % mod
+                    a[i + p] = (left + mod - right) * irot % mod
+                if s + 1 != (1 << (length - 1)):
+                    irot = irot * irate2[atcoder._bit._bsf(~s)] % mod
+            length -= 1
+        else:
+            p = 1 << (h - length)
+            irot = 1
+            iimag = iroot[2]
+            for s in range(1 << (length - 2)):
+                irot2 = irot * irot % mod
+                irot3 = irot2 * irot % mod
+                offset = s << (h - length + 2)
+                for i in range(offset, offset + p):
+                    a0 = a[i]
+                    a1 = a[i + p]
+                    a2 = a[i + 2 * p]
+                    a3 = a[i + 3 * p]
+                    a2na3iimag = (a2 + mod - a3) * iimag % mod
+                    a[i] = (a0 + a1 + a2 + a3) % mod
+                    a[i + p] = (a0 + mod - a1 + a2na3iimag) * irot % mod
+                    a[i + 2 * p] = (a0 + a1 + 2 * mod - a2 - a3) * irot2 % mod
+                    a[i + 3 * p] = (a0 + 2 * mod - a1 - a2na3iimag) * irot3 % mod
+                if s + 1 != (1 << (length - 2)):
+                    irot = irot * irate3[atcoder._bit._bsf(~s)] % mod
+            length -= 2
+
+
 def convolution(mod: int, a: typing.List[typing.Any],
                 b: typing.List[typing.Any]) -> typing.List[typing.Any]:
     n = len(a)
@@ -140,11 +262,34 @@ def convolution(mod: int, a: typing.List[typing.Any],
     if n == 0 or m == 0:
         return []
 
-    with ModContext(mod):
-        a2 = list(map(Modint, a))
-        b2 = list(map(Modint, b))
+    assert 1 <= mod
 
-        return list(map(lambda c: c.val(), convolution_mod(a2, b2)))
+    # Residues as Modint(value).val() gives them; the transform works on
+    # plain integers with the C++ library's radix-4 butterflies.
+    a2 = [value % mod for value in a]
+    b2 = [value % mod for value in b]
+
+    if min(n, m) <= 60:
+        if n < m:
+            n, m = m, n
+            a2, b2 = b2, a2
+        ans = [0] * (n + m - 1)
+        for i in range(n):
+            x = a2[i]
+            for j in range(m):
+                ans[i + j] = (ans[i + j] + x * b2[j]) % mod
+        return ans
+
+    z = 1 << atcoder._bit._ceil_pow2(n + m - 1)
+    a2 += [0] * (z - n)
+    b2 += [0] * (z - m)
+    _butterfly_values(a2, mod)
+    _butterfly_values(b2, mod)
+    for i in range(z):
+        a2[i] = a2[i] * b2[i] % mod
+    _butterfly_inv_values(a2, mod)
+    iz = atcoder._math._inv_gcd(z, mod)[1]
+    return [a2[i] * iz % mod for i in range(n + m - 1)]
 
 
 def convolution_int(

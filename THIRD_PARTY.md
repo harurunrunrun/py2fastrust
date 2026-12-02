@@ -5,7 +5,9 @@ in that directory. `UPSTREAM.json` records the Git blob identifier of each
 bundled file. The bytes match upstream except for the files listed under
 `patches`, which also record the upstream blob and the change. `convolution.py`
 fills its root-of-unity tables one entry further, as the C++ AtCoder Library
-does, so transforms of the largest supported size are correct. These sources are parsed as compiler
+does, so transforms of the largest supported size are correct. Its
+`convolution()` also computes on integer residues with the C++ library's
+radix-4 butterflies; the results are the same. These sources are parsed as compiler
 inputs and are also packaged for the browser converter.
 
 The bundled `py2fastrust/stdlib/heapq.py` and `bisect.py` are adapted from

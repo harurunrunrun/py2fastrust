@@ -7,7 +7,7 @@
     "atcoder/_bit.py": "9d1c93907c4009192d990e82a434c367ce8617f6",
     "atcoder/_math.py": "7a3605c39bb959ab708d59878ce1f4ae73931d1d",
     "atcoder/_scc.py": "7c5ea655def23512ba25388f5216d525d36ad78f",
-    "atcoder/convolution.py": "0432806c8a1f30b0ac8d0dea2bbc0c943da64f56",
+    "atcoder/convolution.py": "1174a82e35375a6969271014d3970ed34dd04924",
     "atcoder/dsu.py": "d6cbcc95c7992c35963f9a29eb78cf95bda6ef34",
     "atcoder/fenwicktree.py": "a49e4e2ee315cbc32820697c22c856fbd3a63da7",
     "atcoder/lazysegtree.py": "0a49053b73adcc2a37e88323ee124d7d9db60d10",
@@ -24,7 +24,7 @@
   "patches": {
     "atcoder/convolution.py": {
       "upstream_blob": "7e81c7b606d8b45fc62fa40a47b9467724fa092a",
-      "change": "_butterfly and _butterfly_inv fill sum_e/sum_ie for i in range(cnt2 - 1), as the C++ AtCoder Library does for i <= rank2 - 2; the upstream range(cnt2 - 2) leaves the last factor zero, so transforms of the maximum size 2^cnt2 were wrong."
+      "change": "_butterfly and _butterfly_inv fill sum_e/sum_ie for i in range(cnt2 - 1), as the C++ AtCoder Library does for i <= rank2 - 2; the upstream range(cnt2 - 2) left the last factor zero, so transforms of the maximum size 2^cnt2 were wrong. convolution() computes on integer residues with the C++ library's radix-4 butterflies and root tables (_info, _butterfly_values, _butterfly_inv_values) instead of Modint objects; its results are unchanged. convolution_mod() is unchanged apart from the table fix."
     }
   }
 }
