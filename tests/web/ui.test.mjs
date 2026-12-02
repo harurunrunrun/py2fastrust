@@ -394,6 +394,7 @@ test('Copy sits right of Convert and copies the current Rust output', async () =
   assert.equal(ui.element('copy').disabled, false);
   await ui.element('copy').listeners.get('click')[0]();
   assert.deepEqual(copied, ['fn main() { println!("3"); }\n']);
+  assert.equal(ui.element('output-bytes').textContent, 'Bytes: 29');
   assert.equal(ui.element('status').textContent, 'Copied the Rust output.');
   ui.element('source').value = 'print(4)\n';
   ui.element('source').emit('input');
@@ -412,4 +413,13 @@ test('Copy reports a clipboard that is missing or refuses', async () => {
   refused.result();
   await refused.element('copy').listeners.get('click')[0]();
   assert.equal(refused.element('status').textContent, 'Error: Copying failed (denied). Select the Rust output and copy it.');
+});
+
+test('The output byte count sits at the bottom right of the Rust output', () => {
+  assert.match(html, /<textarea id="output"[^>]*><\/textarea>\s*<div class="output-footer">\s*<p class="note" id="output-note">[^<]*<\/p>\s*<p class="note" id="output-bytes">Bytes: 0<\/p>/);
+  const ui = setup();
+  assert.equal(ui.element('output-bytes').textContent, 'Bytes: 0');
+  ui.submit();
+  ui.result('fn main() { println!("é"); }\n' + 'x'.repeat(2000));
+  assert.equal(ui.element('output-bytes').textContent, 'Bytes: 2,030');
 });

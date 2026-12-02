@@ -213,6 +213,18 @@ textarea::placeholder {
   font-size: 0.875rem;
 }
 
+.output-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+#output-bytes {
+  margin-left: auto;
+  text-align: right;
+  white-space: nowrap;
+}
+
 .messages {
   overflow-wrap: anywhere;
 }

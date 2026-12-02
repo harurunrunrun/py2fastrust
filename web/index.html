@@ -68,7 +68,10 @@
         <div class="editor">
           <label for="output">Rust output</label>
           <textarea id="output" rows="28" cols="60" readonly spellcheck="false" wrap="off" placeholder="Rust source will appear here." aria-describedby="output-note"></textarea>
-          <p class="note" id="output-note">Generated Rust source is read-only.</p>
+          <div class="output-footer">
+            <p class="note" id="output-note">Generated Rust source is read-only.</p>
+            <p class="note" id="output-bytes">Bytes: 0</p>
+          </div>
         </div>
       </div>
       <div class="messages">

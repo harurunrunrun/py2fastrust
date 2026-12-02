@@ -5,7 +5,7 @@ export function createConverter(document, {
 } = {}) {
   const elements = Object.fromEntries([
     'converter', 'integer', 'string-mode', 'arithmetic', 'license', 'optimize', 'convert', 'copy', 'cancel', 'retry',
-    'source', 'output', 'output-note', 'editors', 'status', 'diagnostics', 'diagnostic-list',
+    'source', 'output', 'output-note', 'output-bytes', 'editors', 'status', 'diagnostics', 'diagnostic-list',
   ].map((id) => [id, document.getElementById(id)]));
   let worker = null;
   let state = 'cancelled';
@@ -23,6 +23,8 @@ export function createConverter(document, {
     const busy = state === 'loading' || state === 'converting';
     elements.convert.disabled = state !== 'ready';
     elements.copy.disabled = !elements.output.value;
+    // UTF-8 size of the Rust output, as saved to a file.
+    elements['output-bytes'].textContent = `Bytes: ${new TextEncoder().encode(elements.output.value).length.toLocaleString('en-US')}`;
     elements.cancel.hidden = !busy;
     elements.retry.hidden = state !== 'failed' && state !== 'cancelled';
     elements.retry.textContent = state === 'cancelled' ? 'Load Python' : 'Retry loading';

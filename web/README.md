@@ -9,7 +9,8 @@ The integer mode is the only conversion option shown by default. Open
 **Advanced options** to change the string mode, fallback license, or optimization
 setting. Ctrl+Enter or Command+Enter in the source editor also converts.
 **Copy**, right of **Convert**, copies the Rust output to the clipboard. The page
-requests compact Rust output.
+requests compact Rust output, and the size of the Rust output in UTF-8 bytes is
+shown below its bottom right corner.
 Leading `# pytors:` or `# py2fastrust:` directives take precedence over the
 selected options, as they do in the core API. The worker supplies the available
 integer modes, string modes and license identifiers from the installed package.
