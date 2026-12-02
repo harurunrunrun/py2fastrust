@@ -107,7 +107,8 @@ def _carried(parents, node, seen=None):
     while True:
         parent = parents.get(node)
         if isinstance(parent, (ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.IfExp)):
-            if isinstance(parent, ast.IfExp) and node is parent.test:return False
+            # The truth of a wide value is exact.
+            if isinstance(parent, ast.IfExp) and node is parent.test:return True
             # A %-format operand is converted by the formatting directive.
             if (isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Mod) and node is not parent.left
                     and isinstance(parent.left, (ast.Constant, ast.JoinedStr)) and not isinstance(getattr(parent.left, 'value', ''), int)):
@@ -131,6 +132,11 @@ def _carried(parents, node, seen=None):
                 seen.add(target.id)
                 if not all(_carried(parents, load, seen) for load in parents[None].get(target.id, ())):return False
             return True
+        if isinstance(parent, (ast.If, ast.While, ast.Assert)) and node is parent.test:return True
+        # The exact integer methods of a wide value.
+        if (isinstance(parent, ast.Attribute) and parent.attr in ('bit_length', 'bit_count')
+                and isinstance(parents.get(parent), ast.Call) and parents[parent].func is parent
+                and not parents[parent].args and not parents[parent].keywords):return True
         return isinstance(parent, (ast.Compare, ast.Return, ast.List, ast.Tuple, ast.Set, ast.Dict,
                                    ast.Expr, ast.FormattedValue))
 

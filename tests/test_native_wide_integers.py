@@ -15,6 +15,12 @@ EXACT = {'beyond_width_literals': 'print((18446744073709551617+1)*3)\nprint((170
 
 FITTING = 'N = 20\nFULL = (1 << N) - 1\ndp = [0] * (1 << N)\nfor mask in range(1, 1 << 10):\n    low = mask & -mask\n    dp[mask] = dp[mask ^ low] + low.bit_length()\nprint(sum(dp), FULL)\n'
 
+# A mask whose uses are truth tests and exact integer methods stays exact.
+EXACT['truth_and_methods'] = ('N = 90\nMASK = (1 << N) - 1\ntaken = (1 << 70) | 5\neligible = MASK & ~taken\n'
+                              'order = []\nwhile eligible and len(order) < 6:\n    low = eligible & -eligible\n'
+                              '    order.append(low.bit_length() - 1)\n    eligible ^= low\n'
+                              'if not eligible:\n    print("empty")\nprint(order, eligible.bit_count(), eligible > 0 if eligible else -1)\n')
+
 SENTINEL = ('INF = 10 ** 30\nvalues = [5, -3, 8, 1]\nbest = [INF] * 3\nfor i in range(3):\n'
             '    low = INF\n    for v in values[i:]:\n        if v + i < low:\n            low = v + i\n'
             '    best[i] = min(best[i], low)\nprint(*best, INF, max(best) < INF, min(INF, 7))\n')
