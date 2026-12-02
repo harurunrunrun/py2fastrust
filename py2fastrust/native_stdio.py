@@ -219,7 +219,7 @@ def try_expression(generator,node,environment):
             if (isinstance(argument,ast.Call) and isinstance(argument.func,ast.Name)
                     and argument.func.id == "input" and "input" not in environment):
                 return None
-            value=getattr(generator,"read_expression",generator.expression)(argument,environment)
+            value=bytes_read(generator,argument,environment) or getattr(generator,"read_expression",generator.expression)(argument,environment)
             if value.kind in {"str","bytes"}:
                 if node.func.id == "len":
                     from .native_characters import length as character_length
@@ -332,3 +332,16 @@ def comparison(generator,node,values):
         return _Expression(f"{{let {first}=&({left.code}); let {second}=&({right.code}); {str(isinstance(node.ops[0],ast.NotEq)).lower()}}}","bool")
     op={ast.Eq:"==",ast.NotEq:"!=",ast.Lt:"<",ast.LtE:"<=",ast.Gt:">",ast.GtE:">="}[type(node.ops[0])]
     return _Expression(f"({left.code}) {op} ({right.code})","bool")
+
+
+def bytes_read(generator,node,environment):
+    """Borrow a bound bytes local for int(), len() or bool() of it.
+
+    These consumers only read the value during the call, so cloning the
+    buffer first, as an ordinary by-value read does, is unnecessary.
+    """
+    from .native import _Binding
+    if not isinstance(node,ast.Name):return None
+    binding=environment.get(node.id)
+    if not isinstance(binding,_Binding) or binding.kind!="bytes":return None
+    return _Expression(binding.slot,"bytes",owned=False)

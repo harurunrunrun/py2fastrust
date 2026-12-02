@@ -1683,7 +1683,7 @@ class _Generator:
             lines.append(f"break '{self.return_label};")
             return "\n".join(lines), None
         if isinstance(node, ast.Pass):
-            return ";", environment
+            return "", environment
         if isinstance(node, ast.Assign):
             value = self.expression(node.value, environment)
             if len(node.targets) == 1 and isinstance(node.targets[0], ast.Subscript):
@@ -2403,7 +2403,10 @@ class _Specializations:
         local.register_type(variant.return_kind)
         resolved={}
         for marker,(node,value) in local.return_values.items():
-            resolved[marker]=f"return Ok({local.coerce(value,variant.return_kind)});"
+            returned=local.coerce(value,variant.return_kind)
+            # A bare block argument draws rustc's unused_braces lint.
+            resolved[marker]=(f"{{let native_returned={returned};return Ok(native_returned);}}" if returned.startswith("{")
+                              else f"return Ok({returned});")
         body="\n".join(resolved.get(line,line) for line in body.split("\n"))
         tail=("\nOk("+local.coerce(_Expression("()","none"),variant.return_kind)+")") if remaining is not None else ""
         variant.required.update(variant.imports)

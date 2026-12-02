@@ -101,5 +101,7 @@ def try_expression(g,node,environment):
     try:bound=normalizer.bind(normalizer.invocation(node),signature)
     except CallBindingError as error:raise _Unsupported from error
     read=getattr(g,"read_expression",g.expression) if identity.name in {"len","int","bool"} else g.expression
-    value=read(bound.binding["value"].expression,environment)
+    argument=bound.binding["value"].expression
+    from .native_stdio import bytes_read
+    value=(bytes_read(g,argument,environment) if identity.name in {"len","int","bool"} else None) or read(argument,environment)
     return unary(g,identity,value,node)

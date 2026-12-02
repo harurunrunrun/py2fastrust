@@ -583,6 +583,12 @@ def stream(g,node,environment,planner,*,value=None):
     from .native_container_reads import capture
     read = capture(g,node,value,environment)
     owner,setup = read.owner,read.setup
+    if value.owned and not view:
+        # A fresh list (a slice copy, a call result) is consumed by the loop:
+        # its elements move into the loop target instead of being cloned.
+        length=g.temporary()
+        return planner.leaf(setup,f"let {cursor}={owner}.into_iter();",cursor,((value.kind.element,"@",True),),owners,
+                            length=value.length,unpack_length=(f"let {length}={owner}.len();",length))
     fields = ((value.kind.element,"@",False),)if view else((value.kind.element,"@.clone()",True),)
     return planner.leaf(setup,f"let {cursor}={owner}.iter();",cursor,fields,owners,length=value.length,
                         unpack_length=("",f"{owner}.len()"))
