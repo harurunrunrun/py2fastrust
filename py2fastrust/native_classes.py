@@ -2373,6 +2373,9 @@ class Emitter:
             from .native_abrupt_values import emit_subscript
             abrupt=emit_subscript(self,node,wanted)
             if abrupt is not None:return abrupt
+            from .native_bytes_field_views import subscript as bytes_field_item
+            item=bytes_field_item(self,node,wanted)
+            if item is not None:return item
             from .native_field_list_items import reference as field_item_reference,load as field_item_load
             field_item=field_item_reference(self,node)
             if field_item is not None:
@@ -2414,7 +2417,7 @@ class Emitter:
             elif tag == "str":
                 code = self.at(f"class_string_get(&{owner.code},&({self.number(index)}))",node)
             elif tag == "bytes":
-                offset = self.at(f"class_index(&({self.number(index)}),{owner.code}.len())",node)
+                offset = self.at(f'class_index(&({self.number(index)}),{owner.code}.len()).map_err(|_|"IndexError: index out of range".to_owned())',node)
                 code = f"class_from_usize({owner.code}[{offset}] as usize)"
             else:
                 raise ClassUnsupported(node)
@@ -2925,6 +2928,9 @@ class Emitter:
         from .native_owned_class_lists import length as owned_field_length
         owned_length=owned_field_length(self,node)
         if owned_length is not None:return owned_length
+        from .native_bytes_field_views import length as bytes_field_length
+        bytes_length=bytes_field_length(self,node)
+        if bytes_length is not None:return bytes_length
         from .native_text_join import emit as emit_join
         joined=emit_join(self,node)
         if joined is not None:return joined
@@ -3787,6 +3793,9 @@ def _class_layouts(model,emitter):
                 from .native_scalar_heap_constants import getter as constant_getter
                 getter=constant_getter(emitter,owner,i,getter)
             result.append(f"fn class_get_{owner.index}_{i}(value:{argument})->Result<{emitter.rust_type(shape(value.cell))},String>{{{getter}}}")
+            if shape(value.cell)=='bytes':
+                from .native_bytes_field_views import getter as bytes_view
+                result.append(bytes_view(owner,i,argument,receiver,getter))
         field_runtime=owned_field_runtime(model,owner,emitter)
         if field_runtime:result.append(field_runtime)
         if not identity_elided(model,owner)and not owned_object:
@@ -4017,6 +4026,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     pieces.append(item_getter_runtime(model))
     from .native_time_module import runtime as time_runtime
     pieces.append(time_runtime(model))
+    from .native_os_module import runtime as os_runtime
+    pieces.append(os_runtime(model))
     from .native_bytes_sequences import runtime as bytes_sequence_runtime
     pieces.append(bytes_sequence_runtime(model))
     from .native_bytearray_runtime import runtime as bytearray_runtime
