@@ -1,0 +1,129 @@
+"""Compact output keeps behaviour while shortening names, strings and layout."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from py2fastrust import TranspileOptions, transpile
+from py2fastrust.rust_compact import compact
+
+
+PROGRAMS = [
+    # Classes, closures, recursion and labelled loops on the framed path.
+    ('class Node:\n'
+     '    def __init__(self, value):\n        self.value = value\n        self.next = None\n'
+     'def build(n):\n    head = None\n    for i in range(n):\n        node = Node(i)\n        node.next = head\n        head = node\n    return head\n'
+     'def total(node):\n    return 0 if node is None else node.value + total(node.next)\n'
+     'def counter():\n    seen = []\n    def add(x):\n        seen.append(x)\n        return len(seen)\n    return add\n'
+     'n = int(input())\nadd = counter()\nprint(total(build(n)), add(3), add(4))\n'
+     'for i in range(3):\n    for j in range(3):\n        if i * j == 2:\n            break\n    else:\n        continue\n    print("break", i, j)\n', '6\n'),
+    # Text with braces, quotes and escapes; formatting and dictionaries.
+    ('words = input().split()\nd = {}\nfor w in words:\n    d[w] = d.get(w, 0) + 1\n'
+     'print("{" + "}", \'"\', "\\\\", "\\t|", f"{len(words)}:{{x}}")\n'
+     'print(sorted(d.items()), repr("it\'s"), ord("\'"), chr(34))\n'
+     'print("%d-%s" % (3, "b"), "{} {}".format(1, "{}"))\n', 'b a b c\n'),
+    # Handlers match a raised error by class; the bound message is observed.
+    ('try:\n    int("x")\nexcept ValueError as error:\n    print("caught", error)\n'
+     'try:\n    [][1]\nexcept IndexError:\n    print("index")\n'
+     'print("ValueError: invalid literal for int() with base 10: \'x\'")\n', ''),
+    # Platform libm functions are declared in an edition 2024 extern block.
+    ('import math\nx = float(input())\nprint(math.erf(x), math.asinh(x), math.atanh(x / 2), math.exp(x))\n', '0.5\n'),
+]
+
+
+def _run(rust, data, folder, name):
+    path = Path(folder) / f'{name}.rs'
+    path.write_text(rust)
+    binary = Path(folder) / name
+    built = subprocess.run(['rustc', '--edition=2024', '-O', str(path), '-o', str(binary)],
+                           capture_output=True, text=True, timeout=300)
+    return built, (subprocess.run([str(binary)], input=data, capture_output=True, text=True, timeout=60)
+                   if built.returncode == 0 else None)
+
+
+class RustCompactTests(unittest.TestCase):
+    def test_layout_keeps_header_and_line_breaks(self):
+        source = 'x = int(input())\nif x > 0:\n    print(x)\n'
+        plain = transpile(source, TranspileOptions(compact=False)).rust_source
+        short = transpile(source, TranspileOptions(compact=True)).rust_source
+        header = plain[:plain.index('\n#![')]
+        self.assertTrue(short.startswith(header))
+        body = short[len(header):]
+        self.assertFalse(any(line[:1] in (' ', '\t') for line in body.splitlines()))
+        self.assertNotIn('//', ''.join(line for line in body.splitlines() if line.lstrip().startswith('//')))
+        self.assertLess(len(short), len(plain))
+
+    def test_unknown_text_is_returned_unchanged(self):
+        for text in ('fn main(){let s="open;}\n', 'fn main(){/* open\n}\n', 'fn main(){let c=\'\\x;}\n'):
+            self.assertEqual(compact(text), text)
+
+    def test_owned_names_keep_their_naming_style(self):
+        text = ('struct NativeBox{native_value:i64}\nconst NATIVE_LIMIT:i64=3;\n'
+                'fn native_get(native_box:&NativeBox)->i64{native_box.native_value+NATIVE_LIMIT}\n'
+                'fn main(){let native_box=NativeBox{native_value:4};println!("{}",native_get(&native_box));}\n')
+        short = compact(text)
+        self.assertNotIn('native', short.lower())
+        self.assertIn('struct ', short)
+        name = short.split('struct ')[1].split('{')[0]
+        self.assertTrue(name[0].isupper() and not name.isupper() or len(name) == 1)
+        constant = short.split('const ')[1].split(':')[0]
+        self.assertEqual(constant, constant.upper())
+
+    def test_inline_format_arguments_are_not_renamed(self):
+        text = 'fn main(){let native_count=3;let native_other=native_count+1;println!("{native_count} {}",native_other);}\n'
+        short = compact(text)
+        self.assertIn('let native_count=', short)
+        self.assertNotIn('native_other', short)
+
+    @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
+    def test_programs_behave_the_same_and_build_without_warnings(self):
+        with tempfile.TemporaryDirectory(prefix='pytors-compact-') as folder:
+            for index, (source, data) in enumerate(PROGRAMS):
+                with self.subTest(index=index):
+                    expected = subprocess.run([sys.executable, '-c', source], input=data, capture_output=True, text=True, timeout=60)
+                    for flag in (False, True):
+                        result = transpile(source, TranspileOptions(compact=flag))
+                        self.assertTrue(result.success, result.diagnostics)
+                        built, actual = _run(result.rust_source, data, folder, f'p{index}_{int(flag)}')
+                        self.assertEqual(built.returncode, 0, built.stderr)
+                        self.assertNotIn('warning', built.stderr)
+                        self.assertEqual((actual.returncode, actual.stdout), (expected.returncode, expected.stdout))
+
+    @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
+    def test_uncaught_errors_keep_their_class_when_messages_are_unobserved(self):
+        source = 'n = int(input())\nprint(n)\nprint([1, 2][n])\n'
+        with tempfile.TemporaryDirectory(prefix='pytors-compact-error-') as folder:
+            result = transpile(source, TranspileOptions(compact=True))
+            self.assertTrue(result.success, result.diagnostics)
+            built, actual = _run(result.rust_source, '5\n', folder, 'error')
+            self.assertEqual(built.returncode, 0, built.stderr)
+            self.assertEqual((actual.returncode, actual.stdout), (1, '5\n'))
+            self.assertEqual(actual.stderr.strip().splitlines()[-1].split(':')[0], 'IndexError')
+
+    def test_bound_exceptions_keep_full_messages(self):
+        source = 'try:\n    print([1][int(input())])\nexcept IndexError as error:\n    print(error)\n'
+        plain = transpile(source, TranspileOptions(compact=False)).rust_source
+        short = transpile(source, TranspileOptions(compact=True)).rust_source
+        self.assertIn('IndexError: list index out of range', plain)
+        self.assertIn('IndexError: list index out of range', short)
+        unbound = transpile(source.replace(' as error', '').replace('print(error)', 'print(0)'), TranspileOptions(compact=True)).rust_source
+        self.assertNotIn('IndexError: list index out of range', unbound)
+
+    def test_cli_compacts_by_default(self):
+        with tempfile.TemporaryDirectory(prefix='pytors-compact-cli-') as folder:
+            entry = Path(folder) / 'main.py'
+            entry.write_text('def native_like(value):\n    return value + 1\nprint(native_like(int(input())))\n')
+            outputs = {}
+            for flags in ((), ('--no-compact',)):
+                output = Path(folder) / f'main{len(flags)}.rs'
+                cli = subprocess.run([sys.executable, '-m', 'py2fastrust', str(entry), '-o', str(output), *flags],
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                outputs[flags] = output.read_text()
+            self.assertLess(len(outputs[()]), len(outputs[('--no-compact',)]))
+
+
+if __name__ == '__main__':
+    unittest.main()

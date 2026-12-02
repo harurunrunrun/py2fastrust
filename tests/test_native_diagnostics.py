@@ -189,7 +189,8 @@ class NativeDiagnosticTests(unittest.TestCase):
             target=Path(directory,'main.rs')
             command=[sys.executable,'-m','py2fastrust',str(source),'-o',str(target)]
             actual=subprocess.run(command,capture_output=True,text=True,timeout=10)
-            expected=transpile(source.read_text(),TranspileOptions(filename=str(source)))
+            # The CLI writes compact Rust by default.
+            expected=transpile(source.read_text(),TranspileOptions(filename=str(source),compact=True))
             self.assertTrue(expected.success,expected.diagnostics)
             self.assertEqual(actual.returncode,0,actual.stderr)
             self.assertEqual(actual.stdout,'')

@@ -190,6 +190,7 @@ export function createConverter(document, {
           arithmetic: elements.arithmetic.value,
           license: elements.license.value,
           optimize: elements.optimize.checked,
+          compact: true,
         },
       });
     } catch (error) {

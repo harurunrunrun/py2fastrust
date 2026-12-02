@@ -83,14 +83,16 @@ def convert(request_json):
     arithmetic = options.get("arithmetic", "rust")
     license = options.get("license", "CC0-1.0")
     optimize = options.get("optimize", True)
+    # The page requests compact output; other callers get the API default.
+    compact = options.get("compact", False)
     if (not isinstance(integer, str) or not isinstance(string_mode, str) or not isinstance(arithmetic, str)
-            or not isinstance(license, str) or not isinstance(optimize, bool)):
+            or not isinstance(license, str) or not isinstance(optimize, bool) or not isinstance(compact, bool)):
         raise ValueError("Invalid conversion option types.")
     # The core applies source-leading directives after these defaults. Keep
     # main.py relative, so its diagnostics and provenance match the CLI/API.
     os.chdir(WORK_DIRECTORY)
     result = transpile(source, TranspileOptions(
-        filename="main.py", integer=integer, string_mode=string_mode, arithmetic=arithmetic, license=license, optimize=optimize,
+        filename="main.py", integer=integer, string_mode=string_mode, arithmetic=arithmetic, license=license, optimize=optimize, compact=compact,
         module_paths=(WORK_DIRECTORY,),
     ))
     return json.dumps({

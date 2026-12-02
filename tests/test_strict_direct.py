@@ -163,7 +163,7 @@ class StrictDirectTests(unittest.TestCase):
             source = root / "solution.py"
             output = root / "solution.rs"
             source.write_text("# pytors: --no-optimize --int i128\nprint(7)\n", encoding="utf-8")
-            result = subprocess.run([sys.executable, "-m", "py2fastrust", str(source), "--optimize", "--int", "i64", "-o", str(output)],
+            result = subprocess.run([sys.executable, "-m", "py2fastrust", str(source), "--optimize", "--int", "i64", "--no-compact", "-o", str(output)],
                                     text=True, capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             rust = output.read_text()

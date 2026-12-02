@@ -50,8 +50,13 @@ def add_conversion_arguments(parser, *, defaults=True):
                               help="disable optional Rust helper pruning; preserve direct Rust generation", **default)
     optimization.add_argument("--optimize", dest="optimize", action="store_true",
                               help="enable optional Rust helper pruning", **default)
+    compaction = parser.add_mutually_exclusive_group()
+    compaction.add_argument("--no-compact", dest="compact", action="store_false",
+                            help="keep readable names, indentation and comments in the generated Rust", **default)
+    compaction.add_argument("--compact", dest="compact", action="store_true",
+                            help="shorten names, share repeated strings and drop indentation (default)", **default)
     if defaults:
-        parser.set_defaults(optimize=True)
+        parser.set_defaults(optimize=True, compact=True)
 
 
 class _DirectiveParser(argparse.ArgumentParser):
@@ -88,7 +93,7 @@ def source_directives(source, filename):
 
 
 def apply_source_options(options, values):
-    updates = {key: values[key] for key in ("integer", "license", "optimize", "string_mode", "arithmetic") if key in values}
+    updates = {key: values[key] for key in ("integer", "license", "optimize", "compact", "string_mode", "arithmetic") if key in values}
     base = Path(options.filename).resolve().parent
     if "module_path" in values:
         updates["module_paths"] = tuple(path if path.is_absolute() else base / path
