@@ -130,5 +130,10 @@ def _non_ascii_text_literal(source):
         tree = ast.parse(source)
     except SyntaxError:
         return False
+    # A bare string statement, such as a docstring, is never seen as text by the
+    # program unless it reads __doc__.
+    reads_doc = any(isinstance(node, ast.Name) and node.id == "__doc__"
+                    or isinstance(node, ast.Attribute) and node.attr == "__doc__" for node in ast.walk(tree))
+    unseen = set() if reads_doc else {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
     return any(isinstance(node, ast.Constant) and isinstance(node.value, str) and not node.value.isascii()
-               for node in ast.walk(tree))
+               and id(node) not in unseen for node in ast.walk(tree))

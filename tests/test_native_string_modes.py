@@ -27,6 +27,17 @@ class TextPolicyTests(unittest.TestCase):
         result = transpile('# ordinary\n# pytors: --string-mode invalid\nprint(1)\n')
         self.assertEqual((result.diagnostics[0].code, result.diagnostics[0].line), ("E004", 2))
 
+    def test_only_text_the_program_sees_selects_unicode(self):
+        # A non-ASCII docstring or bare string statement is never program text.
+        for source in ('"""Delivery \u2014 route search."""\ns=input()\nprint(s[::-1])\n',
+                       'def f(s):\n    """\u00e9t\u00e9"""\n    return s.upper()\nprint(f(input()))\n'):
+            result = transpile(source)
+            self.assertTrue(result.success, result.diagnostics)
+            self.assertIn("// String mode: ascii.", result.rust_source)
+        result = transpile('s="\u2014"\nprint(len(s+input()))\n')
+        self.assertTrue(result.success, result.diagnostics)
+        self.assertIn("// String mode: unicode.", result.rust_source)
+
     def test_cli_uses_source_string_mode_before_command_line_setting(self):
         with tempfile.TemporaryDirectory(prefix="pytors-text-cli-") as directory:
             root = Path(directory)
