@@ -28,12 +28,76 @@ def _real_literals(base,exponent,integer=None):
     return False
 
 
-def real_node(node,integer=None):
+def real_node(node,integer=None,unit=None):
     if isinstance(node,ast.BinOp)and isinstance(node.op,ast.Pow):
-        return _real_literals(node.left,node.right,integer)
+        return _real_literals(node.left,node.right,integer)or _nonnegative(node.left,unit)
     if isinstance(node,ast.AugAssign)and isinstance(node.op,ast.Pow):
         return _real_literals(node.target,node.value,integer)
     return False
+
+
+_WRITERS=frozenset({'globals','vars','locals','exec','eval','setattr','__import__'})
+
+
+def _single_constants(unit):
+    """Names bound exactly once in the source, at module level, to a non-negative base."""
+    tree=getattr(unit,'tree',None)
+    if tree is None:return {}
+    cached=getattr(unit,'_native_nonnegative_constants',None)
+    if cached is not None:return cached
+    counts={}
+    writer=False
+    for node in ast.walk(tree):
+        if isinstance(node,ast.Name):
+            if node.id in _WRITERS:writer=True
+            if not isinstance(node.ctx,ast.Load):counts[node.id]=counts.get(node.id,0)+1
+        elif isinstance(node,ast.arg):counts[node.arg]=counts.get(node.arg,0)+1
+        elif isinstance(node,ast.alias):
+            name=(node.asname or node.name).split('.')[0]
+            counts[name]=counts.get(name,0)+1
+        elif isinstance(node,(ast.Global,ast.Nonlocal)):
+            for name in node.names:counts[name]=counts.get(name,0)+2
+        elif isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
+            counts[node.name]=counts.get(node.name,0)+1
+    result={}
+    if not writer:
+        for statement in tree.body:
+            if(isinstance(statement,ast.Assign)and len(statement.targets)==1 and isinstance(statement.targets[0],ast.Name)
+                    and counts.get(statement.targets[0].id)==1):
+                sign=_sign(statement.value,None)
+                if sign[0]:result[statement.targets[0].id]=sign
+    try:unit._native_nonnegative_constants=result
+    except AttributeError:pass
+    return result
+
+
+def _nonnegative(node,unit):
+    """Whether this base can only be non-negative or NaN, so its powers are real.
+
+    Quotients, and sums or products with a float operand, of non-negative
+    literals and of module names bound once to such literals are never
+    negative; a NaN base keeps a real NaN. Integer literals count only below
+    2**63, and integer-only sums and products are excluded, because the
+    fixed-width integer modes wrap them.
+    """
+    return _sign(node,unit)[0]
+
+
+def _sign(node,unit):
+    """(non-negative, float-valued) of a base expression."""
+    if isinstance(node,ast.Constant):
+        if type(node.value)is float:return(not node.value<0,True)
+        if type(node.value)is int:return(0<=node.value<1<<63,False)
+        return(False,False)
+    if isinstance(node,ast.UnaryOp)and isinstance(node.op,ast.UAdd):return _sign(node.operand,unit)
+    if isinstance(node,ast.BinOp)and isinstance(node.op,(ast.Add,ast.Mult,ast.Div)):
+        left,right=_sign(node.left,unit),_sign(node.right,unit)
+        if not(left[0]and right[0]):return(False,False)
+        if isinstance(node.op,ast.Div):return(True,True)
+        return(True,True)if left[1]or right[1]else(False,False)
+    if isinstance(node,ast.Name)and unit is not None:
+        return _single_constants(unit).get(node.id,(False,False))
+    return(False,False)
 
 
 def record_call(model,plan,node,call_arguments):
@@ -56,7 +120,7 @@ def record_call(model,plan,node,call_arguments):
 
 
 def kind(node,integer=None,*,model=None,plan=None):
-    real=real_node(node,integer)
+    real=real_node(node,integer,getattr(model,'unit',None))
     if model is not None and plan is not None:
         real=real or getattr(model,'float_power_real_sites',{}).get((plan.index,id(node)),False)
     return 'float'if real else RESULT
@@ -68,6 +132,7 @@ def requires_frames(unit,analysis):
     for facts in analysis.scopes.values():
         for site,node in nodes.items():
             if isinstance(node,(ast.BinOp,ast.AugAssign))and isinstance(node.op,ast.Pow):
+                if real_node(node,None,unit):continue
                 base,exponent=(node.left,node.right)if isinstance(node,ast.BinOp)else(node.target,node.value)
                 if ('complex'in alternatives(facts.expressions.get(unit.ordinal(base)))
                         or set(alternatives(facts.expressions.get(unit.ordinal(exponent))))&{'float','complex'}):return True

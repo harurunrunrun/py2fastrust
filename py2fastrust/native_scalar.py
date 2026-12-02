@@ -281,6 +281,7 @@ class ScalarGenerator(_Generator):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.has_extended_scalars = False
+        self.has_float_powers = False
         self.uses_int_text = False
 
     def slot(self, kind):
@@ -557,6 +558,13 @@ class ScalarGenerator(_Generator):
                 calculation = self.at(f"native_float_div({first}, {second})", node)
             elif isinstance(operator, (ast.FloorDiv, ast.Mod)):
                 calculation = self.at(f"native_float_divmod({first}, {second})", node) + (".0" if isinstance(operator, ast.FloorDiv) else ".1")
+            elif isinstance(operator, ast.Pow) and right.kind == "float":
+                # Only a base proved non-negative (or NaN) has a real result.
+                from .native_float_powers import real_node
+                if not real_node(node, None, self.source_unit):
+                    raise _Unsupported
+                self.has_float_powers = True
+                calculation = self.at(f"native_float_power_parts({first}, {second})", node) + ".0"
             else:
                 raise _Unsupported
             return _Expression(f"{{ let {first} = {self.floating(left)}; let {second} = {self.floating(right)}; {calculation} }}", "float")

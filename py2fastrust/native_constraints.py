@@ -781,7 +781,7 @@ class Solver:
                     elif kind=='float':operation+=':negative'
                     else:
                         from .native_float_powers import real_node
-                        if self.kind(second)=='float'and real_node(self.graph.nodes[term.site]):operation+=':real_float'
+                        if self.kind(second)=='float'and real_node(self.graph.nodes[term.site],None,self.graph.unit):operation+=':real_float'
                 result=self.compute(operation,(first,second))
                 # printf-style formatting of a str always produces str.
                 if term.data=="Mod"and first.alternatives==frozenset({"str"})and not result.alternatives:result=value("str")
