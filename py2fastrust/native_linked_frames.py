@@ -134,6 +134,8 @@ class LinkedModel(Model):
         provider.register_member_adapter('copy',CopyAdapter)
         from .native_time_module import TimeAdapter
         provider.register_member_adapter('time',TimeAdapter)
+        from .native_os_module import OsAdapter
+        provider.register_member_adapter('os',OsAdapter)
         from .native_class_counters import CollectionsAdapter
         provider.register_member_adapter('collections',CollectionsAdapter)
         return provider

@@ -97,6 +97,21 @@ impl StandardInput {
             if (line&&newline) || count==Some(length){return Ok(());}
         }
     }
+    // One read of at most count bytes, as os.read performs: buffered bytes
+    // first, otherwise a single read of the descriptor.
+    fn read_once(&mut self,count:usize)->Result<Vec<u8>,StandardInputError> {
+        use std::io::Read;
+        let mut out=Vec::new();
+        if count==0{return Ok(out);}
+        out.try_reserve_exact(count).map_err(|_|StandardInputError::Memory)?;
+        out.resize(count,0);
+        let size=loop {match self.reader.read(&mut out) {
+            Err(error) if error.kind()==std::io::ErrorKind::Interrupted=>continue,
+            result=>break result.map_err(StandardInputError::Io)?,
+        }};
+        out.truncate(size);
+        Ok(out)
+    }
     fn read_binary(&mut self,count:Option<usize>,line:bool)->Result<Vec<u8>,StandardInputError> {
         let mut out=Vec::new();
         self.read_binary_into(&mut out,count,line)?;

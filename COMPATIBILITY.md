@@ -1242,6 +1242,15 @@ Nullable `next` defaults retain the distinction between exhaustion and a yielded
 methods are still required work. Producer/consumer normalization is being
 unified further; these operations do not establish full Python compatibility.
 
+`os.read(0, n)` performs one read of at most `n` bytes from standard input and
+returns what that read obtained, sharing the standard-input reader, so bytes it
+has already buffered come first. `os.write(1, data)` and `os.write(2, data)`
+write immediately and return the length. As with CPython writing to a pipe or
+file, buffered print output can follow raw bytes written earlier. Other
+descriptors and other `os` members report `E006`. Assigning `None` to
+`sys.stdin` or `sys.stdout` is accepted when no code uses `print`, `input` or a
+standard stream object, where the replacement is unobservable.
+
 Canonical `atexit.register`, `_clear` and `_ncallbacks` compile to typed
 normal-termination callbacks. Registration captures the callable and arguments
 once and returns that same callable; shutdown invokes a snapshot in LIFO order

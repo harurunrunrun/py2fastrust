@@ -424,7 +424,8 @@ class ModuleLinker:
             raise ClassUnsupported(node,'assigning module.__annotate__ requires its callable-or-None descriptor validation and lazy annotation cache protocol, which are not implemented on this native path',proof='module annotation descriptor assignment')
         if name in UNIMPLEMENTED_IMPORT_METADATA|{'__dict__','__package__'}:
             raise ClassUnsupported(node,'changing this module import-metadata attribute needs its dynamic namespace/import protocol',proof='module import metadata mutation')
-        if module.native_adapter and module.name=='sys'and name in {'stdin','stdout','stderr'}:
+        if module.native_adapter and module.name=='sys'and name in {'stdin','stdout','stderr'}and not(
+                name in {'stdin','stdout'}and _none_value(value)and _streams_unused(self.unit)):
             direction='read'if name=='stdin'else'write/flush'
             raise ClassUnsupported(node,f'replacing sys.{name} requires a stored stream-object identity and {direction} dispatch; the canonical standard-stream adapter does not implement replacement streams',proof='replaceable standard stream identity')
         from .native_sys_argv import seed as seed_argv
@@ -552,3 +553,26 @@ def needs_linking(program,*,integer="i64",scalar_stdout=False):
 def generate_linked(program,integer,*,prune_output=True,diagnostic_out=None,string_mode='ascii'):
     from .native_linked_frames import generate_linked as generate
     return generate(program,integer,prune_output=prune_output,diagnostic_out=diagnostic_out,string_mode=string_mode)
+
+
+def _none_value(value):
+    from .native_classes import shape
+    from .native_types import alternatives
+    choices=alternatives(shape(value))
+    return bool(choices)and all(choice=='none'for choice in choices)
+
+
+def _streams_unused(unit):
+    """No code reads a standard stream object or uses print/input.
+
+    Replacing sys.stdin or sys.stdout with None is then unobservable: nothing
+    reads, writes or flushes the replaced objects, and the interpreter's own
+    exit-time flush finds no pending output. Raw descriptor I/O such as
+    os.read and os.write does not go through these objects.
+    """
+    for source in getattr(unit,'source_units',None)or(unit,):
+        for node in ast.walk(source.tree):
+            if isinstance(node,ast.Name)and node.id in {'print','input','help','breakpoint'}:return False
+            if isinstance(node,ast.Attribute)and node.attr in {'stdin','stdout','stderr','__stdin__','__stdout__'}and isinstance(node.ctx,ast.Load):return False
+            if isinstance(node,ast.ImportFrom)and node.module=='sys'and any(alias.name in {'stdin','stdout','stderr','__stdin__','__stdout__','*'}for alias in node.names):return False
+    return True
