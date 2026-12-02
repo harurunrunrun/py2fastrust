@@ -14,24 +14,33 @@ def code(emitter, operator, left, right, divisor, *, narrow=False):
     literal = f'({int(divisor)}_i64)'if narrow else emitter.literal(int(divisor))
     a, b = emitter.number(left), emitter.number(right)
     if narrow:a=f'({a}) as i64'
+    # A 128-bit remainder or quotient by a constant is a library call; a
+    # dividend that fits 64 bits takes the much cheaper 64-bit operation, which
+    # gives the same value for any divisor except -1.
+    wide = (not narrow and -(1 << 63) <= int(divisor) < (1 << 63) and int(divisor) != -1
+            and (getattr(emitter, 'bits', None) == 128 or getattr(getattr(emitter, 'model', None), 'integer', None) == 'i128'))
+    def apply(operation):
+        if not wide:return f'class_dividend.{operation}({literal})'
+        return (f'(if (class_dividend as i64) as NativeInt==class_dividend{{((class_dividend as i64).{operation}({int(divisor)}_i64)) as NativeInt}}'
+                f'else{{class_dividend.{operation}({literal})}})')
     remainder = 'class_divisor_remainder'
     adjustment = f'{remainder}!=0&&({remainder}<0)!=({literal}<0)'
     from .native_arithmetic import rust
     if rust():
         # Truncating division needs no sign correction.
         operation = 'wrapping_rem' if isinstance(operator, ast.Mod) else 'wrapping_div'
-        result = f'class_dividend.{operation}({literal})'
+        result = apply(operation)
         if narrow:result = f'({result}) as NativeInt'
         return (f'{{let class_dividend={a};let class_checked_divisor={b};'
                 f'let _=class_checked_divisor;{result}}}')
     if isinstance(operator, ast.Mod):
         result = f'if {adjustment}{{{remainder}.wrapping_add({literal})}}else{{{remainder}}}'
     else:
-        result = (f'let class_divisor_quotient=class_dividend.wrapping_div({literal});'
+        result = (f'let class_divisor_quotient={apply("wrapping_div")};'
                   f'if {adjustment}{{class_divisor_quotient.wrapping_sub(1)}}else{{class_divisor_quotient}}')
     if narrow:result=f'({result}) as NativeInt'
     return (f'{{let class_dividend={a};let class_checked_divisor={b};'
-            f'let _=class_checked_divisor;let {remainder}=class_dividend.wrapping_rem({literal});{result}}}')
+            f'let _=class_checked_divisor;let {remainder}={apply("wrapping_rem")};{result}}}')
 
 
 def frame(emitter, operator, left, right, node, wanted):

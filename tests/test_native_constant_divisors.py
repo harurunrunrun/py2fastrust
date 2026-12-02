@@ -67,6 +67,27 @@ class ConstantDivisorExecution(unittest.TestCase):
                      ' return calculate()\n'
                      'print(outer(int(input())))\n', ('0\n', '1\n'))
 
+    def test_i128_constant_divisors_across_the_64_bit_boundary(self):
+        # A dividend that fits 64 bits uses the 64-bit operation; others keep 128 bits.
+        program = ('M = 998244353\nN = -7\nx = int(input())\n'
+                   'print(x % M, x // M, x % N, x // N, (x * 3) % M, (x - 5) // M)\n')
+        inputs = [f'{value}\n' for value in (0, 5, -5, (1 << 63) - 1, -(1 << 63), 1 << 63, -(1 << 63) - 1,
+                                              (1 << 100) + 12345, -(1 << 110) - 7, 998244353 * 7)]
+        import sys
+        with tempfile.TemporaryDirectory(prefix='pytors-divisor-i128-') as directory:
+            result = transpile(program, TranspileOptions(arithmetic="python", integer='i128', license='none'))
+            self.assertTrue(result.success, result.diagnostics)
+            rust = Path(directory) / 'boundary.rs'
+            rust.write_text(result.rust_source)
+            binary = Path(directory) / 'boundary'
+            build = subprocess.run(['rustc', '--edition=2021', '-O', str(rust), '-o', str(binary)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            for data in inputs:
+                with self.subTest(data=data):
+                    expected = subprocess.run([sys.executable, '-c', program], input=data, capture_output=True, text=True, timeout=10)
+                    actual = subprocess.run([str(binary)], input=data, capture_output=True, text=True, timeout=10)
+                    self.assertEqual((actual.stdout, actual.returncode), (expected.stdout, expected.returncode), actual.stderr)
+
     def test_signed_minimum_and_width_normalized_divisors(self):
         inputs = tuple(f'{value}\n' for value in (-(1<<127), -(1<<63), -1, 0, (1<<127)+1))
         with tempfile.TemporaryDirectory(prefix='pytors-divisor-width-') as directory:

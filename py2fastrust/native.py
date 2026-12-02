@@ -195,9 +195,35 @@ def _string(value):
 from .native_error_support import RUNTIME as _ERROR_HELPERS
 
 _HELPERS = _ERROR_HELPERS + r'''
+thread_local! {
+    static NATIVE_DIVISORS: std::cell::Cell<[(u64, u64); 2]> = const { std::cell::Cell::new([(0, 0); 2]) };
+}
+// Quotient of non-negative 64-bit values by Barrett reduction. The reciprocal
+// floor((2^64-1)/b) of the last two divisors is cached, so repeated division by
+// one runtime modulus costs a wide multiplication instead of a division.
+#[inline]
+fn native_fast_quotient(a: u64, b: u64) -> u64 {
+    NATIVE_DIVISORS.with(|cache| {
+        let mut entries = cache.get();
+        let magic = if entries[0].0 == b { entries[0].1 }
+            else if entries[1].0 == b { entries.swap(0, 1); cache.set(entries); entries[0].1 }
+            else { let magic = u64::MAX / b; entries[1] = entries[0]; entries[0] = (b, magic); cache.set(entries); magic };
+        // The estimate never exceeds a/b and is below it by at most three.
+        let mut quotient = ((a as u128 * magic as u128) >> 64) as u64;
+        let mut remainder = a - quotient * b;
+        while remainder >= b { quotient += 1; remainder -= b; }
+        quotient
+    })
+}
 #[inline]
 fn native_divmod(a: NativeInt, b: NativeInt) -> Result<(NativeInt, NativeInt), String> {
     if b == 0 { return Err("ZeroDivisionError: division by zero".into()); }
+    if a >= 0 && b > 0 && (NativeInt::BITS == 64 || ((a | b) as u128) >> 64 == 0) {
+        // Floor and truncating division agree for non-negative operands.
+        let (x, y) = (a as u64, b as u64);
+        let quotient = native_fast_quotient(x, y);
+        return Ok((quotient as NativeInt, (x - quotient * y) as NativeInt));
+    }
     if a == NativeInt::MIN && b == -1 { return Ok((NativeInt::MIN, 0)); }
     if NativeInt::BITS > 64 {
         // Wide division is a library call; operands that fit in i64 use one
