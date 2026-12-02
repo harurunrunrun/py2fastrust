@@ -44,8 +44,62 @@ def shared_tuple_storage(analysis,unit=None):
                and isinstance(node.targets[0],(ast.Tuple,ast.List))and len(node.targets[0].elts)==len(node.value.elts)
                and all(item(part)for part in(*node.targets[0].elts,*node.value.elts))):
                 parallel.add(unit.ordinal(node.value))
+    parallel|=moved_tuples(unit)
     return any(isinstance(kind,(TupleType,TupleSequenceType))and _mutable_list(kind)and frame_storable(kind)
                for facts in analysis.scopes.values()for site,kind in facts.expressions.items()if site not in parallel)
+
+
+def moved_tuples(unit):
+    """Tuple sites whose list payloads move instead of being shared.
+
+    `return a, b` of distinct plain locals ends the frame that owns the lists,
+    so moving them keeps their identity. A call of a module function whose
+    result is unpacked at once into names, `x, y = f()`, receives such a tuple
+    and never exposes it. Any other tuple site producing lists stays shared.
+    """
+    import ast
+    if unit is None:return frozenset()
+    cached=getattr(unit,'_native_moved_tuples',None)
+    if cached is not None:return cached
+    found=set()
+    def own(function):
+        stack=list(function.body)
+        while stack:
+            node=stack.pop()
+            if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda)):continue
+            yield node
+            stack.extend(ast.iter_child_nodes(node))
+    nested=(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda,ast.Yield,ast.YieldFrom,ast.Await)
+    functions={}
+    for function in ast.walk(unit.tree):
+        if not isinstance(function,ast.FunctionDef):continue
+        body=[node for statement in function.body for node in ast.walk(statement)]
+        if any(isinstance(node,nested)for node in body):continue
+        if any(isinstance(node,ast.Try)and node.finalbody or isinstance(node,(ast.Global,ast.Nonlocal))for node in body):continue
+        try:symbols={symbol.name:symbol for symbol in unit.scope_for(function).symbols}
+        except (KeyError,AttributeError):continue
+        def plain(name):
+            symbol=symbols.get(name)
+            return symbol is not None and symbol.has('local')and not any(symbol.has(flag)for flag in('parameter','global','nonlocal','free','cell'))
+        for node in own(function):
+            if(isinstance(node,ast.Return)and isinstance(node.value,ast.Tuple)and node.value.elts
+               and all(isinstance(item,ast.Name)for item in node.value.elts)
+               and len({item.id for item in node.value.elts})==len(node.value.elts)
+               and all(plain(item.id)for item in node.value.elts)):
+                found.add(unit.ordinal(node.value))
+        if function in unit.tree.body:functions[function.name]=function
+    stored={node.id for node in ast.walk(unit.tree)if isinstance(node,ast.Name)and not isinstance(node.ctx,ast.Load)}
+    defined=[node.name for node in ast.walk(unit.tree)if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef))]
+    for node in ast.walk(unit.tree):
+        if(isinstance(node,ast.Assign)and len(node.targets)==1 and isinstance(node.targets[0],(ast.Tuple,ast.List))
+           and all(isinstance(item,ast.Name)for item in node.targets[0].elts)
+           and isinstance(node.value,ast.Call)and isinstance(node.value.func,ast.Name)
+           and node.value.func.id in functions and node.value.func.id not in stored and defined.count(node.value.func.id)==1):
+            found.add(unit.ordinal(node.value))
+    found=frozenset(found)
+    try:object.__setattr__(unit,'_native_moved_tuples',found)
+    except (AttributeError,TypeError):pass
+    return found
 
 
 def mapping_handles(unit,analysis):

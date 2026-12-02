@@ -199,6 +199,27 @@ def tuple_repr(generator,value):
     return "{"+" ".join(lines)+"}"
 
 
+def _moved_fields(generator,node,environment,values):
+    # A returned tuple of distinct plain local lists moves them out of the
+    # ending frame (see native_class_capabilities.moved_tuples).
+    from .native_class_capabilities import moved_tuples
+    from .native_types import immutable
+    from .native_nested_lists import SharedListType
+    unit=getattr(generator,'source_unit',None)
+    try:
+        if unit is None or unit.ordinal(node) not in moved_tuples(unit):return None
+    except KeyError:return None
+    fields=[]
+    for item,value in zip(node.elts,values):
+        if immutable(value.kind):
+            fields.append(value.code);continue
+        binding=environment.get(item.id)
+        if not isinstance(binding,_Binding) or binding.kind!=value.kind or isinstance(value.kind,SharedListType):return None
+        if not (isinstance(value.kind,str) and value.kind.startswith('list_')):return None
+        fields.append(f"std::mem::take(&mut {binding.slot})")
+    return fields
+
+
 def try_expression(generator,node,environment):
     from .native_tuple_sequences import try_expression as sequence_expression
     sequence=sequence_expression(generator,node,environment)
@@ -207,6 +228,10 @@ def try_expression(generator,node,environment):
         values=[generator.expression(value,environment) for value in node.elts]
         from .native_types import immutable
         if any(not immutable(value.kind) for value in values):
+            moved=_moved_fields(generator,node,environment,values)
+            if moved is not None:
+                kind=TupleType(tuple(value.kind for value in values));_mark(generator,kind)
+                return _Expression(tuple_code(moved),kind,length=len(values))
             raise _Unsupported("this tuple payload needs value/identity or mutable-alias handling beyond the registered native scalar tuple fields; the required tuple storage/protocol adapter is not implemented",node=node,operation="tuple allocation",types=(("tuple",TupleType(tuple(value.kind for value in values))),),proof="tuple payload value and identity semantics")
         kind=TupleType(tuple(value.kind for value in values));_mark(generator,kind)
         # Each field becomes a by-value Rust operand before the outer tuple

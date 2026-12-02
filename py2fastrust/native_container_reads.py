@@ -28,6 +28,9 @@ def capture(g, node, value, environment):
     name=binding_name(g,node)
     if name is not None:
         binding = environment.get(name)
+        if binding is None and name in getattr(g, "implicit_bindings", {}) and g.module_read(node):
+            # Module data read by a function is an implicit argument slot.
+            binding = g.implicit_bindings[name]
         if not isinstance(binding, _Binding):
             raise _Unsupported("the container name has no resolved native storage binding; its identity cannot be captured before later argument effects",node=node,types=(("container",value.kind),),proof="stable container binding and argument evaluation order")
         if isinstance(binding.info, _MaybeInfo):

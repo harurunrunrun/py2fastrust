@@ -1,4 +1,5 @@
 """Consume solved semantic facts at native allocations and CFG headers."""
+import ast
 from functools import wraps
 
 from .native_types import (ListType,SharedListType,TupleType,EmptyType,EMPTY,immutable,rust_type,
@@ -233,11 +234,19 @@ def loop_header(g,node,environment):
         from .native_constraints import target_names
         live-=target_names(loop.data)
     header=g.after_loop(environment);initializers=[];initialized=set()
+    # A name the loop never rebinds keeps its incoming binding; the merged
+    # program-wide fact can name another specialization's storage for it.
+    rebound={child.id for part in (node.body,node.orelse) for statement in part for child in ast.walk(statement)
+             if isinstance(child,ast.Name) and not isinstance(child.ctx,ast.Load)}
+    rebound|={name for child in ast.walk(node) if isinstance(child,(ast.Global,ast.Nonlocal)) for name in child.names}
+    if isinstance(node,ast.While):
+        rebound|={child.id for child in ast.walk(node.test) if isinstance(child,ast.Name) and not isinstance(child.ctx,ast.Load)}
     for name in sorted(live):
         fact=state.get(name)
         if fact is None:continue
         old=environment.get(name)
         if old is not None and not isinstance(old,_Binding):continue
+        if isinstance(old,_Binding) and name not in rebound:continue
         # Module data passed as an implicit argument keeps its parameter binding.
         if old is None and name in getattr(g,"implicit_bindings",{}):continue
         if fact.kind is None:
