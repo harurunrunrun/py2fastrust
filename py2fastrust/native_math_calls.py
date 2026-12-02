@@ -383,7 +383,7 @@ fn native_math_log_integer(value:&Int,operation:u8)->Result<f64,String>{
 # that can overflow, otherwise a domain error. Functions Rust implements
 # itself are called from the platform libm, as CPython does.
 UNARY_HELPERS=r'''
-extern "C" {
+unsafe extern "C" {
     fn asinh(value:f64)->f64;
     fn acosh(value:f64)->f64;
     fn atanh(value:f64)->f64;
