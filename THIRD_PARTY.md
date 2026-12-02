@@ -1,8 +1,11 @@
 The sources under `py2fastrust/vendor/ac_library_python/` come from
 [ac-library-python](https://github.com/not522/ac-library-python), pinned to
 commit `27fdbb71cd0d566bdeb12746db59c9d908c6b5d5`. Its CC0-1.0 license is retained
-in that directory. `UPSTREAM.json` records each original Git blob identifier;
-the bundled source bytes are unchanged. These sources are parsed as compiler
+in that directory. `UPSTREAM.json` records the Git blob identifier of each
+bundled file. The bytes match upstream except for the files listed under
+`patches`, which also record the upstream blob and the change. `convolution.py`
+fills its root-of-unity tables one entry further, as the C++ AtCoder Library
+does, so transforms of the largest supported size are correct. These sources are parsed as compiler
 inputs and are also packaged for the browser converter.
 
 The bundled `py2fastrust/stdlib/heapq.py` and `bisect.py` are adapted from

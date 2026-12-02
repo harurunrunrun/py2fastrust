@@ -108,4 +108,9 @@ class ACLResolutionTests(unittest.TestCase):
         for name,wanted in manifest['files'].items():
             data=root.joinpath(*name.split('/')).read_bytes()
             self.assertEqual(hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest(),wanted,name)
+        # Each local fix names the upstream blob it replaces and its reason.
+        self.assertEqual(set(manifest['patches']),{'atcoder/convolution.py'})
+        for name,patch in manifest['patches'].items():
+            self.assertNotEqual(patch['upstream_blob'],manifest['files'][name])
+            self.assertTrue(patch['change'])
         self.assertTrue(root.joinpath('LICENSE').read_text().startswith('CC0 1.0 Universal'))
