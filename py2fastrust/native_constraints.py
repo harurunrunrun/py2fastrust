@@ -622,13 +622,40 @@ class Solver:
             self.insert(receiver,"key",index);self.insert(receiver,"value",item)
         if categories&{"list","deque"}:self.insert(receiver,"element",item)
 
-    def assign(self,target,item,state,context=None):
+    def dead_move(self,site):
+        """The source name of `target = source` when no later read observes it."""
+        dead=self.__dict__.get("_dead_moves")
+        if dead is None:
+            from .native_dead_moves import dead_sources
+            dead=self._dead_moves=dead_sources(self.graph.unit.tree)
+        node=self.graph.nodes.get(site)
+        return node.value.id if node is not None and id(node)in dead else None
+
+    def fresh_sites(self,site):
+        """Sites inside an assigned value that allocate a new object right there.
+
+        One allocation site stands for the lists of every evaluation; a list
+        the value expression itself creates is new at run time, so a name
+        still holding an earlier list from that site is not an alias of it."""
+        sites=self.__dict__.get("_site_ids")
+        if sites is None:sites=self._site_ids={id(node):key for key,node in self.graph.nodes.items()}
+        node=self.graph.nodes.get(site)
+        if not isinstance(node,ast.Assign)or len(node.targets)!=1 or not isinstance(node.targets[0],ast.Name):return frozenset()
+        if any(isinstance(child,(ast.NamedExpr,ast.Lambda,ast.Yield,ast.YieldFrom,ast.Await))for child in ast.walk(node.value)):return frozenset()
+        return frozenset(sites[id(child)]for child in ast.walk(node.value)if id(child)in sites)
+
+    def assign(self,target,item,state,context=None,moved=None,fresh=frozenset()):
         if target[0]=="name":
             self.retain_iteration(state.get(target[1],BOTTOM))
             incoming={part for part in self.provenance(item).alternatives if isinstance(part,Allocation)and part.category=="list"}
+            own=self.allocation_context(context)
+            if incoming and fresh and all(part.site==(own,part.site[1])and part.site[1]in fresh for part in incoming):
+                incoming=set()
             if incoming:
                 for name,other in state.items():
-                    if name!=target[1]:self.alias_references.update(incoming&self.provenance(other).alternatives)
+                    # A dead source name hands its list over; it is never
+                    # read again, so the two names cannot observe each other.
+                    if name!=target[1]and name!=moved:self.alias_references.update(incoming&self.provenance(other).alternatives)
             state[target[1]]=item
         elif target[0]=="unpack":
             fields=None
@@ -1115,6 +1142,8 @@ class Solver:
             op,args=operation.operation,operation.operands
             if op=="assign":
                 item=(yield evaluate(args[0]))
+                moved=self.dead_move(operation.site)
+                fresh=self.fresh_sites(operation.site)
                 for target in operation.data:
                     if target[0]=="index":
                         receiver=(yield evaluate(target[1]));index=(yield evaluate(target[2]))
@@ -1126,7 +1155,7 @@ class Solver:
                         self.store_index(receiver,index,item,context)
                     elif target[0]=="attribute":
                         (yield evaluate(target[1]));self.iteration_access.unknown()
-                    else:self.assign(target,item,state,context)
+                    else:self.assign(target,item,state,context,moved=moved,fresh=fresh)
             elif op=="augment":
                 target,operator=operation.data
                 if target[0]=="index":

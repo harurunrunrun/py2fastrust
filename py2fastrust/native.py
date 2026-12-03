@@ -842,6 +842,11 @@ class _Generator:
         except CallBindingError:
             raise _Unsupported from None
         result=self.invoke_user_values(node,function,bound,environment,reference_node=node.func)
+        if not any(line.strip() for line in lines):
+            # Bound inside the block so its temporaries still end here; a bare
+            # `{ call }` argument draws rustc's unused_braces lint.
+            name=self.temporary()
+            return _Expression(f"{{ let {name} = {result.code}; {name} }}", result.kind)
         return _Expression("{ " + " ".join(lines) + f" {result.code} }}", result.kind)
 
     def invoke_user_values(self,node,function,bound,environment,*,reference_node):
@@ -1726,6 +1731,9 @@ class _Generator:
             if not all(isinstance(target, ast.Name) and target.id not in self.iterating_lists for target in node.targets):
                 raise _Unsupported
             from .native_types import reference_cloneable
+            if not reference_cloneable(value.kind) and not value.owned and len(node.targets) == 1:
+                from .native_dead_moves import moved_value
+                value = moved_value(self, node, environment, value) or value
             if not reference_cloneable(value.kind) and (not value.owned or len(node.targets) != 1):
                 raise _Unsupported("these names would share one mutable container, but the selected storage requires a proved unique owner; alias-preserving shared mutable storage is not implemented for this assignment",node=node,types=(("value",value.kind),),proof="mutable alias identity and lifetime")
             name = self.temporary()
