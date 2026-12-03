@@ -20,6 +20,13 @@ def analyze(provider,plan,node,kind,arguments,positional,keywords,environment,*,
         raise ClassUnsupported(node,'captured NamedTuple factories require their nominal tuple constructor ABI; this source-class callback adapter only implements ordinary instance allocation',proof='captured nominal tuple construction')
     constructor=owner.methods.get('__init__')
     failure=None
+    from .native_dataclasses import record_of,analyze_construct
+    if constructor is None and record_of(model,owner)is not None:
+        _,failure=analyze_construct(model,plan,node,owner,arguments,positional,keywords,environment,identity)
+        if failure:return ConstructorSite(owner,Cell(EMPTY),failure)
+        owner.used=True
+        result=model.cell(plan,node,'object',(model.class_key(owner),),identity=('captured_constructor',owner.index,identity))
+        return ConstructorSite(owner,result)
     if constructor is not None:
         try:constructor.signature.plan(arguments,implicit_count=1,allow_variadic=True)
         except CallBindingError as error:
@@ -43,7 +50,11 @@ def analyze_invalid_direct(model,plan,node,owner,reference,arguments,positional,
     """Invalid direct bindings still evaluate each captured explicit operand."""
     from .call_semantics import CallBindingError
     constructor=owner.methods.get('__init__')
-    if constructor is None:
+    from .native_dataclasses import record_of
+    if constructor is None and record_of(model,owner)is not None:
+        # The generated __init__ binds through the captured constructor ABI.
+        invalid=True
+    elif constructor is None:
         invalid=bool(positional or keywords)
     else:
         try:constructor.signature.plan(arguments,implicit_count=1,allow_variadic=True)
@@ -66,6 +77,8 @@ def emit(emitter,node,site,reference,positional,keywords,wanted,*,source_call_lo
         return emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+_string(site.error)+'.to_owned())',node)
     constructor=owner.methods.get('__init__')
     values=[]
+    from .native_dataclasses import record_of,emit_values as dataclass_values
+    if constructor is None and record_of(emitter.model,owner)is not None:values=dataclass_values(emitter,node,owner,positional,keywords)
     if constructor is not None:
         default_emitter=emitter.model.emitter(constructor)
         from .native_variadic import pack_emission

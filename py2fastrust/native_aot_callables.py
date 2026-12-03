@@ -284,7 +284,7 @@ class CallableCells:
             if name in self.model.classes and self.model.module_owner(self.owner(plan,function)):return False
             current=environment.get(name)
             if current is None:current=self.model.lexical.read(plan,function,environment)
-            if current is not None and current.root().tag in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text"}:
+            if current is not None and current.root().tag in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text","write_error","flush_error"}:
                 # These captured standard-stream methods already have a
                 # canonical intrinsic call adapter and typed read result.
                 return False
@@ -486,6 +486,16 @@ def analyze_values(provider,plan,node,callee,arguments,positional,keywords,envir
         from .native_list_method_callables import is_method as is_list_method,analyze_call as analyze_list_method
         if is_list_method(branch):
             record=analyze_list_method(self.model,plan,node,branch,positional,keywords)
+            site.mapping_methods[branch]=record
+            if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
+        from .native_list_bound_methods import is_method as is_list_bound_method,analyze_call as analyze_list_bound_method
+        if is_list_bound_method(branch):
+            record=analyze_list_bound_method(self.model,plan,node,branch,positional,keywords,environment)
+            site.mapping_methods[branch]=record
+            if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
+        from .native_random_method_callables import is_method as is_random_method,analyze_call as analyze_random_method
+        if is_random_method(branch):
+            record=analyze_random_method(self.model,plan,node,branch,arguments,positional,keywords)
             site.mapping_methods[branch]=record
             if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
         if getattr(branch,'_native_exception_class',False):
@@ -709,6 +719,10 @@ def emit_values(emitter,node,site,callee,positional,keywords,wanted,*,source_cal
         if is_method(kind):return emit_call(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
         from .native_list_method_callables import is_method as is_list_method,emit_call as emit_list_method
         if is_list_method(kind):return emit_list_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
+        from .native_list_bound_methods import is_method as is_list_bound_method,emit_call as emit_list_bound_method
+        if is_list_bound_method(kind):return emit_list_bound_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
+        from .native_random_method_callables import is_method as is_random_method,emit_call as emit_random_method
+        if is_random_method(kind):return emit_random_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
         from .native_itemgetter import is_item_getter,emit_call as emit_item_getter
         if is_item_getter(kind):return emit_item_getter(emitter,node,kind,site.item_getters[kind],positional,keywords,wanted).code
         if getattr(kind,'_native_exception_class',False):

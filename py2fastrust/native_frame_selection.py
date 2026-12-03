@@ -288,6 +288,8 @@ def select_frames(unit,*,integer="i64"):
     if heap_selection_requires_frames(analysis):reasons+=("bounded native heap selections",)
     from .native_numeric_keys import requires_frames as numeric_key_frames
     if numeric_key_frames(unit,analysis):reasons+=('exact numeric hash key protocols',)
+    from .native_class_tuple_concat import requires_frames as tuple_concat_frames
+    if tuple_concat_frames(unit,analysis):reasons+=('tuple concatenation and repetition',)
     from .native_float_identity import requires_frames as float_identity_frames
     if float_identity_frames(unit,analysis):reasons+=('typed float container identity',)
     from .native_float_constructor import requires_frames as float_requires_frames

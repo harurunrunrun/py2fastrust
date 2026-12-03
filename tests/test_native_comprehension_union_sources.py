@@ -25,6 +25,21 @@ CASES={'empty_variable_tuple': 'def collect(source):return [x+1 for x in source]
                                'def collect(source):return [x+1 for x in source]\n'
                                'print(collect([1,2]))\n'
                                'print(collect(None))\n',
+ 'nullable_attribute_rows': 'class S:\n'
+                            ' def __init__(self,g):self.g=g\n'
+                            'def rows(n):\n'
+                            ' return [[str(i)]*2 for i in range(n)]\n'
+                            'def main():\n'
+                            ' best=None\n'
+                            ' for i in range(3):\n'
+                            '  grid=rows(i)\n'
+                            '  if i==1:best=[r[:] for r in grid]\n'
+                            ' print([\'\'.join(r) for r in S(best).g])\n'
+                            ' late=None\n'
+                            ' for i in range(3):\n'
+                            '  if i==5:late=rows(i)\n'
+                            ' print([\'\'.join(r) for r in S(late).g])\n'
+                            'main()\n',
  'original_varargs_list': 'def collect(source):\n'
                           ' return [x+1 for x in source]\n'
                           'def f(*args):return collect(args)\n'
@@ -42,7 +57,7 @@ class ComprehensionUnionSourceTests(unittest.TestCase):
             with self.subTest(name=name):self.check(name)
 
     def test_error_empty_source_and_shared_mutable_payloads(self):
-        for name in ('nullable_noniterable_error','live_list_union_alias','empty_variable_tuple'):
+        for name in ('nullable_noniterable_error','nullable_attribute_rows','live_list_union_alias','empty_variable_tuple'):
             with self.subTest(name=name):self.check(name)
 
 if __name__=='__main__':unittest.main()

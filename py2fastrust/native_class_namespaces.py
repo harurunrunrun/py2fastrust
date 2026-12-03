@@ -96,6 +96,8 @@ class ClassNamespaces:
             owner=self.model.classes[kind.name]
             member=self.lookup(owner,self.model.resolved_name(plan,node))
             if member is None:continue
+            from .native_dataclasses import instance_field
+            if instance_field(self.model,owner,member):continue
             pending=member.descriptor=='pending'or member.descriptor=='property'and not hasattr(member,'property_cell')
             pending|=member.plan is None and shape(self.field(member,node))is None
             if pending:
@@ -226,6 +228,8 @@ class ClassNamespaces:
             from .native_class_inheritance import prepare_base
             if not prepare_base(self.model,plan,node,environment):
                 self.named_tuples.prepare_definition(plan,node,environment)
+            from .native_dataclasses import prepare_definition as prepare_dataclass
+            prepare_dataclass(self.model,plan,node,environment)
             return
         if plan.class_body is None or not isinstance(node,ast.FunctionDef):return
         from .native_class_descriptors import prepare_definition
@@ -235,7 +239,8 @@ class ClassNamespaces:
     def emit_prepare_definition(self,emitter,node):
         if isinstance(node,ast.ClassDef):
             from .native_class_inheritance import emit_base
-            return emit_base(emitter,node)or self.named_tuples.emit_prepare_definition(emitter,node)
+            from .native_dataclasses import emit_prepare_definition as emit_dataclass
+            return (emit_base(emitter,node)or self.named_tuples.emit_prepare_definition(emitter,node))+emit_dataclass(emitter,node)
         if emitter.plan.class_body is None or not isinstance(node,ast.FunctionDef):return ""
         from .native_class_descriptors import emit_prepare_definition
         member=self.member(emitter.plan.class_body,self.model.resolved_name(emitter.plan,node))
@@ -272,6 +277,8 @@ class ClassNamespaces:
             owner=self.model.classes[receiver_kind.name]
             member=self.lookup(owner,self.model.resolved_name(plan,node))
             if member is None or member.plan is not None and member.descriptor=="function":return None
+            from .native_dataclasses import instance_field
+            if instance_field(self.model,owner,member):return None
             self.check_metadata(member,node)
             if member.plan is not None:
                 self.observe_method(member,node)
@@ -303,6 +310,8 @@ class ClassNamespaces:
         for choice in choices:
             member=self.member(self.owners[choice.definition],self.model.resolved_name(plan,node))
             self.named_tuples.class_member_guard(member.owner,member.name,node)
+            from .native_dataclasses import class_member_guard as dataclass_member_guard
+            dataclass_member_guard(self.model,member.owner,member.name,node)
             if getattr(member,'source_binding_deleted',False):
                 from .native_classes import ClassUnsupported
                 raise ClassUnsupported(node,'class function attribute '+repr(member.name)+' is deleted during class publication; reading that removed function slot through its class reference is not implemented',proof='deleted class function attribute lookup')
@@ -332,6 +341,8 @@ class ClassNamespaces:
             if any(isinstance(kind,PropertyType)for kind in alternatives(shape(self.field(member,node))))or any(isinstance(kind,PropertyType)for kind in alternatives(shape(value))):
                 raise ClassUnsupported(node,'replacing a property through a class reference requires mutable descriptor-slot publication and instance lookup invalidation; that property replacement protocol is not implemented',proof='mutable property class-slot lookup')
             self.named_tuples.class_member_guard(member.owner,member.name,node,writing=True)
+            from .native_dataclasses import class_member_guard as dataclass_member_guard
+            dataclass_member_guard(self.model,member.owner,member.name,node)
             self.check_metadata(member,node)
             if member.plan is not None:
                 if member.descriptor!='function'or self.special_name(member.name):
@@ -382,6 +393,8 @@ class ClassNamespaces:
             if member.descriptor=='property'or any(isinstance(kind,PropertyType)for kind in alternatives(shape(self.field(member,node)))):
                 raise ClassUnsupported(node,'deleting a property class slot requires invalidating its data-descriptor and instance-dictionary lookup; mutable property presence is not implemented',proof='mutable property descriptor presence')
             self.named_tuples.class_member_guard(member.owner,member.name,node,writing=True)
+            from .native_dataclasses import class_member_guard as dataclass_member_guard
+            dataclass_member_guard(self.model,member.owner,member.name,node)
             self.check_metadata(member,node)
             if member.plan is not None:
                 raise ClassUnsupported(node,"deleting a class method requires updating runtime descriptor and instance lookup; that mutation protocol is not implemented",proof="mutable class method descriptor lookup")

@@ -145,7 +145,8 @@ fn native_string_extend(left:&mut NativeText,right:&str)->Result<(),String> {
     Ok(NativeText::from(result))
 }
 fn native_text_from_range(part:&str)->Result<NativeText,String> {
-    if part.len()<=4 {return Ok(NativeText::from(part));}
+    // Short parts are stored inline by the representation; no String detour.
+    if part.len()<=22 {return Ok(NativeText::from(part));}
     let mut result=String::new();
     result.try_reserve_exact(part.len()).map_err(|_|"MemoryError: string is too large".to_string())?;
     result.push_str(part);
@@ -197,7 +198,8 @@ fn class_string_get(value:&NativeText,index:&NativeInt)->Result<NativeText,Strin
     Ok(NativeText::from(result))
 }
 fn native_text_from_range(part:&str)->Result<NativeText,String> {
-    if part.len()<=4 {return Ok(NativeText::from(part));}
+    // Short parts are stored inline by the representation; no String detour.
+    if part.len()<=22 {return Ok(NativeText::from(part));}
     let mut result=String::new();
     result.try_reserve_exact(part.len()).map_err(|_|"MemoryError: string is too large".to_string())?;
     result.push_str(part);

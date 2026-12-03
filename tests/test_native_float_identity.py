@@ -437,6 +437,36 @@ class FloatIdentityExecutionTests(unittest.TestCase):
         source,inputs=CASES[name]
         execution.HeapExecutionTests.compare(self,source,inputs)
 
+    def test_extrema_of_float_tuples(self):
+        # Items compare by identity first, so one NaN object equals itself.
+        source='''def main():
+    cands = []
+    for i in range(4):
+        cands.append((i * 0.5 - 1, i, 3 - i))
+    print(max(cands), min(cands))
+    nan = float("nan")
+    t = (nan, 1)
+    print(max([t, (nan, 2)]), max([t, t]), min((0.5, 2), (0.5, 1), key=lambda p: (p[1], p[0])))
+main()
+'''
+        execution.HeapExecutionTests.compare(self,source,('',))
+
+    def test_random_floats_in_sorted_tuples(self):
+        # random() makes the float objects that the sorted tuples retain.
+        source='''import random
+rng = random.Random(5)
+NOISE = 2.0
+def f():
+    cand = []
+    for d in range(4):
+        cand.append((d + rng.random() * NOISE, d))
+    cand.sort(reverse=True)
+    x = rng.random()
+    return cand, x, x == x, [x] == [x]
+print(f())
+'''
+        execution.HeapExecutionTests.compare(self,source,('',))
+
     def test_original_list_float_sort_boundary(self):
         self.check('original_list_float_sort_boundary')
 

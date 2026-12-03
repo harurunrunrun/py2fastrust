@@ -15,7 +15,12 @@ SIGNATURES={
  'randint':FunctionSignature.declaration(('self','a','b')),
  'shuffle':FunctionSignature.declaration(('self','x')),
  'sample':FunctionSignature.declaration(('self','population','k','counts'),default_names=('counts',)),
+ 'uniform':FunctionSignature.declaration(('self','a','b')),
+ 'expovariate':FunctionSignature.declaration(('self','lambd'),default_names=('lambd',)),
+ 'gauss':FunctionSignature.declaration(('self','mu','sigma'),default_names=('mu','sigma')),
+ 'choices':FunctionSignature.declaration(('self','population','weights'),keyword_only=('cum_weights','k'),default_names=('weights','cum_weights','k')),
 }
+NUMBERS=frozenset({'int','bool','int_bool','float'})
 C_FUNCTIONS=frozenset({'random','getrandbits'})
 PRIMITIVE=frozenset({'int','bool','int_bool','float','none','str','bytes'})
 
@@ -33,7 +38,7 @@ class RandomType:
 
 
 RANDOM=RandomType()
-METHODS=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','sample'})
+METHODS=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','sample','uniform','gauss','choices','expovariate'})
 GLOBAL_STREAM='&class_random_global()'
 
 
@@ -50,7 +55,9 @@ def binding(name,positional,keywords,metadata):
         if name=='random'and count:return 'TypeError: Random.random() takes no arguments ('+str(count)+' given)'
         if name=='getrandbits'and count!=1:return 'TypeError: Random.getrandbits() takes exactly one argument ('+str(count)+' given)'
         return None
-    try:SIGNATURES[name].bind([None]+positional,keywords,{'a':None,'x':None,'version':None,'stop':None,'step':None,'counts':None})
+    pairs=tuple(keywords.items())if isinstance(keywords,dict)else keywords
+    try:SIGNATURES[name].bind([None]+positional,pairs,{'a':None,'x':None,'version':None,'stop':None,'step':None,'counts':None,
+                                                          'mu':None,'sigma':None,'lambd':None,'weights':None,'cum_weights':None,'k':None})
     except CallBindingError as error:
         from .native_aot_callables import binding_error
         target=SimpleNamespace(signature=SIGNATURES[name],qualified_name='Random.'+name,node=metadata)
@@ -62,12 +69,16 @@ def arguments(name,positional,keywords,*,emitter=None):
     if name in C_FUNCTIONS:return positional
     if emitter is None:
         from .native_classes import Cell
-        none=Cell('none');integer=Cell('int')
+        none=Cell('none');integer=Cell('int');real=lambda value:Cell('float')
     else:
         from .native_classes import Expression
         none=Expression('()','none');integer=Expression(emitter.literal(1),'int')
-    defaults={'a':none,'x':none,'version':integer if emitter is None else Expression(emitter.literal(2),'int'),'stop':none,'step':integer,'counts':none}
-    return SIGNATURES[name].bind([none]+positional,keywords,defaults).by_name
+        from .native_float_identity import literal
+        real=lambda value:Expression(literal(emitter,repr(value)+'_f64',value,None),'float')
+    defaults={'a':none,'x':none,'version':integer if emitter is None else Expression(emitter.literal(2),'int'),'stop':none,'step':integer,'counts':none,
+              'mu':real(0.0),'sigma':real(1.0),'lambd':real(1.0),'weights':none,'cum_weights':none,'k':integer}
+    pairs=tuple(keywords.items())if isinstance(keywords,dict)else keywords
+    return SIGNATURES[name].bind([none]+positional,pairs,defaults).by_name
 
 
 def supported_index(model,node,value,label):
@@ -80,7 +91,7 @@ def supported_index(model,node,value,label):
 
 
 class RandomAdapter:
-    NAMES=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','sample','Random'})
+    NAMES=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','sample','uniform','gauss','choices','expovariate','Random'})
     TYPES=frozenset({'Random'})
 
     @staticmethod
@@ -100,7 +111,7 @@ class RandomAdapter:
         from .native_arrays import array_kind
         name=identity.name;failure=binding(name,positional,keywords,metadata)
         if failure:return RandomCall(factory(EMPTY),failure)
-        return analyze_values(model,node,name,arguments(name,positional,keywords),factory)
+        return analyze_values(model,node,name,arguments(name,positional,keywords),factory,plan=plan)
 
     @staticmethod
     def emit(emitter,node,identity,record,positional,keywords):
@@ -109,7 +120,18 @@ class RandomAdapter:
         return emit_values(emitter,node,identity.name,record,values,GLOBAL_STREAM)
 
 
-def analyze_values(model,node,name,values,factory):
+def result_list(model,plan,node,population,element,factory):
+    """A fresh list allocation at this call whose items come from the population."""
+    if plan is None:return factory(ListType(element))
+    from .native_classes import Cell
+    item=Cell()
+    root=population.root()
+    if root.tag in {'list','tuple_sequence'}and len(root.args)==1:model.contribute(item,root.args[0],node)
+    else:model.contribute(item,model.cell_for_kind(element),node)
+    return model.cell(plan,node,'list',(item,))
+
+
+def analyze_values(model,node,name,values,factory,*,plan=None):
         from .native_classes import shape,ClassUnsupported
         from .native_arrays import array_kind
         model.native_random_required=True
@@ -135,6 +157,38 @@ def analyze_values(model,node,name,values,factory):
                 if domain(kind)=='object':raise ClassUnsupported(node,'random.seed() with a source instance needs its Python seed-type validation and possible custom version comparison; this seed object protocol is not implemented',proof='native random seed object validation')
             if any(kind is not None and kind not in PRIMITIVE for kind in alternatives(shape(values['version']))):
                 raise ClassUnsupported(node,'random.seed(version=...) needs a custom equality protocol for this version value; only sealed primitive version comparisons are implemented',proof='random seed version comparison effects')
+        elif name in {'uniform','gauss','expovariate'}:
+            for label in(('a','b')if name=='uniform'else('lambd',)if name=='expovariate'else('mu','sigma')):
+                for kind in alternatives(shape(values[label])):
+                    if kind is None or kind in NUMBERS:continue
+                    raise ClassUnsupported(node,'Random.'+name+'() with a '+str(kind)+' argument needs its numeric protocol; int and float arguments are implemented',types=((label,kind),),proof='native random real arguments')
+        elif name=='choices':
+            from .native_types import TupleSequenceType
+            supported_index(model,node,values['k'],'sample size')
+            population=shape(values['population'])
+            if not model.final and(population is None or None in alternatives(population)):return RandomCall(factory(EMPTY))
+            elements=[]
+            from .native_types import TupleType
+            from .native_classes import domain
+            for kind in alternatives(population):
+                if isinstance(kind,(ListType,TupleSequenceType)):elements.append(EMPTY if kind.element is None else kind.element)
+                elif isinstance(kind,TupleType):elements.extend(kind.fields)
+                elif domain(kind)=='range'and model.integer!='bigint':elements.append('int')
+                else:
+                    raise ClassUnsupported(node,'random.choices() needs indexed access for this population; native lists and tuples are implemented',types=(('population',kind),),proof='native random choices population')
+            given=[]
+            for label in('weights','cum_weights'):
+                kinds=alternatives(shape(values[label]))
+                if all(kind=='none'for kind in kinds):continue
+                for kind in kinds:
+                    if kind is None:continue
+                    if not isinstance(kind,(ListType,TupleSequenceType))or not all(part is None or part in NUMBERS for part in alternatives(kind.element)):
+                        raise ClassUnsupported(node,'random.choices() weights need a native list or tuple of numbers',types=((label,kind),),proof='native random choices weights')
+                given.append(label)
+            from .native_types import union_type
+            result=result_list(model,plan,node,values['population'],union_type(*elements),factory)
+            if len(given)==2:return RandomCall(result,'TypeError: Cannot specify both weights and cumulative weights')
+            return RandomCall(result)
         elif name=='getrandbits':supported_index(model,node,values[0],'bit count')
         elif name=='randrange':
             supported_index(model,node,values['start'],'start')
@@ -158,12 +212,12 @@ def analyze_values(model,node,name,values,factory):
                 else:
                     raise ClassUnsupported(node,'random.sample() needs indexed access for this population; native ranges, lists and tuples are implemented',types=(('population',kind),),proof='native random sample population')
             from .native_types import union_type
-            return RandomCall(factory(ListType(union_type(*elements))))
+            return RandomCall(result_list(model,plan,node,values['population'],union_type(*elements),factory))
         elif name=='shuffle':
             kind=shape(values['x'])
             if kind is not None and not isinstance(kind,ListType)and not array_kind(kind):
                 raise ClassUnsupported(node,'random.shuffle() needs ordered mutable item access for this receiver; native standard lists and numeric arrays are implemented, but user/immutable sequence shuffle protocols are not',types=(('sequence',kind),),proof='native random mutable shuffle sequence')
-        return RandomCall(factory('float'if name=='random'else'int'if name in {'getrandbits','randrange','randint'}else'none'))
+        return RandomCall(factory('float'if name in {'random','uniform','gauss','expovariate'}else'int'if name in {'getrandbits','randrange','randint'}else'none'))
 
 
 def choice_element(kind):
@@ -206,7 +260,22 @@ def emit_values(emitter,node,name,record,values,stream):
                 if kind in {'int','bool','int_bool'}:return emitter.at('class_random_seed_integer('+stream+',&('+emitter.number(value)+'))',node)
                 return emitter.at('Err::<(),String>("TypeError: The only supported seed types are:\\nNone, int, float, str, bytes, and bytearray.".to_owned())',node)
             code=project(seed.kind,seed.code,seeded)if union_kind(seed.kind)else seeded(seed.kind,seed.code)
-        elif name=='random':code=emitter.at('class_random_float('+stream+')',node)
+        elif name=='random':
+            # Each call makes a new float object, retained as one under float identity.
+            from .native_float_identity import wrap
+            code=wrap(emitter,emitter.at('class_random_float('+stream+')',node),node)
+        elif name in {'uniform','gauss'}:
+            from .native_float_identity import wrap
+            first,second=(values['a'],values['b'])if name=='uniform'else(values['mu'],values['sigma'])
+            left,right=emitter.fresh(),emitter.fresh()
+            setup='let '+left+'='+real_value(emitter,node,first)+';let '+right+'='+real_value(emitter,node,second)+';'
+            code=wrap(emitter,'{'+setup+emitter.at('class_random_'+name+'('+stream+','+left+','+right+')',node)+'}',node)
+        elif name=='expovariate':
+            from .native_float_identity import wrap
+            rate=emitter.fresh()
+            setup='let '+rate+'='+real_value(emitter,node,values['lambd'])+';'
+            code=wrap(emitter,'{'+setup+emitter.at('class_random_expovariate('+stream+','+rate+')',node)+'}',node)
+        elif name=='choices':code=choices_value(emitter,node,values,wanted,stream)
         elif name=='getrandbits':code=emitter.at('class_random_bits('+stream+',&('+index_value(emitter,node,values[0])+'))',node)
         elif name=='randrange':code=range_value(emitter,node,values,stream)
         elif name=='randint':code=randint_value(emitter,node,values,stream)
@@ -253,8 +322,9 @@ def analyze_method(model,plan,node,owner,positional,keywords,environment):
         raise ClassUnsupported(node,'Random.'+name+'() with expanded arguments is not implemented',proof='expanded random method arguments')
     keywords=dict(keywords)
     factory=lambda kind:model.cell_for_kind(kind)
-    failure=binding(name,list(positional),keywords,node)
-    record=RandomCall(factory(EMPTY),failure)if failure else analyze_values(model,node,name,arguments(name,list(positional),keywords),factory)
+    from .call_semantics import normalize_call
+    failure=binding(name,list(positional),keywords,normalize_call(node))
+    record=RandomCall(factory(EMPTY),failure)if failure else analyze_values(model,node,name,arguments(name,list(positional),keywords),factory,plan=plan)
     if not hasattr(model,'native_random_methods'):model.native_random_methods={}
     model.native_random_methods[plan.index,id(node)]=record
     return model.remember(plan,node,record.result)
@@ -340,6 +410,60 @@ def shuffle_value(emitter,node,value,stream):
     elif isinstance(value.kind,ArrayType):target=value.code+'.0'
     else:raise ClassUnsupported(node,'random.shuffle() receiver storage is not a native mutable sequence',proof='native random shuffle storage')
     return emitter.at('class_random_shuffle('+stream+',&mut *('+target+').borrow_mut())',node)
+
+
+def real_value(emitter,node,value):
+    """The f64 of an int or float argument."""
+    from .native_classes import Expression
+    from .native_unions import union_kind,project
+    from .native_float_identity import raw
+    from .native_float_constructor import frame_value
+    if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:real_value(emitter,node,Expression(code,kind)))
+    return frame_value(emitter,raw(emitter,value),node)
+
+
+def weights_value(emitter,node,value):
+    """Option<Vec<f64>> of a weights argument (None when it is None)."""
+    from .native_classes import Expression
+    from .native_unions import union_kind,project
+    if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:weights_value(emitter,node,Expression(code,kind)))
+    if value.kind=='none':return 'None::<Vec<f64>>'
+    item=emitter.fresh();items=emitter.fresh()
+    each=real_value(emitter,node,Expression(item+'.clone()',value.kind.element))
+    borrowed='('+value.code+').borrow()'if isinstance(value.kind,ListType)else'('+value.code+').as_slice()'
+    return ('{let '+items+'='+borrowed+';let mut weights=Vec::<f64>::with_capacity('+items+'.len());'
+            'for '+item+' in '+items+'.iter(){weights.push('+each+');}Some(weights)}')
+
+
+def choices_value(emitter,node,values,wanted,stream):
+    """CPython's Random.choices: floor(random() * n), or bisect over cumulative weights."""
+    from .native_classes import Expression
+    from .native_unions import project,union_kind
+    count=emitter.fresh();weights=emitter.fresh();cumulative=emitter.fresh()
+    setup='let '+count+'='+index_value(emitter,node,values['k'])+';'
+    plain=all(kind=='none'for kind in alternatives(values['weights'].kind))
+    source=values['cum_weights']if plain else values['weights']
+    setup+='let '+weights+'='+weights_value(emitter,node,source)+';let '+cumulative+'='+('true'if plain else'false')+';'
+    from .native_types import TupleType,union_type
+    from .native_classes import domain
+    def chosen(kind,code):
+        items=emitter.fresh()
+        if domain(kind)=='range':
+            body=('{let '+items+'=&('+code+');let indices='+emitter.at('class_random_choices('+stream+',class_random_range_len('+items+'),('+count+') as i128,'+weights+','+cumulative+')',node)+';'
+                  'class_list(indices.iter().map(|&index|'+items+'.start.wrapping_add(('+items+'.step).wrapping_mul(index as NativeInt))).collect::<Vec<NativeInt>>())}')
+            return emitter.coerce(Expression(body,ListType('int')),wanted,node)
+        if isinstance(kind,TupleType):
+            element=union_type(*kind.fields)if kind.fields else EMPTY;owner=emitter.fresh()
+            parts=','.join(emitter.coerce(Expression(owner+'.'+str(position)+'.clone()',field),element,node)for position,field in enumerate(kind.fields))
+            borrowed='{let '+owner+'=&('+code+');vec!['+parts+']}'
+            kind=ListType(element)
+        else:borrowed='('+code+').borrow()'if isinstance(kind,ListType)else'('+code+').as_slice()'
+        body=('{let '+items+'='+borrowed+';let indices='+emitter.at('class_random_choices('+stream+','+items+'.len(),('+count+') as i128,'+weights+','+cumulative+')',node)+';'
+              'class_list(indices.iter().map(|&index|'+items+'[index].clone()).collect::<Vec<_>>())}')
+        return emitter.coerce(Expression(body,ListType(kind.element)),wanted,node)
+    population=values['population']
+    body=project(population.kind,population.code,chosen)if union_kind(population.kind)else chosen(population.kind,population.code)
+    return '{'+setup+body+'}'
 
 
 def positional_counts(values):

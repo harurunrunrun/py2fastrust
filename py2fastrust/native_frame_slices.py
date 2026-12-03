@@ -1,5 +1,6 @@
 """Slice concrete shared sequences after capturing the owner and all bounds."""
 import ast
+from .native_types import EMPTY,EmptyType
 
 from .native_types import alternatives
 
@@ -82,6 +83,7 @@ def analyze(model,plan,node,environment):
         value=model.expression(plan,bound,environment);captured_bounds.append(value)
         for kind in alternatives(shape(value)):
             if kind is None and not model.final:continue
+            if isinstance(kind,EmptyType):continue
             if domain(kind)not in INTEGRAL|{'none'}|INVALID_BOUNDS:
                 raise ClassUnsupported(bound,'this slice bound needs its user __index__ method; the typed sequence slice adapter supports builtin integral bounds and their builtin type errors',types=(('bound',kind),),proof='slice bound __index__ protocol')
     from .native_list_slice_assignment import capture_read
@@ -97,12 +99,14 @@ def analyze(model,plan,node,environment):
         elif value.tag == 'tuple_sequence':
             output=Cell(value.tag,(value.args[0],))
         elif value.tag in {'str','bytes'}:output=Cell(value.tag)
-        elif value.tag in NONINDEXABLE:output=Cell('none')
+        # Slicing a non-indexable alternative always raises: it adds no value.
+        elif value.tag in NONINDEXABLE:output=Cell(EMPTY)
         elif value.tag=='range':output=Cell('range')
         elif tuple_cell(value):
             indices=fixed_tuple_indices(model,node,len(value.args))
             output=Cell('none')if indices is None else Cell('tuple',tuple(value.args[index]for index in indices))
         elif value.tag is None and not model.final:continue
+        elif isinstance(value.tag,EmptyType):output=Cell(EMPTY)
         else:
             raise ClassUnsupported(node,'slicing this receiver needs its tuple-layout or user __getitem__ slice protocol; the typed slice adapter supports lists, strings, bytes and homogeneous runtime tuples',types=(('receiver',shape(value)),),proof='registered sequence slice storage')
         if not model.namespace.contribute(result,output,node,force=True):model.contribute(result,output,node)

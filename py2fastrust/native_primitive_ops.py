@@ -37,6 +37,8 @@ def classify(operator,left,right,integer):
         sealed=NUMERIC|{"str","bytes","tuple","none","function","globals_dict","range","list"}
         if {a,b}<=sealed:
             if isinstance(operator,ast.Add)and a=="list"and b!="list":return PrimitivePlan(error="concat")
+            # The left sequence's own concatenation rejects a list operand.
+            if isinstance(operator,ast.Add)and a in {"tuple","str","bytes"}:return PrimitivePlan(error="concat")
             if isinstance(operator,ast.Mult):
                 other=b if a=="list"else a
                 if other not in INTEGRAL:return PrimitivePlan(error="repeat")

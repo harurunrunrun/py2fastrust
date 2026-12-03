@@ -875,6 +875,18 @@ of metadata objects remain positioned diagnostics. Printing, truth tests,
 comparison, exposed metadata attributes and calling these compiler symbols do
 not silently produce Python `None` or runtime metadata objects.
 
+`dataclasses.dataclass` supports a single `@dataclass` (or `@dataclass()`)
+decorator on a top-level class without bases. Fields are annotated class-body
+names in declaration order with no default, an immutable constant default,
+`field(default=constant)` or `field(default_factory=list)`; methods and
+properties are kept. The generated `__init__` binds positional and keyword
+fields with Python binding errors, `==`/`!=` compare the fields of two instances
+of the same class (also in `list.index`, `count`, `remove` and `in` over
+lists), and `repr`/`str`/`print` show `Name(field=value, ...)`. Decorator
+options, `ClassVar`/`InitVar`/`KW_ONLY`, inheritance, user special methods,
+instances as dict keys or set elements, container equality, field deletion
+and self-reaching field types remain positioned diagnostics.
+
 `typing.NamedTuple` supports canonical class syntax, including nested source
 classes and captured factory aliases. Constructors support positional and
 keyword fields, shared trailing defaults and Python binding errors. Records

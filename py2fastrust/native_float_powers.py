@@ -39,33 +39,106 @@ def real_node(node,integer=None,unit=None):
 _WRITERS=frozenset({'globals','vars','locals','exec','eval','setattr','__import__'})
 
 
+def _bindings(tree):
+    """Binding count per name over every scope; a name bound once anywhere has one value."""
+    counts={}
+    writer=False
+    def bind(name,count=1):counts[name]=counts.get(name,0)+count
+    for node in ast.walk(tree):
+        if isinstance(node,ast.Name):
+            if node.id in _WRITERS:writer=True
+            if not isinstance(node.ctx,ast.Load):bind(node.id)
+        elif isinstance(node,ast.arg):bind(node.arg)
+        elif isinstance(node,ast.alias):bind((node.asname or node.name).split('.')[0])
+        elif isinstance(node,(ast.Global,ast.Nonlocal)):
+            for name in node.names:bind(name,2)
+        elif isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):bind(node.name)
+        elif isinstance(node,ast.ExceptHandler)and node.name:bind(node.name)
+        elif isinstance(node,(ast.MatchAs,ast.MatchStar))and node.name:bind(node.name)
+        elif isinstance(node,ast.MatchMapping)and node.rest:bind(node.rest)
+        elif type(node).__name__ in('TypeVar','ParamSpec','TypeVarTuple'):bind(node.name)
+    return counts,writer
+
+
+def _parameter_arguments(tree,counts):
+    """(parameter, argument) pairs of functions whose every call is a plain direct call.
+
+    A parameter bound nowhere else holds one of its call arguments (or its
+    default). The function must be referenced only as the callee of direct
+    calls without expanded arguments: `f(...)` for a module function and
+    `x.f(...)` for a method, so no other caller can pass another value.
+    """
+    if any(isinstance(node,ast.Name)and node.id in('getattr','super','__import__')for node in ast.walk(tree)):return []
+    parents={id(child):parent for parent in ast.walk(tree)for child in ast.iter_child_nodes(parent)}
+    methods={id(item)for node in ast.walk(tree)if isinstance(node,ast.ClassDef)for item in node.body}
+    result=[]
+    for function in ast.walk(tree):
+        if not isinstance(function,ast.FunctionDef)or function.decorator_list or counts.get(function.name)!=1:continue
+        arguments=function.args
+        if arguments.posonlyargs or arguments.vararg or arguments.kwarg or arguments.kwonlyargs:continue
+        method=id(function)in methods
+        names=[argument.arg for argument in arguments.args]
+        if method:names=names[1:]
+        if not names:continue
+        calls=[];valid=True
+        for node in ast.walk(tree):
+            if isinstance(node,ast.Name)and node.id==function.name and not isinstance(node.ctx,ast.Store):reference=node
+            elif isinstance(node,ast.Attribute)and node.attr==function.name:reference=node
+            else:continue
+            call=parents.get(id(reference))
+            if(not isinstance(call,ast.Call)or call.func is not reference or method!=isinstance(reference,ast.Attribute)
+                    or any(isinstance(value,ast.Starred)for value in call.args)or any(keyword.arg is None for keyword in call.keywords)):
+                valid=False;break
+            calls.append(call)
+        if not valid or not calls:continue
+        defaults=dict(zip(names[len(names)-len(arguments.defaults):],arguments.defaults))if arguments.defaults else{}
+        for index,name in enumerate(names):
+            values=[]
+            for call in calls:
+                keyword=next((item.value for item in call.keywords if item.arg==name),None)
+                value=call.args[index]if index<len(call.args)else keyword if keyword is not None else defaults.get(name)
+                if value is None:values=None;break
+                values.append(value)
+            if values:result.append((name,_AllOf(tuple(values))))
+    return result
+
+
+class _AllOf:
+    """Every value a parameter can receive."""
+    def __init__(self,values):self.values=values
+
+
 def _single_constants(unit):
-    """Names bound exactly once in the source, at module level, to a non-negative base."""
+    """Names bound exactly once in the whole source to a non-negative base.
+
+    With one binding in every scope together, a successful read of the name
+    can only see that binding's value. Tuple unpacking of an equally long
+    tuple display binds each name to its own element; the element values may
+    use other such names."""
     tree=getattr(unit,'tree',None)
     if tree is None:return {}
     cached=getattr(unit,'_native_nonnegative_constants',None)
     if cached is not None:return cached
-    counts={}
-    writer=False
-    for node in ast.walk(tree):
-        if isinstance(node,ast.Name):
-            if node.id in _WRITERS:writer=True
-            if not isinstance(node.ctx,ast.Load):counts[node.id]=counts.get(node.id,0)+1
-        elif isinstance(node,ast.arg):counts[node.arg]=counts.get(node.arg,0)+1
-        elif isinstance(node,ast.alias):
-            name=(node.asname or node.name).split('.')[0]
-            counts[name]=counts.get(name,0)+1
-        elif isinstance(node,(ast.Global,ast.Nonlocal)):
-            for name in node.names:counts[name]=counts.get(name,0)+2
-        elif isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
-            counts[node.name]=counts.get(node.name,0)+1
+    counts,writer=_bindings(tree)
     result={}
     if not writer:
-        for statement in tree.body:
-            if(isinstance(statement,ast.Assign)and len(statement.targets)==1 and isinstance(statement.targets[0],ast.Name)
-                    and counts.get(statement.targets[0].id)==1):
-                sign=_sign(statement.value,None)
-                if sign[0]:result[statement.targets[0].id]=sign
+        pairs=[]
+        for node in ast.walk(tree):
+            if not isinstance(node,ast.Assign)or len(node.targets)!=1:continue
+            target=node.targets[0]
+            if isinstance(target,ast.Name):pairs.append((target.id,node.value))
+            elif(isinstance(target,ast.Tuple)and isinstance(node.value,ast.Tuple)and len(target.elts)==len(node.value.elts)
+                    and not any(isinstance(item,ast.Starred)for item in target.elts+node.value.elts)):
+                pairs.extend((item.id,value)for item,value in zip(target.elts,node.value.elts)if isinstance(item,ast.Name))
+        pairs.extend(_parameter_arguments(tree,counts))
+        pairs=[(name,value)for name,value in pairs if counts.get(name)==1]
+        changed=True
+        while changed:
+            changed=False
+            for name,value in pairs:
+                if name in result:continue
+                sign=_sign(value,None,result)
+                if sign[0]:result[name]=sign;changed=True
     try:unit._native_nonnegative_constants=result
     except AttributeError:pass
     return result
@@ -75,7 +148,7 @@ def _nonnegative(node,unit):
     """Whether this base can only be non-negative or NaN, so its powers are real.
 
     Quotients, and sums or products with a float operand, of non-negative
-    literals and of module names bound once to such literals are never
+    literals and of names bound once in the source to such values are never
     negative; a NaN base keeps a real NaN. Integer literals count only below
     2**63, and integer-only sums and products are excluded, because the
     fixed-width integer modes wrap them.
@@ -83,18 +156,22 @@ def _nonnegative(node,unit):
     return _sign(node,unit)[0]
 
 
-def _sign(node,unit):
+def _sign(node,unit,table=None):
     """(non-negative, float-valued) of a base expression."""
+    if isinstance(node,_AllOf):
+        signs=[_sign(value,unit,table)for value in node.values]
+        return(all(sign[0]for sign in signs),all(sign[1]for sign in signs))
     if isinstance(node,ast.Constant):
         if type(node.value)is float:return(not node.value<0,True)
         if type(node.value)is int:return(0<=node.value<1<<63,False)
         return(False,False)
-    if isinstance(node,ast.UnaryOp)and isinstance(node.op,ast.UAdd):return _sign(node.operand,unit)
+    if isinstance(node,ast.UnaryOp)and isinstance(node.op,ast.UAdd):return _sign(node.operand,unit,table)
     if isinstance(node,ast.BinOp)and isinstance(node.op,(ast.Add,ast.Mult,ast.Div)):
-        left,right=_sign(node.left,unit),_sign(node.right,unit)
+        left,right=_sign(node.left,unit,table),_sign(node.right,unit,table)
         if not(left[0]and right[0]):return(False,False)
         if isinstance(node.op,ast.Div):return(True,True)
         return(True,True)if left[1]or right[1]else(False,False)
+    if isinstance(node,ast.Name)and table is not None:return table.get(node.id,(False,False))
     if isinstance(node,ast.Name)and unit is not None:
         return _single_constants(unit).get(node.id,(False,False))
     return(False,False)

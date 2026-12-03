@@ -20,6 +20,46 @@ for step in range(5):
 print(total, (T_END / T_START) ** 0.25)
 '''
 
+# The annealing schedule shape: temperatures bound once inside a function.
+LOCAL = '''def main():
+    n = int(input())
+    t0, t1 = 30.0, 0.5
+    ratio = t1 / t0
+    total = 0.0
+    for it in range(n):
+        temp = t0 * (t1 / t0) ** (it / n)
+        total += temp + ratio ** (it / n)
+    print(total)
+
+
+main()
+'''
+
+# Parameters whose every direct call passes a non-negative value.
+PARAMETERS = '''class S:
+    def anneal(self, iters, t0, t1):
+        ratio = t1 / t0
+        total = 0.0
+        for it in range(iters):
+            total += t0 * (ratio ** (it / iters))
+        return total
+def f(x, base=2.0):
+    return base ** x
+s = S()
+print(s.anneal(int(input()), 40.0, 0.5), f(0.5), f(0.25, base=3))
+'''
+
+# Each name has a second binding elsewhere, which may be negative.
+LOCAL_REBOUND = (
+    'def f(x, base=2.0):\n    return base ** x\nprint(f(0.5), f(float(input()), -8.0))\n',
+    'def f(x, base):\n    return base ** x\ng = f\nprint(f(0.5, 2.0), g(float(input()), -8.0))\n',
+    'class S:\n    def p(self, b):\n        return b ** 0.5\nprint(S().p(4.0), getattr(S(), "p")(-float(input())))\n',
+    'def f():\n    t = 2.0\n    return t\ndef g(x):\n    t = -2.0\n    return t ** x\nprint(f(), g(float(input())))\n',
+    'def g(x):\n    a, b = 2.0, 3.0\n    a, b = -b, a\n    return a ** x\nprint(g(float(input())))\n',
+    'def g(x, t=-2.0):\n    return t ** x\nt = 2.0\nprint(g(float(input())), t)\n',
+    'def g(x):\n    try:\n        raise ValueError\n    except ValueError as t:\n        pass\n    t = -2.0\n    return t ** x\nprint(g(float(input())))\n',
+)
+
 REBOUND = '''BASE = 2.0
 def change():
     global BASE
@@ -51,8 +91,20 @@ class FloatPowerBases(unittest.TestCase):
         self.assertNotIn('ClassScope', result.rust_source)
         self.assertEqual((actual.returncode, actual.stdout), (expected.returncode, expected.stdout))
 
+    def test_function_local_and_unpacked_bases_are_real(self):
+        actual, expected, result = self.run_program(LOCAL, '7\n')
+        self.assertIsNotNone(actual, result.diagnostics)
+        self.assertNotIn('NativeComplex', result.rust_source)
+        self.assertEqual((actual.returncode, actual.stdout), (expected.returncode, expected.stdout))
+
+    def test_parameters_of_direct_calls_are_real(self):
+        actual, expected, result = self.run_program(PARAMETERS, '5\n')
+        self.assertIsNotNone(actual, result.diagnostics)
+        self.assertNotIn('NativeComplex', result.rust_source)
+        self.assertEqual((actual.returncode, actual.stdout), (expected.returncode, expected.stdout))
+
     def test_rebound_or_negative_bases_keep_complex_results(self):
-        for source in (REBOUND, 'NEG = -2.0\nprint(NEG ** float(input()))\n', 'B = 2.0\nB = -B\nprint(B ** float(input()))\n'):
+        for source in (REBOUND, *LOCAL_REBOUND, 'NEG = -2.0\nprint(NEG ** float(input()))\n', 'B = 2.0\nB = -B\nprint(B ** float(input()))\n'):
             with self.subTest(source=source):
                 actual, expected, result = self.run_program(source, '0.5\n')
                 if actual is not None:

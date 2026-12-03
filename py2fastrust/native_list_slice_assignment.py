@@ -55,6 +55,9 @@ def analyze(model,plan,node,owner,value,environment,*,bounds=None,captured=False
             if bound is None:continue
             for kind in alternatives(shape(bound)):
                 if kind is None and not model.final:continue
+                # An uninhabited bound (an element of a still-empty container) has no value to convert.
+                from .native_types import EmptyType
+                if isinstance(kind,EmptyType):continue
                 if domain(kind)not in INTEGRAL|{'none'}|INVALID_BOUNDS:
                     raise ClassUnsupported(node.slice,'list slice assignment bound requires an unimplemented custom __index__ callback',types=(('bound',kind),),proof='builtin slice-index conversion')
     source=model.flow_copy(value)

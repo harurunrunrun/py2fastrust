@@ -91,6 +91,14 @@ CPython's `NameError` (with its traceback) when the read executes.
 scalars; deep copies keep CPython's identity memo, so a list reached twice stays
 shared in the copy. Other containers and objects remain positioned diagnostics.
 
+`@dataclass` classes are ordinary native instances whose `__init__`, `__eq__`
+and `__repr__` follow the decorator's generated methods; `__hash__` is None, so
+instances are never hashed by identity. A `field(default_factory=list)` builds
+a new list for each instance.
+
+`random.expovariate` uses CPython's formula `-log(1.0 - random()) / lambd` on
+the same Mersenne Twister stream; a zero rate raises `ZeroDivisionError`.
+
 `dict.fromkeys(iterable[, value])` inserts keys in iteration order, each mapped
 to the same value object.
 

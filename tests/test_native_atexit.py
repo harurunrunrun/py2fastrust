@@ -296,12 +296,13 @@ for _name,_source in MERGED_CASES.items():
 
 
 class AtexitStderrBoundaryTests(unittest.TestCase):
-    def test_direct_stderr_writes_remain_a_named_separate_protocol(self):
+    def test_direct_stderr_writes_keep_merged_stream_order(self):
+        # sys.stderr.write is unbuffered like print(file=sys.stderr); merged
+        # with buffered stdout, callbacks and tracebacks it keeps CPython order.
         sources=["import atexit,sys\ndef fail():\n print('callback')\n sys.stderr.write('stderr marker\\n')\n raise ValueError('callback')\natexit.register(fail)\nprint('body')\n", "import atexit,sys\ndef finish():print('callback')\natexit.register(finish)\nprint('body')\nsys.stderr.write('stderr marker\\n')\nraise RuntimeError('main')\n"]
         for source in sources:
-            for integer in ('i64','i128','bigint'):
-                result=transpile(source,TranspileOptions(integer=integer,filename='stderr_boundary.py'))
-                self.assertFalse(result.success)
-                self.assertTrue(any(row.code=='E006'and row.line>0 and 'stderr'in row.message for row in result.diagnostics),result.diagnostics)
+            with self.subTest(source=source):
+                AtexitExecutionTests.compare(self,source,merged=True)
+                AtexitExecutionTests.compare(self,source)
 
 if __name__=='__main__':unittest.main()

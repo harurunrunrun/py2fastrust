@@ -6,10 +6,10 @@ def runtime(model):
     from_native='value.clone()'if model.integer=='bigint'else'Int::exact_small(*value as i128)'
     to_native='value'if model.integer=='bigint'else'value.normalized().to_i128().expect("normalized random integer")as NativeInt'
     return r'''
-struct ClassRandomMt{words:[u32;624],position:usize}
+struct ClassRandomMt{words:[u32;624],position:usize,gauss_next:Option<f64>}
 impl ClassRandomMt{
  fn from_keys(keys:&[u32])->Self{
-  let mut result=Self{words:[0;624],position:624};result.words[0]=19650218;
+  let mut result=Self{words:[0;624],position:624,gauss_next:None};result.words[0]=19650218;
   for index in 1..624{let previous=result.words[index-1];result.words[index]=(previous^(previous>>30)).wrapping_mul(1812433253).wrapping_add(index as u32);}
   let mut position=1_usize;let mut key=0_usize;
   for _ in 0..624.max(keys.len()){
@@ -82,6 +82,43 @@ fn class_random_bits(stream:&ClassRandomStream,count:&NativeInt)->Result<NativeI
  class_random_with_stream(stream,|state|state.bits(count).map(class_random_to_native))
 }
 fn class_random_float(stream:&ClassRandomStream)->Result<f64,String>{class_random_with_stream(stream,|state|Ok(state.random()))}
+fn class_random_uniform(stream:&ClassRandomStream,a:f64,b:f64)->Result<f64,String>{class_random_with_stream(stream,|state|Ok(a+(b-a)*state.random()))}
+// Lib/random.py: -log(1.0 - random()) / lambd; a zero rate divides a float by zero.
+fn class_random_expovariate(stream:&ClassRandomStream,lambd:f64)->Result<f64,String>{class_random_with_stream(stream,|state|{let value=-(1.0-state.random()).ln();if lambd==0.0{return Err("ZeroDivisionError: division by zero".to_owned());}Ok(value/lambd)})}
+// Random.gauss keeps the second Box-Muller value for the next call; seeding clears it.
+fn class_random_gauss(stream:&ClassRandomStream,mu:f64,sigma:f64)->Result<f64,String>{
+ class_random_with_stream(stream,|state|{
+  let z=match state.gauss_next.take(){Some(z)=>z,None=>{
+   let x2pi=state.random()*std::f64::consts::TAU;let g2rad=(-2.0*(1.0-state.random()).ln()).sqrt();
+   state.gauss_next=Some(x2pi.sin()*g2rad);x2pi.cos()*g2rad}};
+  Ok(mu+z*sigma)
+ })
+}
+fn class_random_choices(stream:&ClassRandomStream,n:usize,k:i128,weights:Option<Vec<f64>>,cumulative:bool)->Result<Vec<usize>,String>{
+ let count=if k<0{0}else{usize::try_from(k).map_err(|_|"MemoryError".to_owned())?};
+ class_random_with_stream(stream,|state|{
+  let mut chosen=Vec::new();chosen.try_reserve(count).map_err(|_|"MemoryError".to_owned())?;
+  match weights{
+   None=>{
+    for _ in 0..count{
+     let index=(state.random()*n as f64).floor()as usize;
+     if index>=n{return Err("IndexError: list index out of range".to_owned());}
+     chosen.push(index);
+    }
+   }
+   Some(mut weights)=>{
+    if !cumulative{let mut total=0.0_f64;for weight in weights.iter_mut(){total+=*weight;*weight=total;}}
+    if weights.len()!=n{return Err("ValueError: The number of weights does not match the population".to_owned());}
+    let total=match weights.last(){Some(total)=>*total+0.0,None=>return Err("IndexError: list index out of range".to_owned())};
+    if total<=0.0{return Err("ValueError: Total of weights must be greater than zero".to_owned());}
+    if !total.is_finite(){return Err("ValueError: Total of weights must be finite".to_owned());}
+    let last=n-1;
+    for _ in 0..count{let point=state.random()*total;chosen.push(weights[..last].partition_point(|&weight|weight<=point));}
+   }
+  }
+  Ok(chosen)
+ })
+}
 fn class_random_range_one(stream:&ClassRandomStream,stop:&Int)->Result<NativeInt,String>{
  if stop.is_negative()||stop.is_zero(){return Err("ValueError: empty range for randrange()".to_owned());}
  class_random_with_stream(stream,|state|state.below(stop).map(class_random_to_native))

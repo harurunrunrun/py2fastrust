@@ -31,6 +31,8 @@ impl<K,V,C:Eq+std::hash::Hash> NativeKeyDict<K,V,C> {
     fn clear(&mut self){self.entries=NativeDictionaryEntries::new();self.index=std::collections::HashMap::with_hasher(self.index.hasher().clone());}
     fn contains(&self,key:&C)->bool {self.index.contains_key(key)}
     fn get(&self,key:&C)->Option<&V> {self.index.get(key).map(|&index|&self.entries[index].1)}
+    fn get_text(&self,key:&str)->Option<&V> where C:std::borrow::Borrow<str> {self.index.get(key).map(|&index|&self.entries[index].1)}
+    fn contains_text(&self,key:&str)->bool where C:std::borrow::Borrow<str> {self.index.contains_key(key)}
     fn get_mut(&mut self,key:&C)->Option<&mut V> {
         let slot=self.index.get(key).copied()?;
         Some(&mut self.entries[slot].1)

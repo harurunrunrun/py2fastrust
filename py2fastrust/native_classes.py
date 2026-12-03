@@ -52,6 +52,8 @@ def domain(kind):
     if getattr(kind,"_native_bound_mapping_method",False):return "function"
     if getattr(kind,'_native_item_getter',False):return 'function'
     if getattr(kind,'_native_list_item_method',False):return 'function'
+    if getattr(kind,'_native_random_method',False):return 'function'
+    if getattr(kind,'_native_list_bound_method',False):return 'function'
     if getattr(kind,'_native_bytearray',False):return 'bytearray'
     if getattr(kind,'_native_array',False):return 'array'
     if getattr(kind,'_native_random',False):return 'random'
@@ -211,7 +213,10 @@ def merge(left, right, node,*,allow_unresolved=False):
                 else:
                     from .native_list_positions import join_origins
                     join_origins(old,choice)
-        left.tag,left.args="union",tuple(candidates)
+        from .native_class_tuple_concat import widen
+        candidates=widen(candidates)
+        if len(candidates)==1:left.tag,left.args,left.list_origins=candidates[0].tag,candidates[0].args,candidates[0].list_origins
+        else:left.tag,left.args="union",tuple(candidates)
         right.parent=left
         return left
     if left.tag in {"list", "tuple", "tuple_sequence", "enumerate", "map_int"}or getattr(left.tag,'_native_tuple_record',False):
@@ -305,7 +310,7 @@ class Model:
     BUILTINS = {"type","input", "property", "print", "range", "len", "int", "bool", "str", "float",
                 "list", "map", "enumerate", "filter", "iter", "next", "any", "all", "sum", "min", "max", "abs", "id"}
     DATA = {'int_bool', 'function', 'exception_value', 'range', 'dict', 'object', 'exception_class', 'union', 'globals_dict', 'complex', 'float', 'bool', 'dict_view', 'str', 'tuple_sequence', 'none', 'bytes', 'bytearray', 'array', 'tuple', 'builtin_singleton', 'list', 'int', 'set', 'wide'}
-    INTRINSICS = {"sys", "stdin", "stdin_buffer", "stdin_file", "stderr", "reader_text", "reader_bytes", "read_text", "read_bytes", "stdout", "write_text", "flush_text"}
+    INTRINSICS = {"sys", "stdin", "stdin_buffer", "stdin_file", "stderr", "reader_text", "reader_bytes", "read_text", "read_bytes", "stdout", "write_text", "flush_text", "write_error", "flush_error"}
 
     def __init__(self, tree, filename, integer, trusted_imports, unit=None, string_mode="ascii"):
         self.tree, self.filename, self.integer = tree, filename, integer
@@ -656,7 +661,9 @@ class Model:
         for node in self.tree.body:
             if future_directive(node):continue
             if isinstance(node, ast.ClassDef):
-                if node.name in names or node.name in self.global_symbols or node.bases or node.keywords or node.decorator_list or node.type_params:
+                from .native_dataclasses import decorator_shape
+                decorated=bool(node.decorator_list)and getattr(self,"class_namespaces",None)is not None and all(decorator_shape(value)for value in node.decorator_list)
+                if node.name in names or node.name in self.global_symbols or node.bases or node.keywords or node.decorator_list and not decorated or node.type_params:
                     raise ClassUnsupported(node)
                 self.discover_class(node,self.definition_name(node))
                 names.add(node.name)
@@ -688,9 +695,12 @@ class Model:
     def discover_class(self,node,key,*,parent=None,base=None):
         """Register one original class AST under its canonical definition key."""
         registry=getattr(self,"class_namespaces",None)
-        if node.bases and registry is None or node.keywords or node.decorator_list or node.type_params:
+        if node.bases and registry is None or node.keywords or node.decorator_list and(registry is None or parent is not None)or node.type_params:
             raise ClassUnsupported(node)
         owner=ClassPlan(node,len(self.classes),canonical_name=key,base=base)
+        if node.decorator_list:
+            from .native_dataclasses import plan as plan_dataclass
+            plan_dataclass(self,owner)
         ancestor=base
         while ancestor is not None:
             ancestor.subclassed=True;ancestor.used=True
@@ -1155,6 +1165,9 @@ class Model:
         from .native_arrays import analyze_binary as array_binary
         array=array_binary(self,plan,node,operator,left,right,identity=identity)
         if array is not None:return array
+        from .native_class_tuple_concat import analyze as tuple_concat
+        concatenated=tuple_concat(self,plan,node,operator,left,right,identity)
+        if concatenated is not None:return concatenated
         cell=lambda tag=None,args=():self.cell(plan,node,tag,args,identity=identity)
         a, b = left.root(), right.root()
         if a.tag is None or b.tag is None:
@@ -1256,6 +1269,9 @@ class Model:
         from .native_dict_fromkeys import analyze as analyze_fromkeys
         fromkeys=analyze_fromkeys(self,plan,node,environment)
         if fromkeys is not None:return self.remember(plan,node,fromkeys)
+        from .native_itertools_from_iterable import analyze as analyze_from_iterable
+        flattened=analyze_from_iterable(self,plan,node,environment)
+        if flattened is not None:return self.remember(plan,node,flattened)
         expanded=self.expanded_calls.analyze(plan,node,environment)
         if expanded is not None:return expanded
         value=self.callable_cells.analyze(plan,node,environment)
@@ -1336,7 +1352,7 @@ class Model:
         if isinstance(function,ast.Name):
             callable_ = environment.get(self.resolved_name(plan,function))
             if callable_ is None:callable_=self.lexical.read(plan,function,environment)
-            if callable_ is not None and callable_.root().tag in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text"}:
+            if callable_ is not None and callable_.root().tag in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text","write_error","flush_error"}:
                 callable_=callable_.root()
                 self.remember(plan,function,callable_)
                 from .native_class_stdio import analyze as analyze_reader
@@ -1471,6 +1487,12 @@ class Model:
         from .native_list_method_callables import acquire as acquire_list_method
         method=acquire_list_method(self,plan,node,receiver)
         if method is not None:return method
+        from .native_random_method_callables import acquire as acquire_random_method
+        method=acquire_random_method(self,plan,node,receiver)
+        if method is not None:return method
+        from .native_list_bound_methods import acquire as acquire_list_bound_method
+        method=acquire_list_bound_method(self,plan,node,receiver)
+        if method is not None:return method
         default=self.mappings.defaultdicts.attribute(plan,node,receiver,environment)
         if default is not None:return default
         deque=self.deques.analyze_attribute(plan,node,receiver)
@@ -1490,7 +1512,7 @@ class Model:
             owner = self.classes[receiver.args[0]]
             name = self.resolved_name(plan,node)
             return self.remember(plan, node, self.field(owner, name, node))
-        intrinsic = {("sys","stdin"):"stdin", ("sys","stdout"):"stdout", ("sys","stderr"):"stderr", ("stdout","write"):"write_text", ("stdout","flush"):"flush_text", ("stdin","buffer"):"stdin_buffer",
+        intrinsic = {("sys","stdin"):"stdin", ("sys","stdout"):"stdout", ("sys","stderr"):"stderr", ("stdout","write"):"write_text", ("stdout","flush"):"flush_text", ("stderr","write"):"write_error", ("stderr","flush"):"flush_error", ("stdin","buffer"):"stdin_buffer",
                      ("stdin","readline"):"reader_text", ("stdin","read"):"read_text",
                      ("stdin_buffer","readline"):"reader_bytes", ("stdin_buffer","read"):"read_bytes"}.get((receiver.tag,node.attr))
         if intrinsic:
@@ -1742,6 +1764,8 @@ class Model:
                         self.target(plan,target,value,environment)
             elif isinstance(node,ast.AnnAssign):
                 from .native_annotations import metadata_target
+                from .native_dataclasses import analyze_field_statement
+                if analyze_field_statement(self,plan,node,environment):continue
                 if node.value is not None:
                     metadata_target(self,plan,node.target,environment)
                     value=self.expression(plan,node.value,environment)
@@ -1937,6 +1961,8 @@ class Emitter:
         if getattr(value,"_native_bound_mapping_method",False):return value.rust
         if getattr(value,'_native_item_getter',False):return value.rust
         if getattr(value,'_native_list_item_method',False):return self.rust_type(value.receiver)
+        if getattr(value,'_native_random_method',False):return value.rust
+        if getattr(value,'_native_list_bound_method',False):return self.rust_type(value.receiver)
         if getattr(value,'_native_bytearray',False):return value.rust
         if getattr(value,"_native_array",False):return value.rust
         if getattr(value,'_native_random',False):return value.rust
@@ -2031,6 +2057,9 @@ class Emitter:
         if kind == "int_bool"and value.kind in {"int","bool"}:
             return f"NativeScalar::{'Int' if value.kind == 'int' else 'Bool'}({value.code})"
         if kind == "int"and value.kind in {"bool","int_bool"}:return self.number(value)
+        from .native_class_tuple_concat import convert as tuple_sequence_conversion
+        sequence=tuple_sequence_conversion(self,value,kind,node)
+        if sequence is not None:return sequence
         if isinstance(kind,TupleType)and isinstance(value.kind,TupleType)and len(kind.fields)==len(value.kind.fields):
             if not tuple_nominal_compatible(kind,value.kind):
                 raise ClassUnsupported(node,'value conversion would erase or replace the actual NamedTuple class identity; a semantic tuple-construction adapter is required',proof='preserved nominal tuple identity')
@@ -2335,6 +2364,12 @@ class Emitter:
             from .native_list_method_callables import read as read_list_method
             method=read_list_method(self,node,wanted)
             if method is not None:return method
+            from .native_random_method_callables import read as read_random_method
+            method=read_random_method(self,node,wanted)
+            if method is not None:return method
+            from .native_list_bound_methods import read as read_list_bound_method
+            method=read_list_bound_method(self,node,wanted)
+            if method is not None:return method
             from .native_finite_attributes import selected,emit
             if selected(self.model,self.plan,node):
                 before,receiver=self.capture(self.expression(node.value))
@@ -2457,6 +2492,9 @@ class Emitter:
                 return "{"+setup+"if "+self.truth(value,values[0])+"{"+yes+"}else{"+no+"}}"
             return Expression(combine(node.values),wanted)
         if isinstance(node,ast.Compare):
+            from .native_text_window_keys import emit_membership as emit_window_membership
+            window=emit_window_membership(self,node)
+            if window is not None:return window
             from .native_class_binding_contexts import comparison as class_binding_comparison
             class_binding=class_binding_comparison(self,node,wanted)
             if class_binding is not None:return class_binding
@@ -2521,6 +2559,9 @@ class Emitter:
         return self.binary_builtin(operator,left,right,node,wanted,identity=identity)
 
     def binary_builtin(self, operator, left, right, node, wanted, *, identity=None):
+        from .native_class_tuple_concat import emit as tuple_concat
+        concatenated=tuple_concat(self,operator,left,right,node,wanted)
+        if concatenated is not None:return concatenated
         from .native_set_algebra import emit as set_algebra
         algebra=set_algebra(self,operator,left,right,node,wanted)
         if algebra is not None:return algebra
@@ -2593,6 +2634,10 @@ class Emitter:
         return self.comparison_builtin(operator,left,right,node)
 
     def comparison_builtin(self, operator, left, right, node):
+        if getattr(self.model,'dataclass_records',None):
+            from .native_dataclasses import comparison as dataclass_comparison
+            generated=dataclass_comparison(self,operator,left,right,node)
+            if generated is not None:return generated
         from .native_float_identity import scalar_comparison,container_comparison
         identity=scalar_comparison(self,operator,left,right,node)
         if identity is None:identity=container_comparison(self,operator,left,right,node)
@@ -2855,6 +2900,11 @@ class Emitter:
             return emit_method(self,node)
         from .native_sequence_storage import capture_shared
         from .native_sequence_methods import lower
+        adapter=self.sequence_adapter(node)
+        if storage is None:storage=capture_shared(adapter,self.expression(node.func.value))
+        return self._sequence_call(node,method,storage,adapter,lower)
+
+    def sequence_adapter(self,node):
         emitter=self
         class Adapter:
             bits=emitter.numeric.bits
@@ -2879,8 +2929,9 @@ class Emitter:
             def sequence_type_name(self,value):
                 from .native_class_builtins import _type_name
                 return _type_name(emitter,value,node)
-        adapter=Adapter()
-        if storage is None:storage=capture_shared(adapter,self.expression(node.func.value))
+        return Adapter()
+
+    def _sequence_call(self,node,method,storage,adapter,lower):
         lines=list(storage.setup)
         bound={}
         arguments=normalize_call(node)
@@ -2910,6 +2961,12 @@ class Emitter:
         from .native_dict_fromkeys import emit as emit_fromkeys
         fromkeys=emit_fromkeys(self,node)
         if fromkeys is not None:return fromkeys
+        from .native_itertools_from_iterable import emit as emit_from_iterable
+        flattened=emit_from_iterable(self,node)
+        if flattened is not None:return flattened
+        from .native_text_window_keys import emit_get as emit_window_get
+        window=emit_window_get(self,node)
+        if window is not None:return window
         from .native_retained_generators import emit_method as retained_method
         retained=retained_method(self,node)
         if retained is not None:return retained
@@ -2998,7 +3055,7 @@ class Emitter:
             keywords[keyword.arg] = value
         name = function.id if isinstance(function,ast.Name) else None
         alias_kind = self.model.records.get((self.plan.index,id(function)))
-        if alias_kind is not None and alias_kind.root().tag in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text"}:
+        if alias_kind is not None and alias_kind.root().tag in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text","write_error","flush_error"}:
             name = alias_kind.root().tag
         from .native_class_stdio import CALLABLES,member as reader_member,emit as emit_reader
         reader=name if name in CALLABLES else reader_member(domain(receiver.kind),function.attr)if receiver is not None else None
@@ -3008,7 +3065,7 @@ class Emitter:
         code = None
         raw_kind=shape(self.model.constructors[(self.plan.index,id(node))])if(self.plan.index,id(node))in self.model.constructors else wanted
         from .native_class_builtins import SUPPORTED,emit as emit_builtin
-        if name in SUPPORTED or name in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text"}:
+        if name in SUPPORTED or name in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text","write_error","flush_error"}:
             result=emit_builtin(self,node,BuiltinIdentity(name),arguments,keywords,wanted,raw_kind)
             return Expression("{"+"\n".join(setup)+"let class_value="+result.code+";class_value}",wanted,result.constant)
         elif receiver is not None:
@@ -3389,6 +3446,9 @@ class Emitter:
             from .native_assertions import lower
             return lower(self,node)
         if isinstance(node,ast.AnnAssign):
+            from .native_dataclasses import emit_field_statement
+            field=emit_field_statement(self,node)
+            if field is not None:return field
             if node.value is not None:
                 setup,value=self.capture(self.expression(node.value))
                 return setup+self.assign(node.target,value)
@@ -3800,9 +3860,21 @@ def _class_layouts(model,emitter):
         if field_runtime:result.append(field_runtime)
         if not identity_elided(model,owner)and not owned_object:
             identity='self.class_value_identity'if unboxed else'Rc::as_ptr(self)as usize'
-            result.append(f"impl ClassDisplay for ClassHandle_{owner.index}{{fn class_str(&self)->String{{format!(\"<{owner.module_name}.{owner.node.name} object at 0x{{:x}}>\",{identity})}}}}")
+            from .native_dataclasses import record_of as dataclass_record,display as dataclass_display
+            shown=(dataclass_display(model,emitter,owner,'self')if dataclass_record(model,owner)is not None else
+                   f"format!(\"<{owner.module_name}.{owner.node.name} object at 0x{{:x}}>\",{identity})")
+            result.append(f"impl ClassDisplay for ClassHandle_{owner.index}{{fn class_str(&self)->String{{{shown}}}}}")
         constructor=owner.methods.get("__init__")
         params=[];args=[]
+        from .native_dataclasses import record_of as dataclass_record
+        generated=dataclass_record(model,owner)if constructor is None else None
+        generated_stores=''
+        if generated is not None:
+            from .native_copy_scalar_fields import store as store_field
+            for i,item in enumerate(generated.fields):
+                index=list(owner.fields).index(item.name)
+                params.append(f"argument_{i}:{emitter.rust_type(shape(owner.fields[item.name].cell))}")
+                generated_stores+=store_field(model,owner,'object',index,f"argument_{i}")
         if constructor:
             for i,name in enumerate(constructor.signature.parameters[1:]):
                 from .native_scalar_data_parameters import parameter_type
@@ -3826,6 +3898,7 @@ def _class_layouts(model,emitter):
               f"let object=Rc::new(ClassData_{owner.index}{{{initialize}}});"if copied else
               f"let object=Rc::new(RefCell::new(ClassData_{owner.index}{{{initialize}}}));")
         body+=gc_registration(model,owner)
+        body+=generated_stores
         allocation_body=body
         if constructor:
             suffix="?;"if synchronous(model,constructor)else".await?;"
@@ -4067,7 +4140,7 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     from .native_numeric_keys import runtime as numeric_key_runtime
     numeric_keys=numeric_key_runtime(model)
     if numeric_keys:pieces.append(numeric_keys)
-    if model.sequence_calls or getattr(model,'list_extend_runtime',False):
+    if model.sequence_calls or getattr(model,'list_extend_runtime',False)or getattr(model,'list_bound_method_sites',None):
         from .native_typed_lists import HELPERS as sequence_helpers
         pieces.append(sequence_helpers)
     from .native_class_globals import runtime as global_runtime

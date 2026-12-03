@@ -100,6 +100,11 @@ def analyze(model,plan,node,name,arguments,keywords,environment,*,factory):
         site.callback=analyze_values(model.callable_cells,plan,node,callback,
             CallArguments((Argument(node),),()),[element],[],inside,identity=('extrema_key',name))
         model.replace_environment(environment,model.join(environment,inside,node,('extrema_key',name)))
+    # Tuple candidates compare items by identity, then equality, as sorting does.
+    from .native_float_identity import require
+    for branch in key_kinds or['none']:
+        value=element if branch=='none'else(site.callback.result if site.callback is not None else None)
+        if value is not None:require(model,plan,node,('extrema',name,branch),value)
     return result
 
 

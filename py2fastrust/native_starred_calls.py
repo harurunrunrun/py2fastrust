@@ -254,7 +254,7 @@ class ExpandedCalls:
             elif kind is not None:
                 from .native_class_stdout import CALLABLES
                 if kind in CALLABLES:
-                    self._contribute(site.result, Cell('int'if kind=='write_text'else'none'), node)
+                    self._contribute(site.result, Cell('int'if kind in{'write_text','write_error'}else'none'), node)
                     continue
                 from .native_classes import domain
                 if domain(kind) not in {"int", "bool", "int_bool", "float", "str", "bytes", "none", "list", "tuple", "tuple_sequence", "object"}:

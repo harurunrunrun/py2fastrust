@@ -107,7 +107,7 @@ def _register_sources(model,plan,producer,value=None,environment=None):
     from .native_unions import union_kind
     if value is None:value=model.records.get((plan.index,id(producer.node)))
     children=[_register_sources(model,plan,source,environment=environment)for source in producer.sources]
-    if value is not None and(union_kind(shape(value))or model.iterators.needs_source_cursor(shape(value))):
+    if value is not None and(union_kind(shape(value))or model.iterators.needs_source_cursor(shape(value),for_loop=True)):
         return Cell(model.iterators.source(plan,producer.node,value,environment=environment))
     if (value is not None and producer.kind is ProducerKind.ENUMERATE
             and value.root().tag=='enumerate'and children and children[0]is not None):
@@ -158,7 +158,7 @@ def analyze(model, plan, node, environment, *, contribute=None, first_value=None
                 raise ClassUnsupported(clause.source.expression,str(error),proof="typed comprehension iterable")from None
             value=model.expression(plan,source.node,inside)
         if adapt_source is not None:value=adapt_source(index,source,value,inside)
-        if model.iterators.needs_source_cursor(shape(value)):
+        if model.iterators.needs_source_cursor(shape(value),for_loop=True):
             value=Cell(model.iterators.source(plan,source.node,value,environment=inside))
         sources.append(source)
         adapted=_register_sources(model,plan,source,value,inside)
@@ -208,7 +208,7 @@ def _prepare(emitter, producer):
             setup+=before
         value=emitter.model.iterators.pull(emitter,node,source)
         return _Iterator(setup,value.kind,value.code)
-    if emitter.kind(node)!="str" and emitter.model.iterators.needs_source_cursor(emitter.kind(node)):
+    if emitter.kind(node)!="str" and emitter.model.iterators.needs_source_cursor(emitter.kind(node),for_loop=True):
         # An exact str is immutable: one captured value iterates like its cursor.
         setup,source=emitter.capture(emitter.expression(node))
         before,source=emitter.capture(emitter.model.iterators.construct(emitter,node,source));setup+=before

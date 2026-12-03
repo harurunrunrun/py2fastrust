@@ -54,7 +54,8 @@ class Namespace:
         # cells when their mutable allocation layouts refine; retaining an old
         # List[int] snapshot beside its refined layout would invent a payload.
         self.model.value_constraints.variables[variable]=facts
-        return union_type(*facts.alternatives)if facts.alternatives else None
+        from .native_class_tuple_concat import widen_kind
+        return widen_kind(union_type(*facts.alternatives))if facts.alternatives else None
 
     def contribute(self,destination,source,node,*,force=False):
         """Directional ABI flow from a binding; never widen its source value."""
