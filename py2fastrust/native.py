@@ -987,6 +987,9 @@ class _Generator:
                 code=information.slot if info!="int"or self.bits else f"({information.slot}).clone()"
                 found.append((name,info,code))
             elif isinstance(info,_DictInfo):found.append((name,"dict_int",f"&mut {information.slot}"))
+            elif info=="str":
+                # Immutable text; a clone shares the caller's snapshot.
+                found.append((name,"str",f"({information.slot}).clone()"))
             else:raise _Unsupported
         return tuple(found)
 

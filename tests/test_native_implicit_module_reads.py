@@ -39,6 +39,19 @@ depth = [0] * n
 print(lca(3, 4))
 '''
 
+# Module text read by a recursive function, rebound between calls.
+TEXT = '''def count(lo, hi):
+    if hi - lo <= 1:
+        return 1 if text[lo] == 'a' else 0
+    mid = (lo + hi) // 2
+    return count(lo, mid) + count(mid, hi)
+original = input()
+text = original
+first = count(0, len(text))
+text = original[::-1] + 'aa'
+print(first, count(0, len(text)), text[-3:])
+'''
+
 # Every program still matches CPython, through either path.
 OTHERS = (
     # The function writes module data.
@@ -72,6 +85,11 @@ class ImplicitModuleReadSelection(unittest.TestCase):
         self.assertNotIn('ClassScope', lowered)
         self.assertNotIn('native_global_0', lowered)
 
+    def test_module_text_is_an_implicit_argument(self):
+        source = self.lowered(TEXT)
+        self.assertNotIn('ClassScope', source)
+        self.assertIn('native_global_0: NativeText', source)
+
     def test_writes_from_functions_keep_namespace_frames(self):
         self.assertIn('ClassScope', self.lowered(OTHERS[3]))
 
@@ -82,6 +100,7 @@ class ImplicitModuleReadExecution(unittest.TestCase):
 
     def test_programs_match_cpython(self):
         self.compare(TREE, ('13\n', '2\n'))
+        self.compare(TEXT, ('banana\n', 'b\n'))
         for source in OTHERS:
             with self.subTest(source=source):
                 self.compare(source)
