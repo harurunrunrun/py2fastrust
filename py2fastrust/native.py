@@ -1644,7 +1644,8 @@ class _Generator:
             return alias
         if isinstance(node, ast.For):
             from .native_iterators import try_for_loop
-            return try_for_loop(self, node, environment)
+            from .native_fused_list_loops import fuse
+            return fuse(self, node, environment, try_for_loop(self, node, environment))
         if isinstance(node, ast.ImportFrom):
             if self.function is not None or node.module != "collections" or node.level:
                 raise _Unsupported

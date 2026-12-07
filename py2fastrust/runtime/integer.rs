@@ -525,8 +525,16 @@ impl Int {
     fn bit_count(&self) -> usize {
         match &self.0 {
             IntRepr::Small(n) => n.unsigned_abs().count_ones() as usize,
-            IntRepr::Big { digits, .. } => digits.iter().map(|n| n.count_ones() as usize).sum(),
+            IntRepr::Big { digits, .. } => Self::popcount_pairs(digits),
         }
+    }
+    // Population count of 32-bit words, two words per 64-bit count.
+    #[inline(always)]
+    fn popcount_pairs(words: &[u32]) -> usize {
+        let mut pairs = words.chunks_exact(2);
+        let mut total: usize = pairs.by_ref().map(|pair| ((pair[0] as u64) | ((pair[1] as u64) << 32)).count_ones() as usize).sum();
+        if let [last] = pairs.remainder() { total += last.count_ones() as usize; }
+        total
     }
 
     fn nat_bits(a: &[u32]) -> usize {
@@ -1651,6 +1659,43 @@ impl Int {
     fn bitand(&self, other: &Self) -> Self {
         self.bitop(other, 0)
     }
+    // Truth of `self & other` without building the result.
+    #[inline(always)]
+    fn bitand_truth(&self, other: &Self) -> bool {
+        if let (IntRepr::Small(a), IntRepr::Small(b)) = (&self.0, &other.0) {
+            return a & b != 0;
+        }
+        self.bitand_truth_extended(other)
+    }
+    // `(self & other).bit_count()` without building the conjunction.
+    fn bitand_count(&self, other: &Self) -> usize {
+        if let (IntRepr::Small(a), IntRepr::Small(b)) = (&self.0, &other.0) {
+            return (a & b).unsigned_abs().count_ones() as usize;
+        }
+        if INT_BITS == 0 && !self.is_negative() && !other.is_negative() {
+            let a = self.magnitude();
+            let b = other.magnitude();
+            let n = a.len().min(b.len());
+            let mut total = 0usize;
+            let mut i = 0;
+            while i + 1 < n {
+                total += (((a[i] & b[i]) as u64) | (((a[i + 1] & b[i + 1]) as u64) << 32)).count_ones() as usize;
+                i += 2;
+            }
+            if i < n { total += (a[i] & b[i]).count_ones() as usize; }
+            return total;
+        }
+        self.bitand(other).bit_count()
+    }
+    #[inline(never)]
+    fn bitand_truth_extended(&self, other: &Self) -> bool {
+        if INT_BITS == 0 && !self.is_negative() && !other.is_negative() {
+            let a = self.magnitude();
+            let b = other.magnitude();
+            return a.iter().zip(b.iter()).any(|(&x, &y)| x & y != 0);
+        }
+        !self.bitand(other).is_zero()
+    }
     fn bitor(&self, other: &Self) -> Self {
         self.bitop(other, 1)
     }
@@ -2257,6 +2302,12 @@ impl Int {
     fn ratio(&self, denominator: &Self) -> Result<f64, String> {
         if denominator.is_zero() {
             return Err("ZeroDivisionError: division by zero".into());
+        }
+        // Exact doubles divide with one IEEE rounding, CPython's fast path.
+        if let (IntRepr::Small(a), IntRepr::Small(b)) = (&self.0, &denominator.0) {
+            if a.unsigned_abs() <= 1 << 53 && b.unsigned_abs() <= 1 << 53 {
+                return Ok(*a as f64 / *b as f64);
+            }
         }
         let sign = u64::from(self.is_negative() ^ denominator.is_negative()) << 63;
         if self.is_zero() {

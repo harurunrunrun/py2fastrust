@@ -2110,6 +2110,9 @@ class Emitter:
         return Expression(result.code,"bool",result.constant)
 
     def condition_leaf(self,node):
+        from .native_bitand_truth import emit_class
+        masked=emit_class(self,node)
+        if masked is not None:return masked
         value=self.expression(node)
         owner,result=self.fresh(),self.fresh()
         captured=Expression(owner,value.kind,value.constant)
@@ -2421,6 +2424,9 @@ class Emitter:
             if field_item is not None:
                 return Expression('{'+field_item[0]+field_item_load(self,field_item[1],node,wanted).code+'}',wanted)
             loaded=self.expression(node.value)
+            from .native_stdio import borrowed_class_bytes_item
+            item=borrowed_class_bytes_item(self,node,loaded,wanted)
+            if item is not None:return item
             borrowed=self.readonly_list_place(node.value,loaded)
             setup,owner = self.capture(loaded)
             if borrowed is not None:setup,owner="",Expression(borrowed,owner.kind)
@@ -2972,6 +2978,9 @@ class Emitter:
         from .native_text_window_keys import emit_get as emit_window_get
         window=emit_window_get(self,node)
         if window is not None:return window
+        from .native_bitand_truth import emit_class_count
+        common=emit_class_count(self,node)
+        if common is not None:return common
         from .native_retained_generators import emit_method as retained_method
         retained=retained_method(self,node)
         if retained is not None:return retained

@@ -78,6 +78,9 @@ fn native_float_div(a: f64, b: f64) -> Result<f64, String> {
 // Scaling uses a remainder below 2^127, so each doubling fits u128.
 fn native_integer_ratio(a: NativeInt, b: NativeInt) -> Result<f64, String> {
     if b == 0 { return Err("ZeroDivisionError: division by zero".into()); }
+    // Both operands are exact doubles: IEEE division rounds the true quotient
+    // once, which is CPython's result (its own fast path).
+    if a.unsigned_abs() <= 1 << 53 && b.unsigned_abs() <= 1 << 53 { return Ok(a as f64 / b as f64); }
     let sign = if (a < 0) != (b < 0) { 1_u64 << 63 } else { 0 };
     let (a, b) = (a.unsigned_abs() as u128, b.unsigned_abs() as u128);
     if a == 0 { return Ok(f64::from_bits(sign)); }

@@ -183,8 +183,21 @@ class BigIntGenerator(BigIntText, BigIntLists, _Generator):
         return super().scalar_kind(values)
 
     def integer_bit_query(self, node, environment):
-        value = self.expression(node.func.value, environment)
         method = node.func.attr
+        operand = node.func.value
+        if method == "bit_count" and isinstance(operand, ast.BinOp) and isinstance(operand.op, ast.BitAnd):
+            # (a & b).bit_count() counts the common bits without building a & b.
+            left = self.expression(operand.left, environment)
+            right = self.expression(operand.right, environment)
+            if left.kind == "int" and right.kind == "int":
+                first, second = self.temporary(), self.temporary()
+                code = (f"{{let {first}:Int={self.number(left)};let {second}:Int={self.number(right)};"
+                        f"Int::from_i128({first}.bitand_count(&{second}) as i128)}}")
+                constant = None
+                if left.constant is not None and right.constant is not None:
+                    constant = (int(left.constant) & int(right.constant)).bit_count()
+                return _Expression(code, "int", constant)
+        value = self.expression(operand, environment)
         code = f"Int::from_i128(({self.number(value)}).{method}() as i128)"
         constant = None if value.constant is None else getattr(int(value.constant), method)()
         return _Expression(code, "int", constant)

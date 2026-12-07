@@ -253,7 +253,7 @@ def try_expression(generator,node,environment):
                     raise _Unsupported
                 return _Expression(f"native_bytes_strip(&({value.code}),{str(method!='rstrip').lower()},{str(method!='lstrip').lower()})","bytes")
     if isinstance(node,ast.Subscript) and not isinstance(node.slice,ast.Slice):
-        value=generator.expression(node.value,environment)
+        value=_borrowed_bytes(generator,node,environment) or generator.expression(node.value,environment)
         if value.kind == "bytes":
             _enable(generator,integer_runtime=True)
             index=generator.expression(node.slice,environment)
@@ -345,3 +345,38 @@ def bytes_read(generator,node,environment):
     binding=environment.get(node.id)
     if not isinstance(binding,_Binding) or binding.kind!="bytes":return None
     return _Expression(binding.slot,"bytes",owned=False)
+
+
+_PLAIN_INDEX=(ast.Name,ast.Constant,ast.BinOp,ast.UnaryOp,ast.operator,ast.unaryop,ast.expr_context)
+
+
+def _borrowed_bytes(generator,node,environment):
+    """Borrow a bound bytes local for ``name[index]``.
+
+    The index is evaluated after the owner, so only an index made of names,
+    constants and arithmetic (which cannot rebind the local) may observe it
+    through a borrow instead of a copy of the whole buffer.
+    """
+    value=bytes_read(generator,node.value,environment)
+    if value is None or not all(isinstance(part,_PLAIN_INDEX)for part in ast.walk(node.slice)):return None
+    return _Expression('&'+value.code,'bytes',owned=False)
+
+
+def borrowed_class_bytes_item(emitter,node,loaded,wanted):
+    """``name[index]`` on a bytes local of a class-scope function, read in place.
+
+    The ordinary read clones the whole buffer out of its optional local slot.
+    The same slot is borrowed instead when the index cannot rebind the name.
+    """
+    import re
+    from .native_classes import Expression,domain
+    if not isinstance(node.value,ast.Name) or loaded.kind!='bytes' or domain(wanted) not in {'int'}:return None
+    if not all(isinstance(part,_PLAIN_INDEX)for part in ast.walk(node.slice)):return None
+    match=re.fullmatch(r'native_at\((class_local_\d+)\.clone\(\)(\.ok_or_else\(.*\)),(\d+),(.*)\)\?',loaded.code,re.S)
+    if match is None:return None
+    owner,offset=emitter.fresh(),emitter.fresh()
+    setup='let '+owner+':&Vec<u8>=native_at('+match[1]+'.as_ref()'+match[2]+','+match[3]+','+match[4]+')?;'
+    index_setup,index=emitter.capture(emitter.expression(node.slice))
+    position=emitter.at(f'class_index(&({emitter.number(index)}),{owner}.len()).map_err(|_|"IndexError: index out of range".to_owned())',node)
+    code=f"class_from_usize({owner}[{position}] as usize)"
+    return Expression('{'+setup+index_setup+'let '+offset+'='+code+';'+offset+'}','int')
