@@ -10,10 +10,14 @@ CASES = {
     'argument_and_type_errors': ('for operand in [7, "x", 2.5]:\n    try:\n        print("%x" % operand)\n    except TypeError:\n        print("type", operand)\ntry:\n    print("%d %d" % (1,))\nexcept TypeError:\n    print("few")\ntry:\n    print("%d" % (1, 2))\nexcept TypeError:\n    print("many")\nprint("%s" % 2.5, "%d" % "x")\n', ''),
     'characters': ('print("%c%c%c" % (72, "i", True))\nprint("[%3c|%-3c|%.0c|%05c]" % (65, "b", 0x263A, "z"))\nfor operand in [-1, 0x110000, "xy", 1.5, None]:\n    try:\n        print("%c" % operand)\n    except TypeError as error:\n        print("TypeError", error)\n    except OverflowError as error:\n        print("OverflowError", error)\nprint("%c" % 10**30)\n', ''),
     'integer_precision': ('for v in (4, -4, 0, 12345):\n    print("%.3d|%5.3d|%-6.3d|%05.3d|%+.3d|%#.4x|%#08.4x|%.0d|%.3o|% .2d|%.2X" % (v, v, v, v, v, v, v, v, v, v, v))\nprint("%.3d %.3i %.2u" % (2.7, True, 10**15))\n', ''),
+    'variable_length_tuples': ('e = [1, 2, 3, 4]\nprint("%d %d %d %d" % tuple(e))\nt = tuple(x * 2 for x in e)\nprint("%d-%d-%d-%d" % t)\ntry:\n    print("%d %d" % tuple(e))\nexcept TypeError as error:\n    print("TypeError", error)\ntry:\n    print("%d %d %d %d %d" % tuple(e))\nexcept TypeError as error:\n    print("TypeError", error)\na = tuple(["a"])\ntry:\n    print("%d %s" % a)\nexcept TypeError as error:\n    print("TypeError", error)\n', ''),
 }
 
 
 class NativePercentFormatTests(unittest.TestCase):
+    def test_variable_length_tuples(self):
+        compare(self, *CASES['variable_length_tuples'])
+
     def test_directives_flags_and_precision(self):
         compare(self, *CASES['directives_flags_and_precision'])
 

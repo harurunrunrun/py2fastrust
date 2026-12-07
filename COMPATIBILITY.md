@@ -96,6 +96,15 @@ and `__repr__` follow the decorator's generated methods; `__hash__` is None, so
 instances are never hashed by identity. A `field(default_factory=list)` builds
 a new list for each instance.
 
+When floats are tracked as objects (for example NaN keys in a heap), a float
+power whose result is proved real, `pow(x, y)` with such a proof, and
+`round(x[, n])` read the float values and produce new float objects.
+`%`-formatting with a variable-length tuple converts its items in order and
+reports missing or extra items as CPython does.
+
+Dictionary keys and set elements typed `None | int` or `None | str` keep
+CPython's hashes (`hash(None)` is constant), so set iteration order matches.
+
 `random.expovariate` uses CPython's formula `-log(1.0 - random()) / lambd` on
 the same Mersenne Twister stream; a zero rate raises `ZeroDivisionError`.
 

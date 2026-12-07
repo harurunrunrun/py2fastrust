@@ -39,6 +39,8 @@ def _canonical_field(code,size,index):
 
 def requires_secret(kind):
     from .native_numeric_keys import common_key
+    from .native_class_mappings import optional_key
+    if optional_key(kind)is not None:return requires_secret(optional_key(kind))
     kind=common_key(kind)
     if kind in {'str','bytes'}:return True
     if isinstance(kind,TupleType):return any(requires_secret(child)for child in kind.fields)
@@ -62,6 +64,10 @@ currently resembles an ordinary tuple.
 
 def canonical_hash(emitter,kind,code):
     from .native_numeric_keys import common_key
+    from .native_class_mappings import optional_key
+    if optional_key(kind)is not None:
+        item=emitter.fresh()
+        return 'match &('+code+'){None=>native_cp_hash_none(),Some('+item+')=>'+canonical_hash(emitter,optional_key(kind),'(*'+item+')')+'}'
     kind=common_key(kind)
     if isinstance(kind,EmptyType):return 'match '+code+'{}'
     from .native_numeric_keys import numeric,floating
@@ -198,6 +204,9 @@ class CPythonSets:
         roots=set()
         def hash_roots(kind):
             from .native_numeric_keys import numeric,floating,common_key
+            from .native_class_mappings import optional_key
+            if optional_key(kind)is not None:
+                roots.add('native_cp_hash_none');hash_roots(optional_key(kind));return
             kind=common_key(kind)
             if numeric(kind)and floating(kind):roots.add('native_numeric_key_hash')
             elif kind in {'int','bool','int_bool'}:roots.add('native_cp_hash_native')

@@ -109,6 +109,10 @@ def binary(emitter,operator,left,right,node,wanted):
             raise ClassUnsupported(node,'floating power results need retained float identity at every power-result producer; that adapter is not implemented',proof='floating power result identity')
         return None
     if isinstance(operator,ast.Pow):
+        from .native_float_powers import kind as power_kind,frame as real_power
+        if right.kind=='float'and power_kind(node,emitter.model.integer,model=emitter.model,plan=emitter.plan)=='float':
+            # A proved real power is one new float object (see native_float_powers.frame).
+            return real_power(emitter,operator,left,right,node,wanted)
         from .native_classes import ClassUnsupported
         raise ClassUnsupported(node,'floating power results need retained float/complex identity at their actual producer; that adapter is not implemented',proof='floating power result identity')
     if not isinstance(operator,(ast.Add,ast.Sub,ast.Mult,ast.Div,ast.FloorDiv,ast.Mod)):return None

@@ -2052,6 +2052,11 @@ class Emitter:
                 or getattr(option,"_native_function_reference",False)and getattr(value.kind,"_native_function_reference",False)and set(value.kind.targets)<=set(option.targets)
                 or isinstance(option,TupleType)and isinstance(value.kind,TupleType)
                     and len(option.fields)==len(value.kind.fields)and tuple_nominal_compatible(option,value.kind)),None)
+            if chosen is None and isinstance(value.kind,TupleType)and not getattr(value.kind,'_native_named_tuple',False):
+                # A fixed tuple joins a variable-length tuple member item by item.
+                from .native_types import TupleSequenceType
+                chosen=next((option for option in choices if isinstance(option,TupleSequenceType)
+                             and all(field==option.element or field in alternatives(option.element)for field in value.kind.fields)),None)
             if chosen is None:raise ClassUnsupported(node)
             return construct(kind,chosen,self.coerce(value,chosen,node))
         if kind == "int_bool"and value.kind in {"int","bool"}:

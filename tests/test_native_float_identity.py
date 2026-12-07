@@ -345,12 +345,6 @@ BOUNDARIES={'constant_nan_origin': ('import heapq\n'
                               'heapq.heapify(queue)\n'
                               'print(sum([],value))\n',
                               'sum'),
- 'round_boundary': ('import heapq\n'
-                    "value=float('nan')\n"
-                    'queue=[(value,2),(value,1)]\n'
-                    'heapq.heapify(queue)\n'
-                    'print(round(1.25,1))\n',
-                    'round'),
  'format_boundary': ('import heapq\n'
                      "value=float('nan')\n"
                      'queue=[(value,2),(value,1)]\n'
@@ -464,6 +458,25 @@ def f():
     x = rng.random()
     return cand, x, x == x, [x] == [x]
 print(f())
+'''
+        execution.HeapExecutionTests.compare(self,source,('',))
+
+    def test_real_powers_and_round_make_new_floats(self):
+        # Proved real float powers and round() read float values and make new float objects.
+        source='''import heapq
+def main():
+    h = []
+    s = 0.0
+    for it in range(30):
+        d = -(it % 7) * 0.5
+        t = 0.01 * (0.02 / 0.01) ** (it / 30)
+        p = pow(2.718281828, d / t)
+        q = 2.0 ** (it / 10)
+        s += p + q
+        heapq.heappush(h, (-p, it, round(q, 2)))
+    a = h[0][0] + 2.675
+    print(s, heapq.heappop(h), pow(2, 0.5), round(a), round(a, 2), round(2.5), round(1234.5678, -2), round(7, 1), round(1.25, 1))
+main()
 '''
         execution.HeapExecutionTests.compare(self,source,('',))
 

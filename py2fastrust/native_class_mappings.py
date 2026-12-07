@@ -43,7 +43,22 @@ class MappingRecord:
 def mapping_kind(kind):return isinstance(kind,MappingType)
 
 
+def optional_key(kind):
+    """The key kind of a `None | key` union whose other alternative is one int or text kind, or None.
+
+    Such keys are stored as `Option<canonical>`: None hashes as CPython's
+    constant hash(None) and never equals an int or str key.
+    """
+    from .native_unions import union_kind
+    if kind is None or not union_kind(kind):return None
+    parts=alternatives(kind)
+    rest=[part for part in parts if part!='none']
+    if len(rest)!=1 or len(parts)!=2:return None
+    return rest[0]if rest[0]in {'int','bool','int_bool','str','bytes'}else None
+
+
 def key_supported(kind):
+    if optional_key(kind)is not None:return True
     from .native_numeric_keys import numeric,common_key
     from .native_unions import union_kind
     if union_kind(kind)and not numeric(kind):
@@ -64,6 +79,9 @@ def key_pending(kind):
 
 def key_compatible(left,right):
     from .native_numeric_keys import common_key
+    if optional_key(left)is not None or optional_key(right)is not None:
+        if 'none'in {left,right}:return True
+        return key_compatible(optional_key(left)or left,optional_key(right)or right)
     left,right=common_key(left),common_key(right)
     if left is None or right is None:return False
     if isinstance(left,EmptyType)or isinstance(right,EmptyType):return False
@@ -79,6 +97,7 @@ def key_compatible(left,right):
 def canonical_type(kind):
     from .native_key_types import canonical_tuple
     from .native_numeric_keys import numeric,floating,common_key
+    if optional_key(kind)is not None:return 'Option<'+canonical_type(optional_key(kind))+'>'
     kind=common_key(kind)
     if numeric(kind)and floating(kind):return 'NativeNumericKey'
     if isinstance(kind,EmptyType):return 'NativeEmpty'
@@ -97,6 +116,12 @@ def canonical(emitter,value,*,wanted=None):
     from .native_numeric_keys import numeric,floating,common_key,canonical as numeric_canonical
     from .native_unions import project,union_kind
     kind,code=value.kind,value.code
+    target=optional_key(kind if wanted is None else wanted)
+    if target is not None:
+        whole=kind if wanted is None else wanted
+        if union_kind(kind):return project(kind,code,lambda child,text:canonical(emitter,Expression('('+text+').clone()',child),wanted=whole))
+        if kind=='none':return 'None'
+        return 'Some('+canonical(emitter,value,wanted=target)+')'
     wanted=common_key(kind if wanted is None else wanted)
     if numeric(wanted)and floating(wanted):return numeric_canonical(emitter,value)
     if union_kind(kind):return project(kind,code,lambda child,text:canonical(emitter,Expression('('+text+').clone()',child),wanted=wanted))
@@ -124,6 +149,11 @@ def query_canonical(emitter,value,wanted):
     from .native_key_types import canonical_tuple
     from .native_numeric_keys import query as numeric_query,common_key
     from .native_unions import project,union_kind
+    if optional_key(wanted)is not None:
+        if union_kind(value.kind)and value.kind!=wanted:
+            return project(value.kind,value.code,lambda kind,code:query_canonical(emitter,Expression('('+code+').clone()',kind),wanted))
+        if not key_compatible(value.kind,wanted):return 'None::<'+canonical_type(wanted)+'>'
+        return 'Some('+canonical(emitter,value,wanted=wanted)+')'
     wanted=common_key(wanted)
     if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:query_canonical(emitter,Expression('('+code+').clone()',kind),wanted))
     converted=numeric_query(emitter,value,wanted)

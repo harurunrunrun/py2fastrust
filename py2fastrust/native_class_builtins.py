@@ -247,7 +247,12 @@ def emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=F
         power_allowed=False
         if identity.name=='pow':
             from .native_integral_powers import retained_call_supported
-            power_allowed=retained_call_supported(arguments,keywords)
+            from .native_float_powers import retained_real_call
+            power_allowed=retained_call_supported(arguments,keywords)or retained_real_call(arguments,keywords)
+        if identity.name=='round':
+            # round reads the float value and returns an int or a new float object.
+            from .native_types import alternatives as choices
+            power_allowed=bool(arguments)and all(kind in {'float','int','bool','int_bool'}for value in arguments for kind in choices(value.kind))
         if not power_allowed:
             from .native_classes import ClassUnsupported
             raise ClassUnsupported(node,identity.name+' needs its retained float producer/observer adapter in identity-sensitive containers; that adapter is not implemented',proof='typed float producer and observer contract')

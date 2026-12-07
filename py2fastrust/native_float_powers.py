@@ -203,6 +203,16 @@ def kind(node,integer=None,*,model=None,plan=None):
     return 'float'if real else RESULT
 
 
+def retained_real_call(arguments,keywords):
+    """pow(base, exp) with a float exponent lowers through `frame`, which keeps float identity."""
+    from .native_classes import Expression
+    from .native_class_numeric_calls import _bind
+    binding,error=_bind(arguments,tuple(keywords.items())if hasattr(keywords,'items')else keywords,Expression('()','none'))
+    if error:return False
+    base=set(alternatives(binding['base'].kind));exponent=set(alternatives(binding['exp'].kind))
+    return bool(base)and base<=NUMERIC and exponent=={'float'}and set(alternatives(binding['mod'].kind))=={'none'}
+
+
 def requires_frames(unit,analysis):
     from .references import BuiltinIdentity
     nodes={unit.ordinal(node):node for node in ast.walk(unit.tree)}
@@ -224,12 +234,15 @@ def frame(emitter,operator,left,right,node,wanted):
     if not isinstance(operator,ast.Pow)or left.kind not in NUMERIC or right.kind!='float':return None
     from .native_classes import Expression
     from .native_float_constructor import frame_value
+    from .native_float_identity import raw,wrap
     emitter.model.float_power_required=True
     first,second,parts=emitter.fresh(),emitter.fresh(),emitter.fresh()
-    setup='let '+first+'='+frame_value(emitter,left,node)+';let '+second+'='+right.code+';'
+    # Under float identity the operands carry their object identity; the power
+    # reads their values and its result is a new float object.
+    setup='let '+first+'='+frame_value(emitter,raw(emitter,left),node)+';let '+second+'='+raw(emitter,right).code+';'
     setup+='let '+parts+'='+emitter.at('native_float_power_parts('+first+','+second+')',node)+';'
     result=kind(node,emitter.model.integer,model=emitter.model,plan=emitter.plan)
-    real=emitter.coerce(Expression(parts+'.0','float'),wanted,node)
+    real=emitter.coerce(Expression(wrap(emitter,parts+'.0',node),'float'),wanted,node)
     if result=='float':return Expression('{'+setup+real+'}',wanted)
     emitter.model.complex_values_required=True
     complex_value='NativeComplex{real:'+parts+'.0,imag:'+parts+'.1}'

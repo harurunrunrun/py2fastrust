@@ -184,10 +184,28 @@ def emit(emitter, operator, left, right, node, wanted):
     from .native import _string
     from .native_types import tuple_field
     setup, holder = emitter.capture(right)
-    if isinstance(right.kind, TupleType):
+    from .native_types import TupleSequenceType, alternatives
+    from .native_unions import union_kind
+    if union_kind(right.kind) and any(isinstance(kind, (TupleType, TupleSequenceType)) for kind in alternatives(right.kind)):
+        from .native_classes import ClassUnsupported
+        raise ClassUnsupported(node, '%-formatting with a value that may or may not be a tuple needs per-alternative argument unpacking; that dispatch is not implemented',
+                               types=(('right', right.kind),), proof='percent-format argument tuple dispatch')
+    if isinstance(right.kind, TupleSequenceType) and not getattr(right.kind, '_native_named_tuple', False):
+        # A variable-length tuple supplies one argument per item; its length is checked at run time.
+        # Items are converted in order: a missing item fails at its directive,
+        # extra items fail after every directive has been converted.
+        count = len(directives)
+        missing = emitter.at('Err::<(),String>("TypeError: not enough arguments for format string".to_owned())', node)
+        values = [Expression('{if ' + holder.code + '.len()<=' + str(index) + '{' + missing + ';}' + holder.code + '.as_slice()[' + str(index) + '].clone()}', right.kind.element)
+                  for index in range(count)]
+        extra = ('if ' + holder.code + '.len()>' + str(count) + '{'
+                 + emitter.at('Err::<(),String>("TypeError: not all arguments converted during string formatting".to_owned())', node) + ';}')
+    elif isinstance(right.kind, TupleType):
         values = [Expression(tuple_field(holder.code, index) + '.clone()', field) for index, field in enumerate(right.kind.fields)]
+        extra = ''
     else:
         values = [holder]
+        extra = ''
     if len(values) < len(directives):
         return Expression(emitter.at(f'Err::<{emitter.rust_type(wanted)},String>("TypeError: not enough arguments for format string".to_owned())', node), wanted)
     if len(values) > len(directives):
@@ -201,4 +219,5 @@ def emit(emitter, operator, left, right, node, wanted):
             parts.append(before + f'{result}.push_str(&({text.code}));')
         elif piece:
             parts.append(f'{result}.push_str({_string(piece)});')
+    parts.append(extra)
     return Expression(emitter.coerce(Expression('{' + ''.join(parts) + f'NativeText::from({result})' + '}', 'str'), wanted, node), wanted)

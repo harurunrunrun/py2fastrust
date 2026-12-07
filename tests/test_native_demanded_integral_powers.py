@@ -168,10 +168,6 @@ BOUNDARIES={'float_exponent_boundary': ("shared=float('nan')\n"
                                    ' modulus=None if flag else 5\n'
                                    ' print(pow(2,exponent,modulus))\n',
                                    'pow'),
- 'floating_exponent_call_boundary': ("shared=float('nan')\n"
-                                     'print((shared,)==(shared,))\n'
-                                     'print(pow(2,0.5))\n',
-                                     'pow'),
  'unproved_set_power_history': ('exponent=int(input())\n'
                                 'items={2**exponent}\n'
                                 'print(sorted(items))\n',
