@@ -73,7 +73,8 @@ def emit(emitter, node, source, accumulator, wanted):
         # integer addition makes the fold independent of traversal order.
         entries = ('for (' + key + ',_,_) in ' + read + '.entries(){' if mapping_kind(kind) and kind.record.category == 'set'
                    else 'for (' + key + ',' + value + ') in ' + read + '.entries.iter(){')
-        return ('{let ' + owner + '=' + text + ';let ' + read + '=' + owner + '.borrow();' + entries + action + '}}')
+        # A projected union payload is a reference to the handle: clone it.
+        return ('{let ' + owner + '=(' + text + ').clone();let ' + read + '=' + owner + '.borrow();' + entries + action + '}}')
 
     def branch(kind, text):
         if mapping_kind(kind):

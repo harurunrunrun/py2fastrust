@@ -213,7 +213,8 @@ def try_expression(generator,node,environment):
                     count=size
             kind="bytes" if reader.binary else "text"
             call=generator.at(f"native_stdin_read_{kind}(&mut native_input.reader,{count},{str(reader.line).lower()})",node)
-            return (_Expression(f"{{{setup} {call}}}","bytes")if reader.binary else _text_expression(f"{{{setup} {call}}}"))
+            code=f"{{{setup} {call}}}"if setup else call
+            return (_Expression(code,"bytes")if reader.binary else _text_expression(code))
         if isinstance(node.func,ast.Name) and node.func.id in {"int","len","bool"} and len(node.args)==1 and not node.keywords:
             argument=node.args[0]
             if (isinstance(argument,ast.Call) and isinstance(argument.func,ast.Name)
@@ -377,6 +378,6 @@ def borrowed_class_bytes_item(emitter,node,loaded,wanted):
     owner,offset=emitter.fresh(),emitter.fresh()
     setup='let '+owner+':&Vec<u8>=native_at('+match[1]+'.as_ref()'+match[2]+','+match[3]+','+match[4]+')?;'
     index_setup,index=emitter.capture(emitter.expression(node.slice))
-    position=emitter.at(f'class_index(&({emitter.number(index)}),{owner}.len()).map_err(|_|"IndexError: index out of range".to_owned())',node)
+    position=emitter.at(f'class_index(&({emitter.number(index)}),{owner}.len()).map_err(|error|class_index_error(error,"IndexError: index out of range"))',node)
     code=f"class_from_usize({owner}[{position}] as usize)"
     return Expression('{'+setup+index_setup+'let '+offset+'='+code+';'+offset+'}','int')

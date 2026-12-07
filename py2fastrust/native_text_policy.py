@@ -33,7 +33,7 @@ fn native_big_text_item(text:&str,index:&Int)->Result<String,String> {
 ''',
     "class_string_get": r'''
 fn class_string_get(value:&str,index:&NativeInt)->Result<String,String> {
-    let index=class_index(index,value.len()).map_err(|_|"IndexError: string index out of range".to_string())?;
+    let index=class_index(index,value.len()).map_err(|error|class_index_error(error,"IndexError: string index out of range"))?;
     Ok((value.as_bytes()[index] as char).to_string())
 }
 ''',

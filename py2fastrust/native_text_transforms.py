@@ -11,11 +11,11 @@ diagnostics, as for upper() and lower().
 import ast
 
 PADDING = {'ljust': 0, 'rjust': 1, 'center': 2, 'zfill': 3}
-CASES = {'swapcase': 0, 'capitalize': 1, 'title': 2}
+CASES = {'swapcase': 0, 'capitalize': 1, 'title': 2, 'casefold': 3}
 AFFIXES = {'removeprefix': True, 'removesuffix': False}
 NAMES = frozenset(PADDING) | frozenset(CASES) | frozenset(AFFIXES)
 ARITY = {'ljust': (1, 2), 'rjust': (1, 2), 'center': (1, 2), 'zfill': (1, 1),
-         'swapcase': (0, 0), 'capitalize': (0, 0), 'title': (0, 0), 'removeprefix': (1, 1), 'removesuffix': (1, 1)}
+         'swapcase': (0, 0), 'capitalize': (0, 0), 'title': (0, 0), 'casefold': (0, 0), 'removeprefix': (1, 1), 'removesuffix': (1, 1)}
 INTEGRAL = frozenset({'int', 'bool', 'int_bool'})
 
 
@@ -53,8 +53,10 @@ def analyze(model, plan, node, receiver, arguments, keywords):
     if name not in NAMES or shape(receiver) != 'str':
         return None
     if name in CASES and model.string_mode != 'ascii':
-        raise ClassUnsupported(node, f'str.{name}() in Unicode mode requires Python 3.14 case-mapping data and title-case properties; this native adapter currently implements the ASCII profile',
-                               proof='Python Unicode case mapping and conditional casing')
+        from .native_unicode_case import supported
+        if not supported():
+            raise ClassUnsupported(node, f'str.{name}() in Unicode mode needs Unicode 16.0.0 case-mapping data from the converting CPython',
+                                   proof='Python Unicode case mapping and conditional casing')
     if _arity_error(name, arguments, keywords) is None:
         for index, argument in enumerate(arguments):
             kinds = alternatives(shape(argument))
@@ -93,6 +95,9 @@ def emit(emitter, node, receiver, arguments, keywords, wanted):
         fill = '"0"' if name == 'zfill' else '" "' if len(arguments) == 1 else '(' + arguments[1].code + ').as_str()'
         call = f'native_text_pad({text},{wide},{fill},{PADDING[name]},{unicode})'
         code = 'NativeText::from(' + emitter.at(call, node) + ')'
+    elif name in CASES and emitter.model.string_mode != 'ascii':
+        from .native_unicode_case import emit as unicode_case
+        code = unicode_case(emitter, receiver.code, name)
     elif name in CASES:
         used.add('case')
         code = f'NativeText::from(native_text_ascii_case({text},{CASES[name]}))'
@@ -133,6 +138,7 @@ fn native_text_ascii_case(text:&str,mode:u8)->String{
         let next=match mode{
             0=>if c.is_ascii_uppercase(){c.to_ascii_lowercase()}else{c.to_ascii_uppercase()},
             1=>if index==0{c.to_ascii_uppercase()}else{c.to_ascii_lowercase()},
+            3=>c.to_ascii_lowercase(),
             _=>{let next=if previous{c.to_ascii_lowercase()}else{c.to_ascii_uppercase()};previous=c.is_ascii_alphabetic();next}
         };
         result.push(next);

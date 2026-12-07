@@ -13,13 +13,23 @@ type ClassTask = Pin<Box<dyn Future<Output = ()>>>;
 type ClassList<T> = Rc<RefCell<Vec<T>>>;
 
 struct ClassControl { child: Option<ClassTask>, depth: usize, limit: usize }
-struct ClassIo { input: StandardInput, output: String }
+struct ClassIo { input: StandardInput, output: String, error: String }
+// sys.stderr is line buffered (CPython 3.9+): text is written out when a
+// write contains a newline, and at exit.
+fn class_stderr_write(scope:&ClassScope,text:&str){
+    let mut io=scope.io.borrow_mut();io.error.push_str(text);
+    if text.contains('\n'){use std::io::Write as _;let _=std::io::stderr().write_all(io.error.as_bytes());io.error.clear();}
+}
+fn class_stderr_flush(scope:&ClassScope){
+    let mut io=scope.io.borrow_mut();
+    if !io.error.is_empty(){use std::io::Write as _;let _=std::io::stderr().write_all(io.error.as_bytes());io.error.clear();}
+}
 #[derive(Clone)]
 struct ClassScope { control: Rc<RefCell<ClassControl>>, io: Rc<RefCell<ClassIo>> }
 impl ClassScope {
     fn new() -> Self {
         Self {control:Rc::new(RefCell::new(ClassControl{child:None,depth:0,limit:1000})),
-              io:Rc::new(RefCell::new(ClassIo{input:StandardInput::new(),output:String::new()}))}
+              io:Rc::new(RefCell::new(ClassIo{input:StandardInput::new(),output:String::new(),error:String::new()}))}
     }
 }
 struct ClassSyncDepth<'a>(&'a ClassScope);
@@ -126,11 +136,13 @@ fn class_execute_nested<T: 'static>(scope:&ClassScope, future:ClassFuture<T>) ->
 fn class_list<T>(values:Vec<T>) -> ClassList<T> {Rc::new(RefCell::new(values))}
 #[inline]
 fn class_slice_get<'a,T>(values:&'a[T],index:&NativeInt)->Result<&'a T,String> {
+    class_index_size(index)?;
     class_normalize_index(index,values.len()).and_then(|offset|values.get(offset))
         .ok_or_else(||"IndexError: list index out of range".into())
 }
 #[inline]
 fn class_slice_get_mut<'a,T>(values:&'a mut[T],index:&NativeInt)->Result<&'a mut T,String> {
+    class_index_size(index)?;
     class_normalize_index(index,values.len()).and_then(|offset|values.get_mut(offset))
         .ok_or_else(||"IndexError: list assignment index out of range".into())
 }

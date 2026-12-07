@@ -103,7 +103,10 @@ class Counters:
         kinds=alternatives(shape(receiver));name=node.func.attr
         if not kinds or not all(mapping_kind(kind)and kind.record.flavor=='Counter'for kind in kinds):return None
         if name=='elements':
-            raise ClassUnsupported(node,'Counter.elements requires a lazy repeated-key cursor with count snapshots and dictionary mutation checks; that iterator adapter is not implemented',types=(('receiver',shape(receiver)),),proof='Counter.elements pull-state protocol')
+            from .native_counter_elements import analyze as analyze_elements
+            result=analyze_elements(self.model,plan,node,receiver,arguments,keywords)
+            self.sites[(plan.index,id(node))]=CounterSite(receiver,name)
+            return result
         if name not in {'update','subtract','total','most_common'}:return None
         if name in {'update','subtract'}:
             if len(arguments)>1:raise ClassUnsupported(node,'this Counter mutation accepts at most one positional iterable; the supplied method binding is not represented',proof='Counter mutation argument binding')
@@ -141,6 +144,9 @@ class Counters:
             if argument.name is None:arguments.append(value)
             else:keywords.append((argument.name,value))
         wanted=emitter.kind(node)
+        if site.name=='elements':
+            from .native_counter_elements import emit as emit_elements
+            return Expression('{'+before+emit_elements(emitter,node,owner).code+'}',wanted)
         def branch(kind,text):
             captured,value=emitter.capture(Expression('('+text+').clone()',kind))
             return '{'+captured+self._emit_method(emitter,node,site,value,arguments,keywords,wanted)+'}'

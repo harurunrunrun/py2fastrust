@@ -28,7 +28,10 @@ def require(model,plan,node,role,*values):
 
 def comparison_demand(left,right,operator):
     if isinstance(operator,(ast.Is,ast.IsNot)):return False
-    if isinstance(operator,(ast.In,ast.NotIn)):return container(right)
+    if isinstance(operator,(ast.In,ast.NotIn)):
+        # A dictionary view search compares with the identity shortcut as well.
+        if any(getattr(kind,'_native_mapping_view',False)for kind in alternatives(right)):return floating(left)or container(right)
+        return container(right)
     for a in alternatives(left):
         for b in alternatives(right):
             same=isinstance(a,ListType)and isinstance(b,ListType)or isinstance(a,(TupleType,TupleSequenceType))and isinstance(b,(TupleType,TupleSequenceType))
@@ -42,6 +45,9 @@ def prepare(model):
     for(_,_,role),values in getattr(model,'native_float_identity_demands',{}).items():
         if isinstance(role,tuple)and role[0]=='comparison':
             active|=comparison_demand(shape(values[0]),shape(values[1]),role[1]())
+        elif isinstance(role,tuple)and role[0]=='scalar_identity':
+            # Equality with CPython's identity shortcut on scalar float operands.
+            active|=any(floating(shape(value))for value in values)
         else:active|=any(container(shape(value))for value in values)
     active|=any(floating(shape(record.key))for record in model.mappings.records)
     model.native_float_identity_enabled=active
@@ -149,6 +155,20 @@ def scalar_comparison(emitter,operator,left,right,node,*,identity=False):
     if identity and isinstance(operator,ast.Eq)and left.kind==right.kind=='float':
         code='(('+left.code+').nan_identity!=0&&('+left.code+').nan_identity==('+right.code+').nan_identity)||('+code+')'
     return code
+
+
+def search_equal(emitter,left,right,node):
+    """PyObject_RichCompareBool(item, value, Py_EQ) for sequence searches: identity first."""
+    from .native_unions import union_kind,project
+    from .native_classes import Expression
+    if enabled(emitter.model)and(union_kind(left.kind)or union_kind(right.kind))and 'float'in alternatives(left.kind)and 'float'in alternatives(right.kind):
+        if union_kind(left.kind):
+            return project(left.kind,left.code,lambda kind,code:search_equal(emitter,Expression('('+code+').clone()',kind),right,node))
+        return project(right.kind,right.code,lambda kind,code:search_equal(emitter,left,Expression('('+code+').clone()',kind),node))
+    if isinstance(left.kind,str)and isinstance(right.kind,str):
+        same=scalar_comparison(emitter,ast.Eq(),left,right,node,identity=True)
+        if same is not None:return same
+    return emitter.comparison(ast.Eq(),left,right,node)
 
 
 def builtin_container(kind):

@@ -36,6 +36,28 @@ class Handler:
     names: frozenset|None
 
 
+def _alias(model,item):
+    """The builtin exception class a settled module alias names (``Failure = ValueError``).
+
+    The alias is bound exactly once, by a top-level assignment from the
+    unshadowed builtin class name that precedes the handler (or the handler is
+    inside a function, which runs after the module statements that define it).
+    """
+    unit=getattr(model,'unit',None)
+    if unit is None or not isinstance(item,ast.Name)or not hasattr(unit,'bindings'):return None
+    stores=[binding for binding in unit.bindings if binding.name==item.id and binding.role!='load']
+    if len(stores)!=1 or stores[0].owner!=0:return None
+    for statement in unit.tree.body:
+        if(isinstance(statement,ast.Assign)and len(statement.targets)==1 and isinstance(statement.targets[0],ast.Name)
+                and statement.targets[0].id==item.id and isinstance(statement.value,ast.Name)and statement.value.id in _CLASSES):
+            if any(binding.name==statement.value.id and binding.role!='load'for binding in unit.bindings):return None
+            inside_function=any(isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef))and any(child is item for child in ast.walk(node))
+                                for node in ast.walk(unit.tree))
+            if not inside_function and item.lineno<=statement.lineno:return None
+            return statement.value.id
+    return None
+
+
 def _handler_names(model,plan,handler,environment):
     from .native_classes import ClassUnsupported
     from .references import BuiltinIdentity,UnboundReference
@@ -50,7 +72,7 @@ def _handler_names(model,plan,handler,environment):
             continue
         reference=model.builtin_identity(plan,item,environment)if isinstance(item,ast.Name)else None
         canonical=isinstance(reference,BuiltinIdentity)or isinstance(reference,UnboundReference)and not reference.local
-        spelling=model.display_name(reference.name)if canonical else None
+        spelling=model.display_name(reference.name)if canonical else _alias(model,item)
         if spelling not in _CLASSES:
             raise ClassUnsupported(item,'this except clause names a value that is not a proved canonical builtin exception class; matching user-defined or runtime-selected exception classes is not implemented',operation='exception handler type',proof='canonical builtin exception class identity')
         linker=getattr(model,'module_linker',None)

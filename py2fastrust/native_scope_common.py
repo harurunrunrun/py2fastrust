@@ -14,7 +14,7 @@ STRUCT = ('#[derive(Clone)]struct ClassScope{control:Rc<RefCell<ClassControl>>,'
           'io:Rc<RefCell<ClassIo>>,globals:Rc<RefCell<ClassGlobals>>,'
           'modules:Rc<RefCell<Vec<Option<ClassModuleRef>>>>}')
 FIELDS = ('control:Rc::new(RefCell::new(ClassControl{depth:0,limit:1000})),'
-          'io:Rc::new(RefCell::new(ClassIo{input:StandardInput::new(),output:String::new()}))')
+          'io:Rc::new(RefCell::new(ClassIo{input:StandardInput::new(),output:String::new(),error:String::new()}))')
 GROUPED = '''#[derive(Clone)]struct ClassScope{common:Rc<ClassScopeCommon>,globals:Rc<RefCell<ClassGlobals>>}
 struct ClassScopeCommon{control:Rc<RefCell<ClassControl>>,io:Rc<RefCell<ClassIo>>,modules:Rc<RefCell<Vec<Option<ClassModuleRef>>>>}
 impl std::ops::Deref for ClassScope{type Target=ClassScopeCommon;fn deref(&self)->&ClassScopeCommon{&self.common}}

@@ -195,6 +195,23 @@ def emit_hint(emitter,node,value,consumer):
     return project(value.kind,value.code,leaf)
 
 
+def emit_optional_length(emitter,node,value,*,identity):
+    """``try: len(value) except (TypeError, AttributeError)`` as Option<usize> for one source instance."""
+    size=emit_length_size(emitter,node,value,identity=identity)
+    if size is None:return 'None::<usize>'
+    model=emitter.model
+    from .native_class_calls import entry_result
+    body='Ok::<usize,NativeError>('+size+')'
+    call=('(||->ClassResult<usize>{'+body+'})()'if entry_result(model,emitter.plan)else'(async{'+body+'}).await')
+    typed=model.exceptions.used
+    suppress='error.message=="TypeError"||error.message.starts_with("TypeError:")||error.message=="AttributeError"||error.message.starts_with("AttributeError:")'
+    if typed:suppress='error.exception_kind==Some(ClassExceptionKind::TypeError)||('+suppress+')'
+    frame='('+str(node.lineno)+','+emitter.location_code()+')'
+    clean='if error.frames.last()==Some(&'+frame+'){error.frames.pop();}'
+    if typed:clean+='class_exception_sync(&error);'
+    return 'match '+call+'{Ok(value)=>Some(value),Err(mut error)if '+suppress+'=>{'+clean+'None},Err(error)=>return Err(error)}'
+
+
 def reserve_hint(emitter,node,values,hint):
     if hint is None:return ''
     emitter.model.source_hint_reserve=True

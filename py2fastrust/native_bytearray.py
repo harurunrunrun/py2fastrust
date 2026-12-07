@@ -137,6 +137,11 @@ def emit_binary(emitter,operator,left,right,node,wanted,inplace=False):
   if count.kind not in {'int','bool','int_bool'}:return failure(emitter,node,wanted,'format!("TypeError: can\'t multiply sequence by non-int of type \'{}\'",'+_type_name(emitter,count,node)+')')
   return Expression(emitter.at('class_bytearray_repeat(&'+owner.code+',&('+emitter.number(count)+'),'+str(inplace).lower()+')',node),wanted)
  if isinstance(operator,ast.Add):
+  from .native_unions import union_kind,project
+  from .native_types import alternatives
+  if left.kind==BYTEARRAY and union_kind(right.kind)and all(kind in {BYTEARRAY,'bytes'}for kind in alternatives(right.kind)):
+   # bytearray_concat accepts any buffer: dispatch each runtime alternative.
+   return Expression(project(right.kind,right.code,lambda kind,code:emit_binary(emitter,operator,left,Expression('('+code+').clone()',kind),node,wanted,inplace).code),wanted)
   if left.kind not in {BYTEARRAY,'bytes'}or right.kind not in {BYTEARRAY,'bytes'}:
    return failure(emitter,node,wanted,'format!("TypeError: can\'t concat {} to bytearray",'+_type_name(emitter,right,node)+')')
   source='('+right.code+').clone()'if right.kind=='bytes'else'('+right.code+').0.borrow().clone()'
@@ -294,6 +299,14 @@ def comparison(emitter,operator,left,right,node):
    a=left.code+'.0.borrow().as_slice()'if left.kind==BYTEARRAY else left.code+'.as_slice()';b=right.code+'.0.borrow().as_slice()'if right.kind==BYTEARRAY else right.code+'.as_slice()'
    symbol={ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast.GtE:'>='}[type(operator)]
    return '('+a+')'+symbol+'('+b+')'
+  # bytearray_richcompare compares the raw buffers of any buffer exporter; array
+  # returns NotImplemented to a non-array operand, so both orders compare buffers.
+  if any(getattr(kind,'_native_array',False)for kind in(left.kind,right.kind))and all(kind==BYTEARRAY or getattr(kind,'_native_array',False)for kind in(left.kind,right.kind)):
+   def raw(value):
+    if value.kind==BYTEARRAY:return value.code+'.0.borrow().as_slice().to_vec()'
+    return value.code+'.0.borrow().iter().flat_map(|item|item.to_ne_bytes()).collect::<Vec<u8>>()'
+   symbol={ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast.GtE:'>='}[type(operator)]
+   return '('+raw(left)+')'+symbol+'('+raw(right)+')'
   if isinstance(operator,(ast.Eq,ast.NotEq)):return str(isinstance(operator,ast.NotEq)).lower()
  raise ClassUnsupported(node,'bytearray comparison '+type(operator).__name__+' needs a bytes-like or integral containment adapter; that comparison is not implemented',proof='native bytearray comparison')
 

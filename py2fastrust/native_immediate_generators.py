@@ -173,12 +173,24 @@ class Generators:
         caller_location=emitter.location_code()
         generator_binding=self.model.unit.scope_for(record.node).ordinal
         stage=emitter.fresh();label='generator_result_'+emitter.fresh()
+        state={}
+        def floating_sum():
+            from .native_types import alternatives as choices
+            start_list=len(arguments)==2 and domain(arguments[1].kind)=='list'
+            return not start_list and 'float'in choices(wanted)
         def initialize(e,result,kind):
             if append_item is not None:return ''
             if name=='list':return f'let mut {result}:Vec<{e.rust_type(kind.element)}>=Vec::new();'
             if name=='sum':
                 initial=arguments[1]if len(arguments)==2 else Expression(e.literal(0),'int',0)
-                return f'let mut {result}={e.coerce(initial,kind,node)};'
+                code=f'let mut {result}={e.coerce(initial,kind,node)};'
+                if floating_sum():
+                    # builtin_sum_impl: compensated float summation, as for other iterables.
+                    from .native_float_sum import emit as float_sum
+                    state['names']=tuple(e.fresh()for _ in range(8))
+                    setup,_,_=float_sum(e,node,initial,'int',kind,'()',result,names=state['names'])
+                    code+=setup
+                return code
             if name in {'min','max'}:return f'let mut {result}:Option<{e.rust_type(kind)}>=None;'
             return "'"+label+':{'
         def append(e,result,semantic):
@@ -195,6 +207,12 @@ class Generators:
                     # A list start concatenates with list.__add__ per item.
                     computed=e.binary(ast.Add(),Expression(result+'.clone()',wanted),item,node,wanted,identity=('sum_sequence_add',))
                     action=f'{result}={e.coerce(computed,wanted,node)};'
+                elif name=='sum'and floating_sum():
+                    from .native_float_sum import emit as float_sum
+                    initial=arguments[1]if len(arguments)==2 else Expression(e.literal(0),'int',0)
+                    held=e.fresh()
+                    _,step,_=float_sum(e,node,initial,item.kind,wanted,held,result,names=state['names'])
+                    action=f'let {held}={item.code};'+step
                 elif name=='sum':
                     computed=e.numeric.binary(ast.Add(),e.scalar(Expression(result+'.clone()',wanted)),e.scalar(item),node)
                     action=f'{result}={e.coerce(computed,wanted,node)};'
@@ -212,6 +230,11 @@ class Generators:
             with self.context(e,caller_scope,caller_binding):
                 if append_item is not None:ending='()'
                 elif name=='list':ending=f'class_list({result})'
+                elif name=='sum'and floating_sum():
+                    from .native_float_sum import emit as float_sum
+                    initial=arguments[1]if len(arguments)==2 else Expression(e.literal(0),'int',0)
+                    _,_,done=float_sum(e,node,initial,'int',kind,'()',result,names=state['names'])
+                    ending='{'+done+result+'}'
                 elif name=='sum':ending=result
                 elif name in {'min','max'}:ending=e.at(f'{result}.ok_or_else(||"ValueError: {name}() iterable argument is empty".to_owned())',node)
                 elif name=='next':

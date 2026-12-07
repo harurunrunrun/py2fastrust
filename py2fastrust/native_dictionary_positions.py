@@ -39,7 +39,7 @@ def literal_presize(node):
 
 def iterable_origin(kind,model,counter=False):
     from .native_classes import InstanceType,domain
-    if domain(kind)in {'list','tuple_sequence','range','str','bytes','deque','array','bytearray','iterator','dict_view','set'}:return True
+    if domain(kind)in {'list','tuple_sequence','range','str','bytes','deque','array','bytearray','iterator','dict_view','set','generator'}:return True
     if domain(kind)=='tuple':return not getattr(kind,'_native_named_tuple',False)
     if isinstance(kind,InstanceType)and model is not None:
         owner=model.classes[kind.name]
@@ -74,7 +74,11 @@ def proved(kind,model=None,seen=frozenset()):
         mapped=[choice for choice in choices if mapping_kind(choice)and choice.record.category=='dict']
         if mapped:
             return len(mapped)==len(choices)and all(proved(choice,model,seen)for choice in choices)
-        return source_type is not None and all(iterable_origin(choice,model,counter)for choice in choices)
+        # A generator is consumed entirely by the constructor; its entries
+        # are only insertions in generation order.
+        from .native_classes import domain
+        consumed=source_type is not None or all(domain(choice)=='generator'for choice in choices)
+        return consumed and all(iterable_origin(choice,model,counter)for choice in choices)
     if record.operation in {'literal','comprehension'}:
         valid=record.flavor=='dict'
     elif record.operation=='copy':
@@ -112,6 +116,10 @@ def primitive_sources(model):
             yield from provider(record)
     for site in model.mappings.counters.sites.values():
         if site.mapping_source and site.source is not None:yield site.source
+    # Counter.elements() walks its Counter with a dictionary cursor.
+    for record in model.iterators.records:
+        if record.operation=='counter_elements'and getattr(record,'counter',None)is not None:
+            yield model.cell_for_kind(record.counter)
     # Counter + - | & iterate both operands with dictionary cursors.
     for record in model.mappings.records:
         if record.operation=='counter_operator':yield from getattr(record,'operands',())

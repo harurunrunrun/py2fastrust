@@ -153,8 +153,11 @@ functions that are defined once at top level and only called directly with
 every parameter passed positionally. Each call looks up the exact argument
 tuple before entering the function frame, so a hit uses no recursion depth;
 results are stored only after normal completion. Keys are int, bool, str,
-`None` or tuples of them, and results are immutable scalars or tuples. Other
-decorators, bounded LRU caches, wrapper objects (`cache_info`, passing the
+`None` or tuples of them, and results are immutable scalars or tuples
+(runtime-length tuples keep their identity on hits). The function may live in
+an imported source module. `cache_clear()` and direct `cache_info()` field
+reads (`hits`, `misses`, `maxsize`, `currsize`) are lowered. Other decorators,
+bounded LRU caches, other wrapper-object uses (a `CacheInfo` value, passing the
 function) and float or mixed int/bool keys remain positioned diagnostics.
 
 `sys.setrecursionlimit` with a closed integer constant from 1000 to
@@ -529,8 +532,10 @@ Unary `+`/`-`, truth/display, existing arithmetic and `abs` accept these concret
 leaves. Complex `abs` returns a real norm, preserves infinity/NaN rules and
 raises on finite-input norm overflow. Demanded float identity wraps that actual
 real result; the embedded complex components remain raw binary64 values.
-Complex constructor calls, equality/identity, other complex arithmetic and
-nonempty numeric formatting remain explicit boundaries.
+`complex()` with up to two int/bool/float arguments (or one complex), and the
+`real`, `imag` and `conjugate()` members, are lowered. Equality/identity,
+other complex arithmetic and nonempty numeric formatting remain explicit
+boundaries.
 Mixed real/complex addition and subtraction retain the imaginary zero's sign,
 including the side of a subsequent fractional-power branch cut.
 
@@ -2055,6 +2060,34 @@ remain explicit diagnostics. Class-local reads that need a builtin fallback
 also require a further lookup adapter. Compiler-created class metadata
 references/assignments remain explicit diagnostics. The native traceback formatter does not currently
 add CPython's optional spelling suggestions to `NameError` messages.
+
+## Additional class-frame builtins
+
+These follow CPython 3.14 on the class-frame path, with CPython's messages:
+
+- `hash()` of int, bool, `None` and tuples of them; `math.sumprod`,
+  `math.isclose`, `math.hypot`, `math.dist`, `math.ulp`; `float.is_integer()`,
+  `float.as_integer_ratio()`, `float.hex()`, `int.to_bytes()`,
+  `int.from_bytes()`, `bytes.hex()`, `bytes.fromhex()`.
+- Text: `str.maketrans`/`str.translate` with dictionary tables,
+  `str.encode('ascii')` (strict), `str.expandtabs`, `str.isprintable`,
+  `bytes.partition`/`rpartition`/`splitlines`; in Unicode mode `lower`,
+  `upper`, `title`, `capitalize`, `swapcase` and `casefold` use the full
+  Unicode 16.0.0 mappings and the final-sigma rule.
+- Containers: `frozenset`, slice objects, `copy.copy`/`deepcopy` of dicts and
+  sets, `set.difference`/`difference_update` with iterables and several
+  operands, `reversed()` of dicts and their views, membership in dict views,
+  `Counter.elements()` and unary `+`/`-` on `Counter`, `dict(obj)` through
+  `keys()`/`__getitem__`, `int in bytes`, bytearray/array buffer comparison,
+  concatenation and `array.frombytes` from buffers.
+- Objects: direct calls of instances whose class defines `__call__`,
+  `copy.copy` through `__copy__`, reflected operators of a right-hand proper
+  subclass first.
+- `random.Random`: `triangular`, `randbytes`, `getstate`/`setstate`, and seeds
+  from str/bytes (versions 1 and 2) and float.
+- `sum()` follows `builtin_sum_impl` (C long accumulator, compensated floats,
+  generic fallback) for lists, iterables and generator expressions; sorts whose
+  comparisons can raise use CPython's listsort, so partial states match.
 
 ## Retained internal runtime implementation
 

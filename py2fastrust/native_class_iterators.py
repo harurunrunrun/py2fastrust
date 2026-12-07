@@ -122,6 +122,15 @@ class Iterators:
         return (isinstance(parent,ast.Call)and len(parent.args)==1 and not parent.keywords
                 and self.model.builtin_identity(plan,parent.func,environment)==BuiltinIdentity("list"))
 
+    def _reversible_mapping(self,kind):
+        from .native_classes import shape as shape_of
+        from .native_types import alternatives
+        """dict and its keys/values/items views implement __reversed__; sets do not."""
+        from .native_class_mappings import mapping_kind
+        from .native_mapping_views import view_kind
+        if view_kind(kind):return all(self._reversible_mapping(part)for part in alternatives(shape_of(kind.record.source)))
+        return mapping_kind(kind)and kind.record.category=='dict'
+
     def _record(self,plan,node,operation,identity=None):
         from .native_classes import Cell
         key=plan.index,id(node),operation,identity
@@ -179,6 +188,9 @@ class Iterators:
                     if tuple_cell(choice)and not choice.args:item=Cell(EMPTY)
                     self._contribute(record.element,item,node)
                 elif choice.tag in {"int","bool","int_bool","none","float"}:self._contribute(record.element,Cell(EMPTY),node)
+                elif(self.model.mappings.views.element(shape(choice))is not None
+                     and not getattr(shape(choice),'_native_set_cursor',False)and self._reversible_mapping(shape(choice))):
+                    self._contribute(record.element,self.model.mappings.views.element(shape(choice)),node)
                 elif choice.tag is not None:
                     raise ClassUnsupported(node,"reversed() needs a registered reverse cursor for this sequence or its user __reversed__/__len__/__getitem__ protocol; the builtin sequence/deque reverse providers do not implement that user protocol",types=(("source",shape(choice)),),proof="registered reverse iteration protocol")
                 continue
@@ -200,9 +212,10 @@ class Iterators:
                 raise ClassUnsupported(node,"this iterable needs its user __iter__/__next__ or container iteration protocol; no typed pull-state adapter is registered",types=(("iterable",shape(choice)),),proof="typed iterator construction protocol")
         return record.kind
 
-    def filter(self,plan,node,callback,source,environment=None):
+    def filter(self,plan,node,callback,source,environment=None,*,negate=False):
         from .native_classes import Cell
         record=self._record(plan,node,"filter")
+        record.negate=negate
         from .native_iterator_hints import ABSENT
         record.hint_protocol=ABSENT
         self._contribute(record.callback,callback,node)
@@ -365,7 +378,7 @@ class Iterators:
         elif record.operation=="reverse"and tag in {"list","tuple","tuple_sequence","range","str","bytes"}:
             from .native_class_reverse_iterators import construct as construct_reverse
             payload=construct_reverse(emitter,node,source)
-        elif self.model.mappings.views.element(source.kind)is not None:payload=self.model.mappings.views.construct_cursor(emitter,source.kind,source.code)
+        elif self.model.mappings.views.element(source.kind)is not None:payload=self.model.mappings.views.construct_cursor(emitter,source.kind,source.code,reverse=record.operation=="reverse")
         elif tag=="range":payload=source.code+".iter()"
         elif tag in {"list","tuple","tuple_sequence","str","bytes"}:payload="Some("+source.code+")"
         else:
@@ -448,7 +461,7 @@ class Iterators:
             code=("{loop{"+f"let ({source},{callback})={{{{let {state}={value.code}.borrow();"
                   f"({state}.source.clone(),{state}.callback.clone())}}}};"
                   f"let {result}={nested.code};let Some({item})={result} else{{break None;}};"
-                  f"let Some({decision})=({condition})else{{break None;}};if {decision}{{break Some({item});}}"+"}}")
+                  f"let Some({decision})=({condition})else{{break None;}};if {'!'if getattr(record,'negate',False)else''}{decision}{{break Some({item});}}"+"}}")
             return Expression(code,item_kind)
         tag=domain(shape(record.source))
         begin="{let mut "+state+"="+value.code+".borrow_mut();"
@@ -461,7 +474,8 @@ class Iterators:
                 arms.append(f"ClassIteratorSource_{record.index}::V{index}({source})=>{body}")
             return Expression(begin+f"let {old_index}={state}.index;let ({item},{advance})=match &mut {state}.source{{"+
                 ",".join(arms)+f"}};{state}.index+={advance};{item}"+"}",item_kind)
-        if record.operation=="reverse"and not getattr(shape(record.source),'_native_class_deque',False):
+        if(record.operation=="reverse"and not getattr(shape(record.source),'_native_class_deque',False)
+           and self.model.mappings.views.element(shape(record.source))is None):
             from .native_class_reverse_iterators import pull as pull_reverse
             return Expression(begin+pull_reverse(emitter,node,shape(record.source),state+'.source',item_kind)+'}',item_kind)
         if tag=="range":
@@ -559,7 +573,7 @@ class Iterators:
         if getattr(kind,'_native_class_deque',False):
             from .native_class_deque_cursors import pull
             return '('+pull(emitter,node,kind,'(*'+source+')',item_kind)+',0)'
-        if record.operation=="reverse":
+        if record.operation=="reverse"and self.model.mappings.views.element(kind)is None:
             from .native_class_reverse_iterators import pull as pull_reverse
             return '('+pull_reverse(emitter,node,kind,'(*'+source+')',item_kind)+',0)'
         if self.model.mappings.views.element(kind)is not None:
@@ -632,14 +646,14 @@ class Iterators:
                     for index,choice in enumerate(alternatives(kind)):
                         from .native_class_deque_cursors import cursor_payload
                         from .native_class_reverse_iterators import payload as reverse_payload
-                        payload=cursor_payload(emitter,choice,reverse=record.operation=="reverse")or (reverse_payload(emitter,choice)if record.operation=="reverse"else self.model.mappings.views.cursor_payload(emitter,choice)or("NativeRange"if domain(choice)=="range"else"Option<"+emitter.rust_type(choice)+">"))
+                        payload=cursor_payload(emitter,choice,reverse=record.operation=="reverse")or (reverse_payload(emitter,choice)if record.operation=="reverse"and self.model.mappings.views.element(choice)is None else self.model.mappings.views.cursor_payload(emitter,choice)or("NativeRange"if domain(choice)=="range"else"Option<"+emitter.rust_type(choice)+">"))
                         variants.append(f"V{index}({payload})")
                     result.append(f"enum ClassIteratorSource_{record.index}{{"+",".join(variants)+"}")
                     payload=f"ClassIteratorSource_{record.index}"
                 else:
                     from .native_class_deque_cursors import cursor_payload
                     from .native_class_reverse_iterators import payload as reverse_payload
-                    payload=cursor_payload(emitter,kind,reverse=record.operation=="reverse")or (reverse_payload(emitter,kind)if record.operation=="reverse"else self.model.mappings.views.cursor_payload(emitter,kind)or("NativeRange"if tag=="range"else"Option<"+emitter.rust_type(kind)+">"))
+                    payload=cursor_payload(emitter,kind,reverse=record.operation=="reverse")or (reverse_payload(emitter,kind)if record.operation=="reverse"and self.model.mappings.views.element(kind)is None else self.model.mappings.views.cursor_payload(emitter,kind)or("NativeRange"if tag=="range"else"Option<"+emitter.rust_type(kind)+">"))
                 fields=f"source:{payload},index:usize"
             result.append(f"type ClassIterator_{record.index}=Rc<RefCell<ClassIteratorState_{record.index}>>;struct ClassIteratorState_{record.index}{{{fields}}}")
         if any(record.emitted and record.operation=="reverse"for record in self.records):

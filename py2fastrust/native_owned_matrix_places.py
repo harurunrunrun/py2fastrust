@@ -226,7 +226,7 @@ def store(emitter,reference,value,node):
     more,captured=emitter.capture(Expression(emitter.coerce(captured,layout.kind,node),layout.kind))
     owner=emitter.fresh();offset=emitter.fresh()
     destination=_path(emitter,matrix,offsets,root,True)
-    normalized=emitter.at(f'class_index(&({emitter.number(index)}),{owner}.len()).map_err(|_|"IndexError: list assignment index out of range".to_owned())',node)
+    normalized=emitter.at(f'class_index(&({emitter.number(index)}),{owner}.len()).map_err(|error|class_index_error(error,"IndexError: list assignment index out of range"))',node)
     return '{'+before+more+f'let {owner}=&mut {destination};let {offset}={normalized};{owner}[{offset}]={captured.code};'+'}'
 
 

@@ -64,7 +64,8 @@ def register(model, allocation, member, node):
     records = registry(model)
     if allocation not in records:
         from .native_classes import Cell
-        fields = tuple(Cell() for _ in node.elts) if isinstance(node, ast.List) else None
+        fields = (tuple(Cell() for _ in node.elts) if isinstance(node, ast.List)
+                  and not any(isinstance(item, ast.Starred) for item in node.elts) else None)
         records[allocation] = AllocationPositions(member, fields, node,
             getattr(model,'list_positions_unknown_heap',False))
 
@@ -377,7 +378,8 @@ def project_element(emitter, code, raw_kind, wanted, node):
     def convert(raw,target,payload):
         if raw==target:return payload
         if not intersects(raw,target):
-            return 'unreachable!("positional list type constraint violated")'
+            # Typed so an untyped binding cannot fall back to `()`.
+            return '(||->'+emitter.rust_type(target)+'{unreachable!("positional list type constraint violated")})()'
         if not supports_projection(raw,target):
             raise ClassUnsupported(node,'the positional list value has no identity-preserving projection between these physical carriers',
                 types=(('carrier',raw),('position',target)),proof='supported positional carrier projection')

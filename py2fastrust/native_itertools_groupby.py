@@ -56,6 +56,9 @@ def analyze(model, plan, node, positional, keywords, environment, *, factory):
     outer.grouper = grouper
     registry._contribute(grouper.element, item, node)
     registry._contribute(outer.element, Cell('tuple', (outer.keys, Cell(grouper.kind))), node)
+    # groupby compares keys with PyObject_RichCompareBool: identical objects are equal.
+    from .native_float_identity import require
+    require(model, plan, node, ('scalar_identity', 'groupby'), outer.keys)
     return ToolCall(factory(outer.kind), outer)
 
 
@@ -84,6 +87,10 @@ def _key_equal(emitter, node, kind, left, right):
     from .native_classes import Expression
     if isinstance(kind, EmptyType):
         return 'match ' + left + '{}'
+    if kind == 'float':
+        from .native_float_identity import scalar_comparison
+        same = scalar_comparison(emitter, ast.Eq(), Expression(left + '.clone()', kind), Expression(right + '.clone()', kind), node, identity=True)
+        if same is not None:return same
     return emitter.comparison(ast.Eq(), Expression(left + '.clone()', kind), Expression(right + '.clone()', kind), node)
 
 
@@ -95,7 +102,8 @@ def _step(registry, emitter, node, outer, handle, active, label):
     from .native_aot_callables import emit_values
     source, value, key, callback = emitter.fresh(), emitter.fresh(), emitter.fresh(), emitter.fresh()
     nested = registry.pull(emitter, node, Expression(source, outer.input_types[0]), active + (outer.index,))
-    cleanup = '{' + handle + '.borrow_mut().source=None;}'
+    # CPython's groupby_step keeps its input iterator after a failed or exhausted pull.
+    cleanup = ''
     nested = cleanup_pull(emitter, nested, cleanup)
     wanted = shape(outer.keys)
     item = shape(registry.item(outer.input_types[0]))

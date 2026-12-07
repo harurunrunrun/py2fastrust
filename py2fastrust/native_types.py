@@ -227,7 +227,8 @@ def immutable(kind):
             or isinstance(kind,NullableType) and immutable(kind.value)
             or isinstance(kind,TupleType) and all(immutable(field) for field in kind.fields)
             or isinstance(kind,TupleSequenceType) and immutable(kind.element)
-            or kind in {"int","wide","bool","int_bool","str","bytes","float","complex","none"})
+            or kind in {"int","wide","bool","int_bool","str","bytes","float","complex","none"}
+            or getattr(kind,"_native_immutable_value",False))
 
 
 def reference_cloneable(kind):

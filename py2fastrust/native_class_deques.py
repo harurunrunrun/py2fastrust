@@ -132,6 +132,9 @@ class Deques:
                 element=shape(kind.record.element)
                 if element is not None and any(domain(choice)=='object'for choice in alternatives(element)):
                     raise ClassUnsupported(node,'deque.'+name+' over source instances needs __eq__ dispatch with the deque mutation check; builtin element values are implemented',types=(('element',element),),proof='deque search equality protocol')
+            # Sequence searches compare with the identity shortcut (a reused NaN matches itself).
+            from .native_float_identity import require
+            for kind in kinds:require(self.model,plan,node,('scalar_identity','deque_'+name),kind.record.element,arguments[0])
             result=self.model.cell(plan,node,'int'if name!='remove'else'none')
         elif name=='insert':
             self.indexes._index(node,arguments[0])
@@ -237,7 +240,8 @@ class Deques:
             elif site.name in {'count','index','remove'}:
                 queue,item,position=emitter.fresh(),emitter.fresh(),emitter.fresh()
                 element=shape(kind.record.element)
-                test=emitter.comparison(ast.Eq(),Expression(item+'.clone()',element),Expression(arguments[0].code+'.clone()',arguments[0].kind),node)
+                from .native_float_identity import search_equal
+                test=search_equal(emitter,Expression(item+'.clone()',element),Expression(arguments[0].code+'.clone()',arguments[0].kind),node)
                 if site.name=='count':
                     code=('{let '+queue+'='+owner+'.borrow();let mut '+position+'=0_usize;for '+item+' in '+queue+'.iter(){if '+test+'{'+position+'+=1;}}class_from_usize('+position+')}')
                     raw='int'

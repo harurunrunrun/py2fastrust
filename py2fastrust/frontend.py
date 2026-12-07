@@ -494,6 +494,14 @@ def parse_source(source, filename="<input>", *, name="__main__", package=False):
     return replace(unit,function_signatures=MappingProxyType(signatures))
 
 
+def _statically_false(test):
+    """A condition that is false without running user code: a false constant or TYPE_CHECKING."""
+    if isinstance(test, ast.Constant):return not test.value
+    if isinstance(test, ast.Name):return test.id == 'TYPE_CHECKING'
+    if isinstance(test, ast.Attribute):return test.attr == 'TYPE_CHECKING' and isinstance(test.value, ast.Name) and test.value.id == 'typing'
+    return False
+
+
 class _Resolver:
     def __init__(self, filename, module_paths):
         self.paths = tuple(Path(value) for value in module_paths) or (Path(filename).resolve().parent,)
@@ -605,6 +613,11 @@ class _Resolver:
                         children.extend(resolve_package_children(self,module,unit,node))
                     imports.append(ResolvedImport(unit.ordinal(node), name, tuple(alias.name for alias in node.names),
                         node.level, module.origin, module.filename, tuple(children)))
+            if isinstance(node, ast.If) and _statically_false(node.test):
+                # The body never runs (if False:, if TYPE_CHECKING:), so its
+                # imports are never resolved; the else branch still runs.
+                for child in node.orelse:visit(child, private)
+                return
             for child in ast.iter_child_nodes(node):visit(child, private)
         visit(unit.tree)
         self.units[unit.name] = replace(unit, imports=tuple(imports))

@@ -19,7 +19,11 @@ def runtime(model):
             pack+='let number='+integer+'.ok_or_else(||"OverflowError: '+extract+'".to_owned())?;'
             intermediate='i64'if code=='q'else'u64'if code=='Q'else'std::os::raw::c_ulong'if unsigned else'std::os::raw::c_long'
             pack+='if number<('+intermediate+'::MIN as i128)||number>('+intermediate+'::MAX as i128){return Err("OverflowError: '+extract+'".to_owned());}'
-            label={'b':'signed char','B':'unsigned byte integer','h':'signed short','H':'unsigned short','i':'signed integer','I':'unsigned int'}.get(code)
+            # b_setitem parses with "h" and HH_setitem with "i" before their own range checks.
+            wider={'b':('i16','signed short integer'),'H':('i32','signed integer')}.get(code)
+            if wider:
+                pack+='if number<('+wider[0]+'::MIN as i128){return Err("OverflowError: '+wider[1]+' is less than minimum".to_owned());}if number>('+wider[0]+'::MAX as i128){return Err("OverflowError: '+wider[1]+' is greater than maximum".to_owned());}'
+            label={'b':'signed char','B':'unsigned byte integer','h':'signed short integer','H':'unsigned short','i':'signed integer','I':'unsigned int'}.get(code)
             if label:
                 pack+='if number<('+raw+'::MIN as i128){return Err("OverflowError: '+label+' is less than minimum".to_owned());}if number>('+raw+'::MAX as i128){return Err("OverflowError: '+label+' is greater than maximum".to_owned());}'
             pack+='Ok(number as '+raw+')'

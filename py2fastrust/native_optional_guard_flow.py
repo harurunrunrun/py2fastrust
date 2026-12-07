@@ -15,10 +15,15 @@ def branches(model,plan,test,environment):
         if isinstance(operator,(ast.Is,ast.IsNot)):
             left,right=operand.left,operand.comparators[0]
             if isinstance(left,ast.Constant)and left.value is None:left,right=right,left
-            if isinstance(left,ast.Name)and isinstance(right,ast.Constant)and right.value is None:
+            if isinstance(left,(ast.Name,ast.NamedExpr))and isinstance(right,ast.Constant)and right.value is None:
                 subject=left;identity=True;is_none=isinstance(operator,ast.Is)
-    elif isinstance(operand,ast.Name):subject=operand
+    elif isinstance(operand,(ast.Name,ast.NamedExpr)):subject=operand
     if subject is None:return None
+    # `(name := value) is not None` observes the value just bound to name.
+    observer=subject
+    if isinstance(subject,ast.NamedExpr):
+        if not isinstance(subject.target,ast.Name):return None
+        subject=subject.target
     binding=model.namespace.owners.get(model.unit.ordinal(subject))if model.unit is not None else None
     scope=model.lexical.scope(plan)
     if binding is None or binding.owner!=scope or model.module_owner(scope):return None
@@ -26,7 +31,7 @@ def branches(model,plan,test,environment):
     captured=model.lexical.environments.get(scope)
     if captured is not None and name in captured.fields and not descendant_readonly(model,scope,name):return None
     if name not in environment or name not in environment.definite:return None
-    observed=model.records.get((plan.index,id(subject)))
+    observed=model.records.get((plan.index,id(observer)))
     value=environment[name]
     # Identity tests never invoke a user method. Truth observers have already
     # executed their analyzed callbacks. A captured local is eligible only

@@ -63,6 +63,12 @@ class _EdgeMove:
         # loop while its source carrier still holds the same list.
         source=self.source.slot
         if isinstance(unmaybe(self.source.kind),SharedListType):source=f"({source}).clone()"
+        else:
+            from .native_types import is_maybe,reference_cloneable
+            if is_maybe(self.source.kind)and self.source.kind==self.kind and not reference_cloneable(unmaybe(self.kind)):
+                # An owned optional carrier: the edge may run again inside an
+                # enclosing loop, and no later read uses the source slot.
+                source=f"{source}.take()"
         value=generator.coerce(_Expression(source,self.source.kind),self.kind)
         return f"{self.destination} = {value};"
 
@@ -1693,6 +1699,10 @@ class _Generator:
             return "\n".join(lines), None
         if isinstance(node, ast.Pass):
             return "", environment
+        if isinstance(node, ast.TypeAlias):
+            from .native_lazy_typing import inert_type_alias
+            if inert_type_alias(self.source_unit.tree if getattr(self,"source_unit",None) is not None else node, node):
+                return "", environment
         if isinstance(node, ast.Assign):
             value = self.expression(node.value, environment)
             if len(node.targets) == 1 and isinstance(node.targets[0], ast.Subscript):
@@ -1909,7 +1919,8 @@ class _Generator:
         if isinstance(node, ast.Expr):
             call = node.value
             if isinstance(call, ast.Constant) and type(call.value) is str:
-                return ";", environment
+                # A docstring statement has no effect (a lone `;` would warn).
+                return "", environment
             if isinstance(call, ast.Constant) and call.value is Ellipsis:
                 # A placeholder statement only loads an immortal constant.
                 return "", environment
@@ -2101,7 +2112,8 @@ def _function_plans(tree, table, bits, generator_type=_Generator, unit=None, nes
             raise _Unsupported("a function definition replaces a builtin/reserved binding; native callable versioning for this definition is not implemented",node=node)
         if node.decorator_list:
             raise _Unsupported("decorator calls can replace the function object at definition time; native decorated-callable storage is not implemented",node=node.decorator_list[0],operation=f"decorator of function {node.name!r}")
-        if node.type_params:
+        from .native_lazy_typing import inert_type_params
+        if node.type_params and not inert_type_params(node):
             raise _Unsupported("generic type-parameter objects and lazy bound/default evaluation are not implemented for native functions",node=node,operation=f"generic function definition {node.name!r}")
         for parameter,label in ((parameters.vararg,"positional"),(parameters.kwarg,"keyword")):
             if parameter is not None:
@@ -2257,7 +2269,10 @@ class _Specializations:
             node=pending.pop()
             if id(node)in seen:continue
             seen.add(id(node))
-            ordinals={unit.ordinal(part)for part in ast.walk(node)if isinstance(part,ast.Name)}
+            # Annotations are evaluated lazily (PEP 649): their names are not reads.
+            from .native_lazy_typing import _annotation_nodes
+            annotated=_annotation_nodes(node)
+            ordinals={unit.ordinal(part)for part in ast.walk(node)if isinstance(part,ast.Name)and id(part)not in annotated}
             for binding in unit.bindings:
                 if binding.role!="load"or binding.node not in ordinals:continue
                 if enclosing is not None and binding.owner==enclosing:
@@ -2389,12 +2404,19 @@ class _Specializations:
                 local.borrowed_slots.add(argument)
                 local.has_lists |= kind=="list_int"
                 local.has_typed_lists |= isinstance(kind,ListType)
+            elif name in function.local_names:
+                # The function's own local of this name must not share the slot
+                # that carries the module value on to nested implicit reads.
+                signature.append(f"{argument}: {rust_type(kind)}")
+                slot=local.slot(kind)
+                initializers.append(f"{slot} = {argument};")
+                binding=_Binding(slot,kind)
             else:
                 signature.append(f"{argument}: {rust_type(kind)}")
                 slot=local.bind(name,kind,environment)
                 initializers.append(f"{slot} = {argument};")
                 binding=environment[name]
-            environment[name]=binding
+            if name not in function.local_names:environment[name]=binding
             local.implicit_bindings[name]=binding
         self.readonly_arrays(function.node,{name for name,kind in implicit if list_type(kind)and not isinstance(kind,SharedListType)})
         if self.function_input and services.input:

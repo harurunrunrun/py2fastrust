@@ -7,7 +7,7 @@ import ast
 from .references import BuiltinIdentity
 
 SUPPORTED=frozenset({"type","exit","quit","classmethod","staticmethod","property","ord","chr","bin","oct","hex","format","repr","ascii","divmod","input","print","int","str","bytes","bytearray","bool","float","len","abs","id","globals","isinstance",
-                     "round","range","list","tuple","sum","min","max","map","zip","enumerate","filter","iter","reversed","next","any","all","pow","sorted","dict","set","open"})
+                     "round","range","list","tuple","sum","min","max","map","zip","enumerate","filter","iter","reversed","next","any","all","pow","sorted","dict","set","frozenset","open"})
 
 
 def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=None,call_arguments=None):
@@ -67,7 +67,7 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
     if name=='tuple':
         from .native_class_materialization import analyze_tuple
         return analyze_tuple(model,plan,node,arguments,keywords,environment,cell)
-    if name in {'dict','set'}:
+    if name in {'dict','set','frozenset'}:
         return model.mappings.analyze_builtin(plan,node,name,arguments,keywords,environment,cell)
     if name == 'isinstance' and len(arguments) == 2 and not keywords:
         return cell('bool')
@@ -297,7 +297,7 @@ def emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=F
     if identity.name=='tuple':
         from .native_class_materialization import emit_tuple
         return emit_tuple(emitter,node,arguments,wanted)
-    if identity.name in {'dict','set'}:
+    if identity.name in {'dict','set','frozenset'}:
         return emitter.model.mappings.emit_builtin(emitter,node,identity.name,arguments,keywords,wanted)
     if identity.name=='sorted':
         from .native_class_sorting import emit_builtin
@@ -465,11 +465,12 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
                 pieces.append(f"let {rendered}={self.show(value,node)};class_scope.io.borrow_mut().output.push_str(&{rendered});")
         pieces.append(f"class_scope.io.borrow_mut().output.push_str(&{end.code});")
         if stream=="stderr":
-            # Render into a private buffer, then write it to the unbuffered error stream.
+            # Each piece is written to the line-buffered error stream as soon as
+            # it is rendered, so output of nested str() calls interleaves as in
+            # CPython and a failing conversion leaves earlier pieces written.
             buffer=self.fresh()
-            pieces=[piece.replace("class_scope.io.borrow_mut().output",buffer)for piece in pieces]
-            pieces.insert(0,f"let mut {buffer}=String::new();")
-            pieces.append(f"{{use std::io::Write as _;let _=std::io::stderr().write_all({buffer}.as_bytes());}}")
+            pieces=["{"+f"let mut {buffer}=String::new();"+piece.replace("class_scope.io.borrow_mut().output",buffer)
+                    +f"class_stderr_write(&class_scope,&{buffer});"+"}"for piece in pieces]
             code="{"+"".join(pieces)+"()}"
             raw_kind="none"
             return self.encoded(code,raw_kind,wanted,node)
@@ -657,7 +658,8 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
         accumulator=self.fresh();member=self.fresh()
         if name=="sum":
             start=arguments[1]if len(arguments)==2 else Expression(self.literal(0),'int',0)
-            code=f"{{let mut {accumulator}={self.coerce(start,wanted,node)};"
+            # The float reducer reads the captured start again; keep it alive.
+            code=f"{{let mut {accumulator}={self.coerce(Expression('('+start.code+').clone()',start.kind,start.constant),wanted,node)};"
             stream=arguments[0]
         elif len(arguments)>1:
             code=f"{{let mut {accumulator}={self.coerce(arguments[0],wanted,node)};"

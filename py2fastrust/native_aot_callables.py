@@ -363,6 +363,11 @@ class CallableCells:
         with registry(self.model).arguments(plan,callee,arguments):
             positional=[self.model.expression(plan,arg.expression,environment)for arg in arguments.positional]
             keywords=[(arg.name,self.model.expression(plan,arg.expression,environment))for arg in arguments.keywords]
+        from .native_instance_calls import analyze as analyze_instance_call
+        instance=analyze_instance_call(self,plan,node,callee,arguments,positional,keywords,environment)
+        if instance is not None:
+            self.sites.pop((plan.index,id(node)),None)
+            return instance
         site=analyze_values(self,plan,node,callee,arguments,positional,keywords,environment)
         self.sites[(plan.index,id(node))]=site
         return self.model.remember(plan,node,site.result)
@@ -609,6 +614,9 @@ def emit_call(emitter,node):
     if(emitter.plan.index,id(node))in getattr(provider,'abrupt_callees',()):
         wanted=emitter.kind(node)
         return _Expression(emitter.coerce(emitter.expression(node.func),wanted,node),wanted)
+    from .native_instance_calls import emit as emit_instance_call
+    instance=emit_instance_call(emitter,node)
+    if instance is not None:return instance
     site=provider.sites.get((emitter.plan.index,id(node)))
     if site is None:return None
     lines=[]
@@ -761,7 +769,11 @@ def emit_values(emitter,node,site,callee,positional,keywords,wanted,*,source_cal
         names={"int":"int","bool":"bool","str":"str","bytes":"bytes","float":"float","none":"NoneType","list":"list","tuple":"tuple","range":"range","builtin_singleton":"NotImplementedType"}
         from .native_classes import domain
         tag=domain(kind)
-        if tag=="object":name=emitter.model.classes[kind.name].node.name
+        if tag=="object":
+            from .native_instance_calls import defines_call
+            if defines_call(emitter.model,kind):
+                raise ClassUnsupported(node,"this consumer calls a source instance through its class __call__; only direct obj(...) calls dispatch __call__ natively",types=(("callee",kind),),proof="instance __call__ dispatch")
+            name=emitter.model.classes[kind.name].node.name
         elif tag=="int_bool":
             return f"match {code}{{NativeScalar::Int(_)=>"+error("TypeError: 'int' object is not callable")+",NativeScalar::Bool(_)=>"+error("TypeError: 'bool' object is not callable")+"}"
         else:name=names.get(tag)

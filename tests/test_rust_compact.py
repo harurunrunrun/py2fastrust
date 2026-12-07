@@ -28,8 +28,18 @@ PROGRAMS = [
     ('try:\n    int("x")\nexcept ValueError as error:\n    print("caught", error)\n'
      'try:\n    [][1]\nexcept IndexError:\n    print("index")\n'
      'print("ValueError: invalid literal for int() with base 10: \'x\'")\n', ''),
+    # A starred print of a generator: the removed callee binding leaves no lone inner block.
+    ('def solve():\n    values = [int(x) for x in input().split()]\n    print(*(value + 1 for value in values))\n'
+     '    print(*values, sep="-")\nsolve()\n', '1 2\n'),
+    # Deleting deque items: the removed value is released without dropping a Copy value.
+    ('from collections import deque\ndef delete(d):\n    del d[0]\nd = deque(range(int(input())))\ndelete(d)\nprint(d[0])\n'
+     'e = deque(["a", "b"])\ndel e[-1]\nprint(e)\n', '3\n'),
+    # sys.stdin reads used directly as conversion arguments need no extra braces.
+    ('import sys\nprint(int(sys.stdin.readline()))\nprint(sys.stdin.readline().strip(), len(sys.stdin.read(3)))\n', '3\nab\nxyzw\n'),
     # Platform libm functions are declared in an edition 2024 extern block.
     ('import math\nx = float(input())\nprint(math.erf(x), math.asinh(x), math.atanh(x / 2), math.exp(x))\n', '0.5\n'),
+    # A tail block left with one expression after an unused let goes is unwrapped.
+    ('from math import gcd, lcm\nvalues = list(map(int, input().split()))\nprint(gcd(*values), lcm(*values))\n', '6 9\n'),
 ]
 
 

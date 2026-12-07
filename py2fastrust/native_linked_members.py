@@ -15,6 +15,12 @@ class MathAdapter:
     def analyze(model,plan,node,identity,normalized_call,positional,keywords,environment,*,factory):
         from .native_math_calls import analyze, NAMES as implemented
         if identity.name=='prod':return _analyze_prod(model,plan,node,positional,keywords,environment,factory)
+        if identity.name=='isclose':
+            from .native_math_isclose import analyze as analyze_isclose
+            return analyze_isclose(model,plan,node,positional,keywords,environment,factory)
+        if identity.name=='sumprod':
+            from .native_math_sumprod import analyze as analyze_sumprod
+            return analyze_sumprod(model,plan,node,positional,keywords,environment,factory)
         if identity.name not in implemented:
             from .native_classes import ClassUnsupported
             raise ClassUnsupported(node,'math.'+identity.name+' is a canonical exported function, but its native operation and argument protocol are not implemented',
@@ -24,6 +30,12 @@ class MathAdapter:
     @staticmethod
     def emit(emitter,node,identity,record,positional,keywords):
         if identity.name=='prod':return _emit_prod(emitter,node,record,positional,dict(keywords))
+        if identity.name=='isclose':
+            from .native_math_isclose import emit as emit_isclose
+            return emit_isclose(emitter,node,positional,dict(keywords))
+        if identity.name=='sumprod':
+            from .native_math_sumprod import emit as emit_sumprod
+            return emit_sumprod(emitter,node,record,positional)
         from .native_math_calls import emit
         return emit(emitter,node,identity,positional,dict(keywords))
 

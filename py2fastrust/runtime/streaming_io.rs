@@ -18,7 +18,8 @@ impl StandardInputError {
     fn native_message(self) -> String {
         match self {
             Self::Io(error)=>format!("OSError: {error}"),
-            Self::Memory=>"MemoryError: cannot allocate input buffer".into(),
+            // PyErr_NoMemory raises a MemoryError without arguments.
+            Self::Memory=>"MemoryError".into(),
             Self::Decode{..}=>"UnicodeDecodeError: input is not valid UTF-8".into(),
         }
     }
@@ -120,6 +121,9 @@ impl StandardInput {
     fn read_binary_into(&mut self,out:&mut Vec<u8>,count:Option<usize>,line:bool)->Result<(),StandardInputError> {
         use std::io::{BufRead,Read};
         out.clear();if count==Some(0){return Ok(());}
+        // BufferedReader.read(n) allocates its n-byte result before reading
+        // beyond the buffered bytes, so an impossible size consumes nothing.
+        if let (Some(count),false)=(count,line){out.try_reserve_exact(count).map_err(|_|StandardInputError::Memory)?;}
         if count.is_none() && !line {
             self.reader.read_to_end(out).map_err(StandardInputError::Io)?;
             return Ok(());

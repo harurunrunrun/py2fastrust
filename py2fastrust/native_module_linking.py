@@ -240,8 +240,18 @@ class LinkedUnit:
             if any(alias.name=='*'for alias in node.names):
                 return tuple(ImportBinding(node.names[0],self.global_name(unit.name,name),record.module,name,record.children)
                              for name in self.star_imports.table(node).names)
-            return tuple(ImportBinding(alias,self.name_for(alias),record.module,alias.name,record.children)for alias in node.names)
+            # IMPORT_FROM mangles a private member name inside a class body or method.
+            from .frontend import private_name
+            owner=self._private_owner(node)
+            return tuple(ImportBinding(alias,self.name_for(alias),record.module,private_name(alias.name,owner),record.children)for alias in node.names)
         raise TypeError("expected an import statement")
+
+    def _private_owner(self,node):
+        current=self.parents.get(id(node))
+        while current is not None:
+            if isinstance(current,ast.ClassDef):return current.name
+            current=self.parents.get(id(current))
+        return None
 
 
 @dataclass(frozen=True)

@@ -74,19 +74,35 @@ def analyze_method(model, plan, node, receiver, arguments, keywords):
     if name not in METHODS:
         raise ClassUnsupported(node, f'this standard-input file method {name!r} is not implemented; read(), readline(), readlines() and iteration are',
                                proof='standard-input file method protocol')
-    if arguments or keywords:
-        raise ClassUnsupported(node, f'{name}() with a size or hint argument is not implemented for open(0); the argument-free form is',
+    if keywords or name == 'readlines' and arguments or len(arguments) > 1:
+        raise ClassUnsupported(node, f'{name}() with a hint or keyword argument is not implemented for open(0); read(size) and readline(size) are',
                                proof='standard-input file size argument')
+    for argument in arguments:
+        from .native_types import alternatives
+        if any(kind not in {'int', 'bool', 'none'} for kind in alternatives(shape(argument))):
+            raise ClassUnsupported(node, f'{name}() size of this type needs its __index__ or TypeError path', types=(('size', shape(argument)),),
+                                   proof='standard-input file size argument')
     if name == 'readlines':
         return model.cell(plan, node, 'list', (Cell('str'),))
     return model.cell(plan, node, 'str')
 
 
-def emit_method(emitter, node, receiver, wanted):
+def emit_method(emitter, node, receiver, wanted, arguments=()):
     from .native_classes import Expression
+    from .native_unions import project, union_kind
     if receiver.kind != TAG:
         return None
     name = node.func.attr
+    if arguments:
+        def size(kind, code):
+            if kind == 'none':return 'None'
+            number = emitter.number(Expression('(' + code + ').clone()', kind))
+            wide = '(' + number + ').to_i128()' if emitter.model.integer == 'bigint' else 'Some((' + number + ') as i128)'
+            return emitter.at(wide + '.filter(|value|isize::try_from(*value).is_ok()).map(|value|if value<0{None}else{Some(value as usize)}).ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())', node)
+        value = arguments[0]
+        limit = project(value.kind, value.code, size) if union_kind(value.kind) else size(value.kind, value.code)
+        call = emitter.at('class_file0_' + name + '_limited(&class_scope,' + limit + ')', node)
+        return Expression(emitter.coerce(Expression('NativeText::from(' + call + ')', 'str'), wanted, node), wanted)
     call = emitter.at('class_file0_' + name + '(&class_scope)', node)
     if name == 'readlines':
         item = emitter.fresh()
@@ -119,6 +135,25 @@ fn class_file0_read(scope:&ClassScope)->Result<String,String>{
     let mut result:String=CLASS_FILE0_PENDING.with(|pending|pending.borrow_mut().drain(..).collect());
     let raw=class_read_text(scope,false,false)?;
     for line in class_file0_split(&raw){result.push_str(&line);}
+    Ok(result)
+}
+// TextIOWrapper.read(size)/readline(size) count decoded characters; the unread rest stays pending.
+fn class_file0_take(line:String,limit:usize)->String{
+    match line.char_indices().nth(limit){
+        Some((cut,_))=>{let rest=line[cut..].to_owned();CLASS_FILE0_PENDING.with(|pending|pending.borrow_mut().push_front(rest));line[..cut].to_owned()}
+        None=>line,
+    }
+}
+fn class_file0_readline_limited(scope:&ClassScope,limit:Option<usize>)->Result<String,String>{
+    match limit{None=>class_file0_readline(scope),Some(0)=>Ok(String::new()),Some(limit)=>Ok(class_file0_take(class_file0_readline(scope)?,limit))}
+}
+fn class_file0_read_limited(scope:&ClassScope,limit:Option<usize>)->Result<String,String>{
+    let Some(mut remaining)=limit else{return class_file0_read(scope);};
+    let mut result=String::new();
+    while remaining>0{
+        let line=class_file0_readline(scope)?;if line.is_empty(){break;}
+        let part=class_file0_take(line,remaining);remaining-=part.chars().count();result.push_str(&part);
+    }
     Ok(result)
 }
 fn class_file0_readlines(scope:&ClassScope)->Result<Vec<String>,String>{

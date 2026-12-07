@@ -11,12 +11,14 @@ import ast
 OPERATORS=(ast.BitOr,ast.BitAnd,ast.Sub,ast.BitXor)
 
 
-def _set_kinds(value):
+def _set_kinds(value,*,frozen=False):
+    """Builtin set kinds; frozensets only for read-only predicates and comparisons."""
     from .native_classes import shape
     from .native_class_mappings import mapping_kind
     from .native_types import alternatives
     kinds=alternatives(shape(value))
-    if kinds and all(mapping_kind(kind)and kind.record.category=='set'and kind.record.flavor=='set'for kind in kinds):
+    flavors=('set','frozenset')if frozen else('set',)
+    if kinds and all(mapping_kind(kind)and kind.record.category=='set'and kind.record.flavor in flavors for kind in kinds):
         return kinds
     return None
 
@@ -103,7 +105,7 @@ def _admitted(emitter,kind):
     from .native_types import alternatives
     sets=emitter.model.mappings.cpython_sets
     choices=alternatives(kind)
-    return bool(choices)and all(mapping_kind(choice)and choice.record.category=='set'and choice.record.flavor=='set'and sets.owns(choice)for choice in choices)
+    return bool(choices)and all(mapping_kind(choice)and choice.record.category=='set'and choice.record.flavor in('set','frozenset')and sets.owns(choice)for choice in choices)
 
 
 def _binary(emitter,operator,left,right,node,wanted):
@@ -252,9 +254,17 @@ def _method_call(node):
 
 def analyze_method(model,plan,node,receiver,arguments,keywords,environment):
     """Named set methods with one set argument share the operator algorithms."""
+    from .native_set_difference_iterables import analyze as analyze_iterables
+    iterable=analyze_iterables(model,plan,node,receiver,arguments,keywords,environment)
+    if iterable is not None:return iterable
     if not _method_call(node)or len(arguments)!=1 or keywords:return None
     name=node.func.attr;other=arguments[0]
-    if _set_kinds(receiver)is None or _set_kinds(other)is None:return None
+    frozen=name in PREDICATES or name=='isdisjoint'
+    if _set_kinds(receiver,frozen=frozen)is not None and other.root().tag is None and not model.final:
+        # The argument's allocation is still being solved (for example a set
+        # returned by a helper); decide the adapter on a later visit.
+        return model.cell(plan,node)
+    if _set_kinds(receiver,frozen=frozen)is None or _set_kinds(other,frozen=frozen)is None:return None
     model.mappings.set_method_algebra[(plan.index,id(node))]=name
     if name in METHODS:return analyze(model,plan,node,METHODS[name],receiver,other,None,form='binary')
     if name in INPLACE_METHODS:
@@ -265,6 +275,9 @@ def analyze_method(model,plan,node,receiver,arguments,keywords,environment):
 
 def emit_method(emitter,node):
     from .native_classes import Expression
+    from .native_set_difference_iterables import emit as emit_iterables
+    iterable=emit_iterables(emitter,node)
+    if iterable is not None:return iterable
     if not _method_call(node)or emitter.model.mappings.set_method_algebra.get((emitter.plan.index,id(node)))is None:return None
     name=node.func.attr
     before,receiver=emitter.capture(emitter.expression(node.func.value))

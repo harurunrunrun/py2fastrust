@@ -19,12 +19,9 @@ class DictionaryCursorBoundaryTests(unittest.TestCase):
         support.AnnotationAndAssertionExecutionTests.compare(self,old_hints.DICT_BOUNDARY,('',))
 
 
-    def test_reverse_dictionary_requires_its_actual_reverse_provider(self):
+    def test_reverse_dictionary_uses_its_reverse_cursor(self):
         source='mapping={1:10,2:20}\nvalues=[]\nvalues.extend(reversed(mapping))\nprint(values)\n'
-        for integer in ('i64','i128','bigint'):
-            result=transpile(source,TranspileOptions(integer=integer))
-            self.assertFalse(result.success)
-            self.assertTrue(any(d.code=='E006'and d.line==3 and 'reverse' in d.message for d in result.diagnostics),result.diagnostics)
+        support.AnnotationAndAssertionExecutionTests.compare(self,source,('',))
 
     def test_original_defaultdict_origin_now_executes_unchanged(self):
         source='from collections import defaultdict\nmapping=defaultdict(int,{1:10,2:20,3:30})\nstream=iter(mapping)\nvalues=[]\nvalues.extend(stream)\nprint(values)\n'

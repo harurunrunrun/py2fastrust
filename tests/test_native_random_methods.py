@@ -55,10 +55,19 @@ print(rng.sample(cand, 2)[0], rng.choices(cand)[-1][1])
 '''
 
 
+# Range populations with arbitrary-precision bounds (bigint mode).
+BIG_RANGES = '''import random
+rng = random.Random(214)
+print(rng.sample(range(1, 7), 2), rng.sample(range(10, 0, -3), 3), rng.choices(range(5), k=4))
+print(rng.sample([4, 5, 6], 2), rng.sample(range(10**20, 10**20 + 9), 2), rng.choices([1, 2], k=3))
+print(rng.sample(range(10**25, -10**25, -10**24), 4))
+'''
+
+
 @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
 class RandomMethods(unittest.TestCase):
-    def compare(self, source):
-        result = transpile(source, TranspileOptions(arithmetic='python', license='none'))
+    def compare(self, source, integer='i64'):
+        result = transpile(source, TranspileOptions(arithmetic='python', license='none', integer=integer))
         self.assertTrue(result.success, result.diagnostics)
         expected = subprocess.run([sys.executable, '-c', source], capture_output=True, text=True, timeout=30)
         with tempfile.TemporaryDirectory(prefix='pytors-random-methods-') as directory:
@@ -78,6 +87,9 @@ class RandomMethods(unittest.TestCase):
 
     def test_selected_lists_are_indexable(self):
         self.compare(INDEXED)
+
+    def test_bigint_range_populations(self):
+        self.compare(BIG_RANGES, 'bigint')
 
 
 if __name__ == '__main__':

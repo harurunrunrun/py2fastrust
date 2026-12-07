@@ -61,7 +61,10 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
             message=f'TypeError: {kind}.{name}() takes no arguments ({len(arguments)} given)'
             return _error(emitter,node,wanted,_string(message)+'.to_owned()').code
         if kind=='str'and emitter.model.string_mode!='ascii':
-            raise ClassUnsupported(node,f'str.{name}() in Unicode mode requires Python 3.14 case-mapping data and context-sensitive casing; this native adapter currently implements ASCII strings and bytes',proof='Python Unicode case mapping and conditional casing')
+            from .native_unicode_case import supported,emit as unicode_case
+            if not supported():
+                raise ClassUnsupported(node,f'str.{name}() in Unicode mode needs Unicode 16.0.0 case-mapping data from the converting CPython',proof='Python Unicode case mapping and conditional casing')
+            return emitter.coerce(Expression(unicode_case(emitter,text,name),'str'),wanted,node)
         converted=f'({text}).to_ascii_{name}case()'
         if kind=='str':converted='NativeText::from('+converted+')'
         return emitter.coerce(Expression(converted,kind),wanted,node)

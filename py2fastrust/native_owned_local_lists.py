@@ -187,7 +187,7 @@ def prepare(emitter):
                         valid=False;break
                     exports.add(id(node));continue
                 direct=(isinstance(parent,ast.Subscript)and parent.value is node
-                        and not isinstance(parent.slice,ast.Slice)
+                        and not isinstance(parent.slice,ast.Slice)and not isinstance(parent.ctx,ast.Del)
                         and emitter.kind(parent.slice)in {'int','bool','int_bool'})
                 length=(isinstance(parent,ast.Call)and parent.args==[node]and not parent.keywords
                         and static_builtin(emitter,parent.func,'len'))

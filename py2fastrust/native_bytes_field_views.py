@@ -56,7 +56,7 @@ def subscript(emitter, node, wanted):
     owner, index = found
     before, receiver = emitter.capture(emitter.expression(node.value.value))
     position = emitter.number(emitter.expression(node.slice))
-    offset = emitter.at(f'class_index(&({position}),bytes.len()).map_err(|_|"IndexError: index out of range".to_owned())', node)
+    offset = emitter.at(f'class_index(&({position}),bytes.len()).map_err(|error|class_index_error(error,"IndexError: index out of range"))', node)
     body = f'|bytes:&[u8]|->ClassResult<NativeInt>{{Ok(class_from_usize(bytes[{offset}] as usize))}}'
     view = emitter.at(f'class_view_{owner.index}_{index}(&({receiver.code}),{body})', node.value) + '?'
     raw = Expression('{' + before + view + '}', 'int')

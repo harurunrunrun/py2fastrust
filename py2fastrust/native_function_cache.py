@@ -8,6 +8,7 @@ only after normal completion. Keys are the exact positional argument tuple.
 """
 import ast
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 from .native_types import TupleType
 
@@ -18,6 +19,7 @@ class CachedFunction:
     decorator: ast.expr
     table: str
     layout: tuple | None = None
+    methods: bool = False
 
 
 def candidate(node):
@@ -61,7 +63,9 @@ def validate(model,plan,node,function,environment):
         raise _unsupported(decorator,'decorator calls can replace the function object at definition time; only canonical functools.cache and lru_cache(maxsize=None) wrappers are implemented natively')
     if name=='cache'and isinstance(decorator,ast.Call)or name=='lru_cache'and not _unbounded(decorator):
         raise _unsupported(decorator,'only functools.cache and lru_cache(maxsize=None) are implemented; bounded LRU eviction and typed keys are not')
-    if not(model.is_module_plan(plan)and node in model.tree.body):
+    units=getattr(model.unit,'source_units',None)
+    owner=model.unit.original_unit(node).tree if units is not None else model.tree
+    if not(model.is_module_plan(plan)and node in owner.body):
         raise _unsupported(decorator,'a cached function must be defined once by a top-level module statement; a fresh cache for each execution of a nested or repeated definition is not implemented')
     arguments=node.args
     if arguments.posonlyargs or arguments.vararg or arguments.kwonlyargs or arguments.kwarg or arguments.defaults:
@@ -69,9 +73,11 @@ def validate(model,plan,node,function,environment):
     key=model.definition_name(node)
     unit=model.unit
     parents={}
-    for parent in ast.walk(model.tree):
-        for child in ast.iter_child_nodes(parent):parents[id(child)]=parent
-    for item in ast.walk(model.tree):
+    trees=[value.tree for value in units]if units is not None else[model.tree]
+    for tree in trees:
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):parents[id(child)]=parent
+    for item in(item for tree in trees for item in ast.walk(tree)):
         if item is node:continue
         if isinstance(item,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef))and model.definition_name(item)==key:
             raise _unsupported(item,'the cached function name is rebound by another definition; wrapper identity across rebinding is not implemented')
@@ -82,6 +88,7 @@ def validate(model,plan,node,function,environment):
         parent=parents.get(id(item))
         if not isinstance(item.ctx,ast.Load):
             raise _unsupported(item,'the cached function name is rebound or deleted; wrapper identity across rebinding is not implemented')
+        if _wrapper_method(model,parents,item,parent,function):continue
         if not(isinstance(parent,ast.Call)and parent.func is item):
             raise _unsupported(item,'the cache wrapper is used as a value; its first-class object protocol (cache_info, cache_clear, repr, passing) is not implemented')
         if parent.keywords or any(isinstance(value,ast.Starred)for value in parent.args)or len(parent.args)!=len(arguments.args):
@@ -89,6 +96,53 @@ def validate(model,plan,node,function,environment):
     sites=getattr(model,'native_cached_functions',None)
     if sites is None:sites=model.native_cached_functions={}
     sites[function.index]=CachedFunction(key,decorator,'CLASS_CACHE_'+str(function.index))
+
+
+INFO_FIELDS=frozenset({'hits','misses','maxsize','currsize'})
+
+
+def _wrapper_method(model,parents,item,parent,function):
+    """``f.cache_clear()`` and ``f.cache_info().<field>`` on the wrapper; other uses stay rejected."""
+    if not(isinstance(parent,ast.Attribute)and parent.value is item and parent.attr in {'cache_clear','cache_info'}):return False
+    call=parents.get(id(parent))
+    if not(isinstance(call,ast.Call)and call.func is parent and not call.args and not call.keywords):
+        raise _unsupported(parent,'cache_clear and cache_info are implemented as direct argument-free calls on the wrapper')
+    methods=getattr(model,'native_cache_methods',None)
+    if methods is None:methods=model.native_cache_methods={}
+    if parent.attr=='cache_clear':
+        methods[id(call)]=(function.index,'clear');return True
+    field=parents.get(id(call))
+    if not(isinstance(field,ast.Attribute)and field.value is call and field.attr in INFO_FIELDS and isinstance(field.ctx,ast.Load)):
+        raise _unsupported(call,'the CacheInfo named tuple is implemented only through a direct field read (hits, misses, maxsize, currsize)')
+    methods[id(field)]=(function.index,field.attr)
+    return True
+
+
+def method_site(model,node):
+    return getattr(model,'native_cache_methods',{}).get(id(node))
+
+
+def analyze_method(model,plan,node):
+    site=method_site(model,node)
+    if site is None:return None
+    return model.cell(plan,node,'none'if site[1]in{'clear','maxsize'}else'int')
+
+
+def emit_method(emitter,node):
+    from .native_classes import Expression
+    site=method_site(emitter.model,node)
+    if site is None:return None
+    record=cached(emitter.model,SimpleNamespace(index=site[0]))
+    record.methods=True
+    table=record.table
+    if site[1]=='clear':
+        clear=table+'.with(|table|table.borrow_mut().clear());'if record.layout is not None else''
+        return Expression('{'+clear+table+'_HITS.with(|count|count.set(0));'+table+'_MISSES.with(|count|count.set(0));()}','none')
+    if site[1]=='maxsize':return Expression('()','none')
+    if site[1]=='currsize':
+        size=table+'.with(|table|table.borrow().len())'if record.layout is not None else'0_usize'
+        return Expression('class_from_usize('+size+')','int')
+    return Expression('class_from_usize('+table+'_'+site[1].upper()+'.with(|count|count.get()))','int')
 
 
 def guard_value(result,node):
@@ -120,7 +174,10 @@ def _key_kind(kind):
 
 
 def _value_kind(kind):
+    from .native_types import TupleSequenceType
     if isinstance(kind,TupleType)and not getattr(kind,'_native_named_tuple',False):return all(_value_kind(field)for field in kind.fields)
+    # A runtime-length tuple is a shared Rc: every hit returns the same tuple object.
+    if type(kind)is TupleSequenceType:return _value_kind(kind.element)
     return kind in {'int','bool','str','none','float'}
 
 
@@ -141,8 +198,11 @@ def wrap(emitter,node,record,callee,parameters,arguments,call):
     key,hit,value=emitter.fresh(),emitter.fresh(),emitter.fresh()
     table=record.table
     tuple_code='('+''.join(argument+'.clone(),'for argument in arguments)+')'
-    return (f'{{let {key}={tuple_code};match {table}.with(|table|table.borrow().get(&{key}).cloned()){{Some({hit})=>{hit},'
-            f'None=>{{let {value}={call};{table}.with(|table|table.borrow_mut().insert({key},{value}.clone()));{value}}}}}}}')
+    # infinite_lru_cache_wrapper counts a hit on lookup success and a miss before calling.
+    hits=f'{table}_HITS.with(|count|count.set(count.get()+1));'
+    misses=f'{table}_MISSES.with(|count|count.set(count.get()+1));'
+    return (f'{{let {key}={tuple_code};match {table}.with(|table|table.borrow().get(&{key}).cloned()){{Some({hit})=>{{{hits}{hit}}},'
+            f'None=>{{{misses}let {value}={call};{table}.with(|table|table.borrow_mut().insert({key},{value}.clone()));{value}}}}}}}')
 
 
 HASHER=r'''
@@ -163,12 +223,14 @@ type ClassCacheBuild=std::hash::BuildHasherDefault<ClassCacheHasher>;
 
 
 def runtime(source,model):
-    tables=[record for record in getattr(model,'native_cached_functions',{}).values()if record.layout is not None]
+    tables=[record for record in getattr(model,'native_cached_functions',{}).values()if record.layout is not None or record.methods]
     if not tables:return source
     pieces=[HASHER]
     for record in tables:
-        key,value=record.layout
-        pieces.append(f'thread_local!{{static {record.table}:std::cell::RefCell<std::collections::HashMap<{key},{value},ClassCacheBuild>>=std::cell::RefCell::new(std::collections::HashMap::default());}}\n')
+        if record.layout is not None:
+            key,value=record.layout
+            pieces.append(f'thread_local!{{static {record.table}:std::cell::RefCell<std::collections::HashMap<{key},{value},ClassCacheBuild>>=std::cell::RefCell::new(std::collections::HashMap::default());}}\n')
+        pieces.append(f'thread_local!{{static {record.table}_HITS:std::cell::Cell<usize>=std::cell::Cell::new(0);static {record.table}_MISSES:std::cell::Cell<usize>=std::cell::Cell::new(0);}}\n')
     if model.integer=='bigint'and'impl std::hash::Hash for Int 'not in source and'impl std::hash::Hash for Int{'not in source:
         from .native_key_containers import BIG_HASH
         pieces.append(BIG_HASH)

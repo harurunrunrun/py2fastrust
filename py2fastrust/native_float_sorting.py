@@ -69,7 +69,8 @@ def emit(emitter,node,values,key_kind,reverse,*,decorated):
     modes=getattr(emitter.model,'cmp_sort_modes',None)
     if modes is None:modes=set();emitter.model.cmp_sort_modes=modes
     modes.add(asynchronous)
-    closure=('async 'if asynchronous else'')+'|'+first+':usize,'+second+':usize|{Ok::<bool,NativeError>('+less+')}'
+    from .native_statement_lifetimes import unbraced_expression
+    closure=('async 'if asynchronous else'')+'|'+first+':usize,'+second+':usize|{Ok::<bool,NativeError>('+unbraced_expression(less)+')}'
     memory='||native_at::<()>(Err("MemoryError: cannot allocate sorting indices".to_owned()),'+str(node.lineno)+','+emitter.location_code()+').unwrap_err()'
     invocation='native_cmp_sort_indices'+('_async'if asynchronous else'')+'('+values+'.len(),'+reverse+','+closure+','+memory+')'+('.await'if asynchronous else'')+'?'
     return ('let(mut '+order+','+error+')='+invocation+';native_cmp_sort_apply(&mut '+values+',&mut '+order+');'

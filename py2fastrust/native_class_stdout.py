@@ -59,8 +59,8 @@ def emit(emitter, node, identity, arguments, keywords, wanted):
         code = emitter.at('native_flush_output(&mut class_scope.io.borrow_mut().output)', node)
         return Expression(emitter.coerce(Expression(code, 'none'), wanted, node), wanted)
     if identity == 'flush_error':
-        # The error stream is written through unbuffered.
-        return Expression(emitter.coerce(Expression('()', 'none'), wanted, node), wanted)
+        # Writes out the line-buffered error stream.
+        return Expression(emitter.coerce(Expression('{class_stderr_flush(&class_scope);}', 'none'), wanted, node), wanted)
 
     def leaf(kind, code):
         if isinstance(kind, EmptyType):
@@ -78,7 +78,7 @@ def emit(emitter, node, identity, arguments, keywords, wanted):
             text = emitter.fresh()
             output = ('{let ' + value + '=&(' + code + ');let ' + count + '=class_from_usize('
                       + value + length + ');let mut ' + text + '=String::new();' + text + '.push_str(&' + value + ');'
-                      '{use std::io::Write as _;let _=std::io::stderr().write_all(' + text + '.as_bytes());}' + count + '}')
+                      'class_stderr_write(&class_scope,&' + text + ');' + count + '}')
         else:
             output = ('{let ' + value + '=&(' + code + ');let ' + count + '=class_from_usize('
                       + value + length + ');class_scope.io.borrow_mut().output.push_str(&'

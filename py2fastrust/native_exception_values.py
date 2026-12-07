@@ -5,7 +5,11 @@ from dataclasses import dataclass
 
 PARENTS={'BaseException':None,'Exception':'BaseException','LookupError':'Exception',
          'IndexError':'LookupError','ValueError':'Exception','TypeError':'Exception',
-         'RuntimeError':'Exception','StopIteration':'Exception'}
+         'RuntimeError':'Exception','StopIteration':'Exception',
+         # Builtin classes whose str() is the ordinary BaseException text.
+         'ArithmeticError':'Exception','OverflowError':'ArithmeticError','ZeroDivisionError':'ArithmeticError',
+         'FloatingPointError':'ArithmeticError','AssertionError':'Exception','NotImplementedError':'RuntimeError',
+         'RecursionError':'RuntimeError','EOFError':'Exception','BufferError':'Exception'}
 NAMES=frozenset(PARENTS)
 
 

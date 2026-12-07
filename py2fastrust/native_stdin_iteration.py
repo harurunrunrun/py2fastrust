@@ -71,10 +71,15 @@ class StdinCursor:
 def requires_frames(unit):
     """Route loops over, and readlines() calls on, a stdin stream attribute."""
     import ast
+    stream = lambda value: isinstance(value, ast.Attribute) and value.attr in {'stdin', 'buffer'}
+    # Names bound to a stream attribute (stream = sys.stdin) take the same route;
+    # the class backend proves the bound value before using it.
+    aliases = {target.id for node in ast.walk(unit.tree) if isinstance(node, ast.Assign) and stream(node.value)
+               for target in node.targets if isinstance(target, ast.Name)}
     for node in ast.walk(unit.tree):
         source = node.iter if isinstance(node, (ast.For, ast.comprehension)) else None
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'readlines':
             source = node.func.value
-        if isinstance(source, ast.Attribute) and source.attr in {'stdin', 'buffer'}:
+        if stream(source) or isinstance(source, ast.Name) and source.id in aliases:
             return True
     return False

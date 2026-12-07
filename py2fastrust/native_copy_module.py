@@ -38,8 +38,13 @@ class CopyAdapter:
             raise ClassUnsupported(node, f'copy.{identity.name}() with a memo or keyword arguments is not implemented; the one-argument form is',
                                    proof='copy module argument binding')
         result = factory()
-        model.contribute(result, arguments[0], node)
         kind = shape(arguments[0])
+        if identity.name == 'copy':
+            copied = _analyze_copy_slot(model, plan, node, arguments[0], environment, result)
+            if copied is not None:return copied
+        mapped = _analyze_mapping(model, plan, node, identity.name, arguments[0], factory)
+        if mapped is not None:return mapped
+        model.contribute(result, arguments[0], node)
         if model.final and kind is not None and not _supported(kind, identity.name == 'deepcopy'):
             raise ClassUnsupported(node, f'copy.{identity.name}() of this value needs its __reduce_ex__/__deepcopy__ protocol; builtin lists, tuples and immutable scalars are implemented',
                                    types=(('value', kind),), proof='copy module reduction protocol')
@@ -52,6 +57,9 @@ class CopyAdapter:
         value = arguments[0]
         wanted = emitter.kind(node)
         before, source = emitter.capture(value)
+        slots = getattr(record, 'slots', None)
+        if slots:return _emit_copy_slot(emitter, node, record, before, source, wanted)
+        if getattr(record, 'mapping', None) is not None:return _emit_mapping(emitter, node, identity.name, record, before, source, wanted)
         if identity.name == 'copy':
             code = _shallow(emitter, node, source.kind, source.code)
         else:
@@ -61,6 +69,95 @@ class CopyAdapter:
         if code is None:
             raise ClassUnsupported(node, 'this copied value has no builtin list/tuple storage representation', proof='copy module storage')
         return Expression(emitter.coerce(Expression('{' + before + code + '}', source.kind), wanted, node), wanted)
+
+
+def _analyze_copy_slot(model, plan, node, value, environment, result):
+    """copy.copy(x) returns type(x).__copy__(x) when the class defines it."""
+    from types import SimpleNamespace
+    from .native_classes import shape, InstanceType, ClassUnsupported, Environment
+    from .native_instance_calls import defines_slot, slot_member
+    from .call_semantics import Argument, CallArguments
+    from .native_aot_callables import analyze_values
+    choices = alternatives(shape(value))
+    if not any(isinstance(choice, InstanceType) and defines_slot(model, choice, '__copy__') for choice in choices):return None
+    if not all(isinstance(choice, InstanceType) and defines_slot(model, choice, '__copy__') for choice in choices):
+        raise ClassUnsupported(node, 'copy.copy of a union mixing __copy__ instances with other values needs the reduction protocol for the others', types=(('value', shape(value)),), proof='copy module reduction protocol')
+    slots = {}
+    joined = None
+    for choice in choices:
+        member = slot_member(model, choice, '__copy__', node)
+        inside = Environment(environment)
+        receiver = model.cell_for_kind(choice) if len(choices) > 1 else value
+        site = analyze_values(model.callable_cells, plan, node, member.function_cell, CallArguments((Argument(node),), ()), [receiver], [], inside,
+                              identity=('copy_slot', choice))
+        model.contribute(result, site.result, node)
+        slots[choice] = (member, site)
+        joined = inside if joined is None else model.join(joined, inside, node, 'copy_slot')
+    model.replace_environment(environment, joined)
+    return SimpleNamespace(result=result, slots=slots)
+
+
+def _emit_copy_slot(emitter, node, record, before, source, wanted):
+    from .native_classes import Expression
+    from .native_module_linking import ClassReferenceType
+    from .native_class_binding_contexts import CapturedClassContext
+    from .native_aot_callables import emit_values
+    from .native_unions import project, union_kind
+
+    def branch(kind, code):
+        member, site = record.slots[kind]
+        reference = emitter.fresh()
+        setup = 'let ' + reference + '={(' + code + ').borrow().class_definition.clone()};'
+        context = Expression(reference, ClassReferenceType(member.owner.index))
+        more, function = emitter.capture(emitter.model.class_namespaces.emit_get(emitter, node, context, member))
+        outcome = emit_values(emitter, node, site, function, [Expression('(' + code + ').clone()', kind)], [], wanted,
+                              captured_class_context=CapturedClassContext(member, context))
+        return '{' + setup + more + outcome.code + '}'
+    code = project(source.kind, source.code, branch) if union_kind(source.kind) else branch(source.kind, source.code)
+    return Expression('{' + before + code + '}', wanted)
+
+
+def _analyze_mapping(model, plan, node, name, value, factory):
+    """copy.copy(dict/set) is dict.copy/set.copy; deepcopy of immutable entries rebuilds by insertion.
+
+    _deepcopy_dict inserts deepcopy(key): deepcopy(value) into a new dict in
+    order; a set has no deepcopy dispatch entry, so __reduce_ex__ rebuilds it
+    as set(list(x)), adding each element in iteration order.
+    """
+    from types import SimpleNamespace
+    from .native_classes import shape, ClassUnsupported
+    from .native_class_mappings import mapping_kind
+    kind = shape(value)
+    if not mapping_kind(kind):return None
+    record = kind.record
+    if record.flavor not in ('dict', 'set'):
+        raise ClassUnsupported(node, 'copy.' + name + '() of a ' + record.flavor + ' needs its class-specific copy/reduce protocol; dict and set are implemented', proof='copy module reduction protocol')
+    if name == 'deepcopy':
+        for part in (shape(record.key), shape(record.value) if record.category == 'dict' else 'none'):
+            if part is not None and not _supported(part, True):
+                raise ClassUnsupported(node, 'copy.deepcopy() of this mapping copies mutable entries; only immutable keys and values are implemented', types=(('entry', part),), proof='copy module reduction protocol')
+    target = model.mappings.record(plan, node, record.category, 'copy')
+    target.source = value
+    model.mappings.contribute_key(target, record.key, node)
+    if record.category == 'dict':model.contribute(target.value, record.value, node)
+    return SimpleNamespace(result=factory(target.kind), mapping=target)
+
+
+def _emit_mapping(emitter, node, name, record, before, source, wanted):
+    from .native_classes import Expression, shape
+    mappings = emitter.model.mappings
+    target = record.mapping
+    owner = emitter.fresh()
+    if name == 'copy' or target.category == 'dict':
+        built = mappings.emit_builtin(emitter, node, target.category, [source], {}, target.kind)
+        return Expression('{' + before + emitter.coerce(built, wanted, node) + '}', wanted)
+    target.emitted = True
+    loan, key, other = emitter.fresh(), emitter.fresh(), emitter.fresh()
+    target_value = Expression(owner, target.kind)
+    insert = mappings.cpython_sets.insert(emitter, node, target_value, Expression(key + '.clone()', shape(source.kind.record.key)))
+    code = ('let ' + owner + '=' + mappings._new(emitter, target) + ';{let ' + other + '=(' + source.code + ').clone();let ' + loan + '='
+            + other + '.borrow();for (' + key + ',_,_) in ' + loan + '.entries(){' + insert + '}}')
+    return Expression('{' + before + code + emitter.coerce(target_value, wanted, node) + '}', wanted)
 
 
 def _list_type(emitter, kind, node):
@@ -88,10 +185,19 @@ def _deep(emitter, node, kind, code, memo):
         fields = [_deep(emitter, node, field, tuple_field(holder, index) + '.clone()', memo) for index, field in enumerate(kind.fields)]
         return '{let ' + holder + '=(' + code + ').clone();(' + ''.join(field + ',' for field in fields) + ')}'
     if isinstance(kind, TupleSequenceType):
-        holder, item = emitter.fresh(), emitter.fresh()
+        from .native_types import immutable
+        holder, item, key, result = emitter.fresh(), emitter.fresh(), emitter.fresh(), emitter.fresh()
         emitter.model.materialized_tuple = True
-        return ('{let ' + holder + '=(' + code + ').clone();let mut values=Vec::new();for ' + item + ' in ' + holder + '.iter().cloned(){values.push('
-                + _deep(emitter, node, kind.element, item, memo) + ');}NativeTuple::from_vec(values)}')
+        if immutable(kind.element):
+            # Every item copies to itself, so deepcopy returns the tuple itself.
+            return '(' + code + ').clone()'
+        rust = emitter.rust_type(kind)
+        # A tuple holding copied containers is a new tuple, memoized by identity.
+        return ('{let ' + holder + '=(' + code + ').clone();let ' + key + '=' + holder + '.0.as_ref().map(|shared|std::rc::Rc::as_ptr(shared) as *const () as usize);'
+                + 'match ' + key + '.and_then(|key|' + memo + '.get(&key).map(|found|found.downcast_ref::<' + rust + '>().expect("deepcopy memo type").clone())){Some(found)=>found,None=>{'
+                + 'let mut values=Vec::new();for ' + item + ' in ' + holder + '.iter().cloned(){values.push('
+                + _deep(emitter, node, kind.element, item, memo) + ');}let ' + result + ':' + rust + '=NativeTuple::from_vec(values);'
+                + 'if let Some(key)=' + key + '{' + memo + '.insert(key,Box::new(' + result + '.clone()));}' + result + '}}}')
     rust = _list_type(emitter, kind, node)
     source, key, target, items, item = (emitter.fresh() for _ in range(5))
     return ('{let ' + source + '=(' + code + ').clone();let ' + key + '=Rc::as_ptr(&' + source + ') as *const () as usize;'

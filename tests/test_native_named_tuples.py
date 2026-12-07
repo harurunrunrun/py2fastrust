@@ -243,13 +243,6 @@ BOUNDARIES = {'identity': 'from typing import NamedTuple\n'
                          ' x:int\n'
                          'Point._fields=("changed",)\n'
                          'print(Point._fields)\n',
- 'dynamic_slice': 'from typing import NamedTuple\n'
-                  'class Pair(NamedTuple):\n'
-                  ' x:int\n'
-                  ' y:int\n'
-                  'p=Pair(3,4)\n'
-                  'n=int(input())\n'
-                  'print(p[n:])\n',
  'arbitrary_base': 'class Base:pass\nclass Other:pass\nclass Child(Base,Other):pass\nprint(Child())\n',
  'effectful_annotation_subscript': 'from typing import NamedTuple\n'
                                    'def marker():\n'

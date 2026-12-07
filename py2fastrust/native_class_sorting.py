@@ -188,6 +188,20 @@ def _sort(emitter,node,values,element,reverse,key,site):
     from .native_statement_lifetimes import _single_block
     # A comparison that is already one block is the closure body itself.
     closure=comparison if comparison.startswith('{')and _single_block(comparison)else'{'+comparison+'}'
+    if 'Err' in comparison:
+        # A comparison that can raise leaves CPython's listsort partial state
+        # (including the reverse=True reversals): run the listsort port.
+        modes=getattr(emitter.model,'cmp_sort_modes',None)
+        if modes is None:modes=emitter.model.cmp_sort_modes=set()
+        modes.add(False)
+        a,b,permutation=(emitter.fresh()for _ in range(3))
+        less=(f'|{a}:usize,{b}:usize|{{let {first}=&{decorated}[{a}];let {second}=&{decorated}[{b}];'
+              f'let {order}:Result<std::cmp::Ordering,String>=(||{closure})();{order}.map(|value|value==std::cmp::Ordering::Less)}}')
+        sorted_call=emitter.at(f'native_cmp_sort_indices({decorated}.len(),{reverse},{less},||"MemoryError: cannot allocate sorting indices".to_owned())',node)
+        code+=(f'let(mut {permutation},{error})={sorted_call};native_cmp_sort_apply(&mut {decorated},&mut {permutation});')
+        if key.kind!='none':code+=f'{values}={decorated}.into_iter().map(|(_,value)|value).collect();'
+        code+=f'if let Some(error)={error}{{'+emitter.at('Err::<(),String>(error)',node)+';}'
+        return code
     code+=f'let mut {error}:Option<String>=None;'
     code+=f'if std::mem::size_of::<{emitter.rust_type(key_kind)}>()==0&&{decorated}.len()>1{{let {first}=&{decorated}[1];let {second}=&{decorated}[0];let {order}:Result<std::cmp::Ordering,String>=(||{closure})();if let Err(value)={order}{{{error}=Some(value);}}}}'
     code+=f'{decorated}.sort_by(|{first},{second}|{{if {error}.is_some(){{return std::cmp::Ordering::Equal;}}let {order}:Result<std::cmp::Ordering,String>=(||{closure})();'
@@ -268,7 +282,8 @@ def emit_method(emitter,node):
     operation=('(||->Result<(),NativeError>{'+operation+'})()'if entry_result(emitter.model,emitter.plan)else'(async{'+operation+'}).await')
     body=(f'let {direction}={emitter.truth(reverse)};let mut {values}=std::mem::take(&mut *{receiver.code}.borrow_mut());'
         f'let {result}='+operation+';'
-        f'let {modified}={receiver.code}.borrow().capacity()!=0;*{receiver.code}.borrow_mut()={values};'
+        # A zero-sized element Vec always reports capacity usize::MAX; use its length.
+        f'let {modified}={{let detached={receiver.code}.borrow();if std::mem::size_of_val(detached.as_slice())==0&&detached.capacity()==usize::MAX{{!detached.is_empty()}}else{{detached.capacity()!=0}}}};*{receiver.code}.borrow_mut()={values};'
         f'{result}?;if {modified}{{'+_error(emitter,node,'ValueError: list modified during sort','none')+';}Ok(())')
     operation=('(||->Result<(),NativeError>{'+body+'})()?'if entry_result(emitter.model,emitter.plan)else'(async{'+body+'}).await?')
     return Expression('{'+setup+operation+'}','none')

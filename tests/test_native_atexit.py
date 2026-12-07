@@ -224,7 +224,7 @@ class AtexitBoundaryTests(unittest.TestCase):
     def test_unsupported_shutdown_protocols_are_positioned(self):
         boundaries={
             'unsupported_unregister':'unregister',
-            'unsupported_custom_callable':'__call__',
+            'unsupported_custom_callable':'custom callable objects',
             'unsupported_custom_receiver_repr':'receiver __repr__',
             'unsupported_iterator_payload':'shutdown ownership facet',
             'unsupported_lexical_cycle':'reference cycle',

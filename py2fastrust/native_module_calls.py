@@ -24,7 +24,7 @@ MATH_FLOAT_FUNCTIONS = _UNARY + _BINARY
 MODULES = {name: ModuleRef(name) for name in ("math", "bisect", "heapq")}
 MEMBERS = {
     "math": {name: BuiltinRef("math",name) for name in
-             ("gcd","lcm","isqrt","factorial","comb","perm","sqrt","floor","ceil","trunc","log","log2","log10","isnan","isinf","isfinite",
+             ("gcd","lcm","isqrt","factorial","comb","perm","sqrt","floor","ceil","trunc","log","log2","log10","isnan","isinf","isfinite","hypot","dist","ulp",
               *MATH_FLOAT_FUNCTIONS)},
     "bisect": {name: BuiltinRef("bisect",name) for name in
                ("bisect","bisect_left","bisect_right","insort","insort_left","insort_right")},

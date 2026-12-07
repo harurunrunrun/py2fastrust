@@ -553,7 +553,7 @@ def runtime(source,model,emitter):
     after="struct ClassScope { control: Rc<RefCell<ClassControl>>, io: Rc<RefCell<ClassIo>>, globals: Rc<RefCell<ClassGlobals>> }"
     assert source.count(before)==1
     source=source.replace(before,after)
-    before="io:Rc::new(RefCell::new(ClassIo{input:StandardInput::new(),output:String::new()}))"
+    before="io:Rc::new(RefCell::new(ClassIo{input:StandardInput::new(),output:String::new(),error:String::new()}))"
     assert source.count(before)==1
     source=source.replace(before,before+f",globals:Rc::new(RefCell::new(ClassGlobals{{{initialized}}}))")
     return declaration+source

@@ -106,7 +106,9 @@ def emit(emitter, node, reader, arguments, keywords, wanted):
                 return emitter.at('Err::<Option<usize>,String>(' + failure + ')', node)
             number = emitter.number(Expression(code, kind))
             wide = '(' + number + ').to_i128()' if emitter.model.integer == 'bigint' else 'Some((' + number + ') as i128)'
-            overflow = '"OverflowError: cannot fit \'int\' into an index-sized integer".to_owned()'
+            # TextIOWrapper.readline converts its size with PyLong_AsSsize_t; the others use __index__ sizes.
+            overflow = ('"OverflowError: Python int too large to convert to C ssize_t".to_owned()' if line and not binary else
+                        '"OverflowError: cannot fit \'int\' into an index-sized integer".to_owned()')
             converted = wide + '.and_then(|value|isize::try_from(value).ok()).ok_or_else(||' + overflow + ')'
             value = emitter.fresh()
             negative = ''

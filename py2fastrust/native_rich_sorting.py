@@ -44,7 +44,8 @@ def emit(emitter,node,values,element,reverse,key,site):
     comparison=emitter.model.operators.emit_comparison(emitter,node,site.rich_comparisons[key.kind],ast.Lt(),left,right,repeat_left_not_implemented_if=homogeneous)
     more,comparison=emitter.capture(comparison);before+=more
     truth_identity=('sorting_truth',*site.rich_comparisons[key.kind][1:])
-    body=before+'Ok::<bool,NativeError>('+emitter.truth(comparison,node,identity=truth_identity)+')'
+    from .native_statement_lifetimes import unbraced_expression
+    body=before+'Ok::<bool,NativeError>('+unbraced_expression(emitter.truth(comparison,node,identity=truth_identity))+')'
     asynchronous=not entry_result(emitter.model,emitter.plan)
     modes=getattr(emitter.model,'cmp_sort_modes',None)
     if modes is None:modes=set();emitter.model.cmp_sort_modes=modes

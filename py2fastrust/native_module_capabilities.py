@@ -2,7 +2,7 @@
 import ast
 
 LINKED_MODULES=frozenset({'itertools','typing','array','random','atexit','copy','string','time','os','dataclasses'})
-LINKED_EXPORTS={'sys':frozenset({'argv','exit','stdout','stderr','maxsize','set_int_max_str_digits','get_int_max_str_digits'}),'collections':frozenset({'Counter','defaultdict'}),'functools':frozenset({'reduce','cmp_to_key'}),'operator':frozenset({'itemgetter','add','sub','mul','and_','or_','xor','lshift','rshift','floordiv','mod','truediv'})}
+LINKED_EXPORTS={'sys':frozenset({'argv','exit','stdout','stderr','maxsize','set_int_max_str_digits','get_int_max_str_digits'}),'collections':frozenset({'Counter','defaultdict'}),'functools':frozenset({'reduce','cmp_to_key'}),'operator':frozenset({'itemgetter','add','sub','mul','and_','or_','xor','lshift','rshift','floordiv','mod','truediv','is_none','is_not_none'})}
 FRAME_MODULES=frozenset({'heapq','bisect','math'})
 
 

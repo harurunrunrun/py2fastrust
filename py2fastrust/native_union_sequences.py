@@ -100,10 +100,10 @@ def emit_subscript(emitter,node,owner,index,wanted):
     elif tag=="str":
         code=emitter.at(f"class_string_get(&{owner.code},&({number}))",node);raw="str"
     elif tag=="bytes":
-        offset=emitter.at(f"class_index(&({number}),{owner.code}.len()).map_err(|_|\"IndexError: index out of range\".to_owned())",node)
+        offset=emitter.at(f"class_index(&({number}),{owner.code}.len()).map_err(|error|class_index_error(error,\"IndexError: index out of range\"))",node)
         code=f"class_from_usize({owner.code}[{offset}]as usize)";raw="int"
     elif tag=="tuple_sequence":
-        offset=emitter.at(f'class_index(&({number}),{owner.code}.len()).map_err(|_|"IndexError: tuple index out of range".to_owned())',node)
+        offset=emitter.at(f'class_index(&({number}),{owner.code}.len()).map_err(|error|class_index_error(error,"IndexError: tuple index out of range"))',node)
         code=f"{owner.code}.as_slice()[{offset}].clone()";raw=owner.kind.element
     else:
         literal=constant_index(emitter.model,node.slice)
@@ -113,7 +113,7 @@ def emit_subscript(emitter,node,owner,index,wanted):
             position=literal%len(owner.kind.fields)
             return Expression(emitter.coerce(Expression(f"{owner.code}.{position}.clone()",owner.kind.fields[position]),wanted,node),wanted)
         offset=emitter.fresh()
-        bound=emitter.at(f'class_index(&({number}),{len(owner.kind.fields)}).map_err(|_|"IndexError: tuple index out of range".to_owned())',node)
+        bound=emitter.at(f'class_index(&({number}),{len(owner.kind.fields)}).map_err(|error|class_index_error(error,"IndexError: tuple index out of range"))',node)
         arms=[str(position)+"=>"+emitter.coerce(Expression(f"{owner.code}.{position}.clone()",kind),wanted,node)for position,kind in enumerate(owner.kind.fields)]
         arms.append('_=>unreachable!("tuple index contradicts checked bounds")')
         return Expression("{"+f"let {offset}={bound};match {offset}"+"{"+",".join(arms)+"}}",wanted)

@@ -41,6 +41,10 @@ def helpers(bits,*,checked=False):
     return(CHECKED_HELPERS if checked else HELPERS)+f'''fn native_bisect_index(value:&NativeInt)->Result<isize,String>{{
     {conversion}.ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())
 }}
+// hi uses the optional ssize_t converter (_Py_convert_optional_to_ssize_t).
+fn native_bisect_hi_index(value:&NativeInt)->Result<isize,String>{{
+    {conversion}.ok_or_else(||"OverflowError: cannot fit 'int' into an index-sized integer".to_owned())
+}}
 '''
 
 
@@ -134,7 +138,8 @@ def lower(g,node,environment,function):
         bound=bounds.get(parameter)
         if bound is None:indices.append('None');continue
         temporary=g.temporary();integer=g.number(bound)
-        lines.append(f'let {temporary}={g.at(f"native_bisect_index(&({integer}))",node)};');indices.append(f'Some({temporary})')
+        helper='native_bisect_hi_index'if parameter=='hi'else'native_bisect_index'
+        lines.append(f'let {temporary}={g.at(f"{helper}(&({integer}))",node)};');indices.append(f'Some({temporary})')
     element=element_type(receiver.kind)
     if mutating:
         if storage.mutable is None:raise _Unsupported('this bisection list has no mutable storage view',node=node,proof='mutable insort receiver')

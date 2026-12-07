@@ -90,7 +90,7 @@ class NativeFunctionCacheTests(unittest.TestCase):
         head = 'from functools import cache, lru_cache\n'
         boundaries = {
             '@lru_cache\ndef f(n):\n    return n\nprint(f(1))\n': ('bounded LRU', ':2:2:'),
-            '@cache\ndef f(n):\n    return n\nprint(f(1))\nf.cache_clear()\n': ('used as a value', ':6:1:'),
+            '@cache\ndef f(n):\n    return n\nprint(f(1))\nprint(f.cache_info())\n': ('direct field read', ':6:7:'),
             '@cache\ndef f(n):\n    return n\nprint(f(n=1))\n': ('positionally', ':5:7:'),
             'def outer():\n    @cache\n    def f(n):\n        return n\n    return f(2)\nprint(outer())\n': ('top-level module statement', ':3:6:'),
             '@cache\ndef f(x):\n    return x\nprint(f(1.5))\n': ('hash/equality', ':5:7:'),

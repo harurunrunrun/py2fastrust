@@ -140,6 +140,10 @@ def select_frames(unit,*,integer="i64"):
         return FrameSelection(True,('standard input line iteration',),None,frozenset(),MappingProxyType({}))
     if any(isinstance(node,ast.FunctionDef)and node.decorator_list for node in ast.walk(unit.tree)):
         return FrameSelection(True,('decorated function wrappers',),None,frozenset(),MappingProxyType({}))
+    from .native_frame_only_features import required as frame_only_feature
+    feature=frame_only_feature(unit)
+    if feature is not None:
+        return FrameSelection(True,(feature,),None,frozenset(),MappingProxyType({}))
     analysis=analyze(unit)
     from .native_complex_literals import requires_frames as complex_literal_frames
     if complex_literal_frames(unit,analysis):
@@ -290,6 +294,8 @@ def select_frames(unit,*,integer="i64"):
     if numeric_key_frames(unit,analysis):reasons+=('exact numeric hash key protocols',)
     from .native_class_tuple_concat import requires_frames as tuple_concat_frames
     if tuple_concat_frames(unit,analysis):reasons+=('tuple concatenation and repetition',)
+    from .native_frame_only_features import requires_frames as feature_frames
+    if feature_frames(unit,analysis):reasons+=('integer membership in bytes',)
     from .native_float_identity import requires_frames as float_identity_frames
     if float_identity_frames(unit,analysis):reasons+=('typed float container identity',)
     from .native_float_constructor import requires_frames as float_requires_frames

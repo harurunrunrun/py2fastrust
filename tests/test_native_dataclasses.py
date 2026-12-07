@@ -82,7 +82,32 @@ def main():
 main()
 '''
 
+FROZEN = '''from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Project:
+    duration: int
+    due: int
+    reward: int = 0
+
+
+@dataclass(eq=True, frozen=False, repr=True)
+class Slot:
+    start: int
+
+
+p = Project(2, 4, 7)
+print(p.reward, p, p == Project(2, 4, 7), Project(1, 1))
+s = Slot(1)
+s.start = 3
+print(s)
+'''
+
+
 UNSUPPORTED = {
+    'frozen_assignment': 'from dataclasses import dataclass\n@dataclass(frozen=True)\nclass P:\n    x: int\np = P(1)\np.x = 2\n',
+    'non_constant_option': 'from dataclasses import dataclass\nflag = True\n@dataclass(frozen=flag)\nclass P:\n    x: int\nprint(P(1))\n',
     'dict_key': 'from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\nd = {}\nd[P(1)] = 2\n',
     'options': 'from dataclasses import dataclass\n@dataclass(order=True)\nclass P:\n    x: int\nprint(P(1))\n',
     'deleted_field': 'from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\np = P(1)\ndel p.x\n',
@@ -111,6 +136,9 @@ class Dataclasses(unittest.TestCase):
 
     def test_fields_defaults_equality_and_repr(self):
         self.compare(FIELDS)
+
+    def test_frozen_and_default_options(self):
+        self.compare(FROZEN)
 
     def test_nested_instances_and_properties(self):
         self.compare(NESTED)

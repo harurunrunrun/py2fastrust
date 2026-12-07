@@ -92,8 +92,8 @@ CASES = {'complex_exponent': ('z=(-4.0)**0.5\nprint(2**z,pow(2,z),pow(base=2,exp
  'ternary_slot_13': ('z=(-1.0)**0.5\nprint(pow(z,z,z))\n', ('',)),
  'ternary_slot_14': ('z=(-1.0)**0.5\nprint(pow(2,3,None))\n', ('',))}
 
-BOUNDARIES = {'complex_literal_boundary': 'print(pow(2,1j))\n',
- 'complex_constructor_boundary': 'print(pow(2,complex(0,1)))\n'}
+# complex() construction is lowered (test_native_complex_values); the literal form stays a boundary.
+BOUNDARIES = {'complex_literal_boundary': 'print(pow(2,1j))\n'}
 
 CASES['mixed_additive_existing'] = ('z=(-1.0)**0.5\nzero=z-z\nreal=zero+1.0\nnegative=0.0-real\nprint(negative,real+0.0,0.0+real)\n', ('',))
 

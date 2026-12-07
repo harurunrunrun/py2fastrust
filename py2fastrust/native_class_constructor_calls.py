@@ -109,4 +109,5 @@ def emit(emitter,node,site,reference,positional,keywords,wanted,*,source_call_lo
     invocation=call(emitter,invocation,constructor,source_call_location or node)
     context=(''if defining_context is not None else
              emitter.prepare_call_context(constructor,None,owner,reference.code+'.module.clone()',node=node))
-    return emitter.coerce(Expression('{'+identity_setup+context+invocation+'}',InstanceType(emitter.model.class_key(owner))),wanted,node)
+    body=('{'+identity_setup+context+invocation+'}')if identity_setup or context else invocation
+    return emitter.coerce(Expression(body,InstanceType(emitter.model.class_key(owner))),wanted,node)

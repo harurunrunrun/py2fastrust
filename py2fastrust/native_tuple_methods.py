@@ -37,6 +37,9 @@ def analyze(model, plan, node, receiver, arguments, keywords):
     if sites is None:
         sites = model.tuple_method_sites = set()
     sites.add((plan.index, id(node)))
+    # tuplecount/tupleindex use PyObject_RichCompareBool: identical objects are equal.
+    from .native_float_identity import require
+    require(model, plan, node, ('scalar_identity', 'tuple_' + node.func.attr), receiver, arguments[0])
     return model.cell(plan, node, 'int')
 
 
@@ -49,11 +52,13 @@ def emit(emitter, node, receiver, arguments, wanted):
     before, target = emitter.capture(arguments[0])
     holder = emitter.fresh()
     if isinstance(receiver.kind, TupleType):
-        tests = [emitter.comparison(ast.Eq(), Expression('(' + holder + ').' + str(index) + '.clone()', field), Expression(target.code + '.clone()', target.kind), node)
+        from .native_float_identity import search_equal
+        tests = [search_equal(emitter, Expression('(' + holder + ').' + str(index) + '.clone()', field), Expression(target.code + '.clone()', target.kind), node)
                  for index, field in enumerate(receiver.kind.fields)]
     else:
         item = emitter.fresh()
-        test = emitter.comparison(ast.Eq(), Expression(item + '.clone()', receiver.kind.element), Expression(target.code + '.clone()', target.kind), node)
+        from .native_float_identity import search_equal
+        test = search_equal(emitter, Expression(item + '.clone()', receiver.kind.element), Expression(target.code + '.clone()', target.kind), node)
         tests = None
     count = emitter.fresh()
     if node.func.attr == 'count':

@@ -15,7 +15,12 @@ BINARY_NAMES=('atan2','copysign','fmod','pow')
 FLOAT_NAMES=frozenset({'sqrt'})|LOG_NAMES|frozenset(UNARY_NAMES)|frozenset(BINARY_NAMES)
 REAL_NAMES=frozenset({'sqrt','floor','ceil','trunc'})|LOG_NAMES|frozenset(UNARY_NAMES)|frozenset(BINARY_NAMES)
 PREDICATE_NAMES=frozenset({'isnan','isinf','isfinite'})
-NAMES=INTEGER_NAMES|REAL_NAMES|PREDICATE_NAMES
+# Euclidean norms with CPython's vector_norm (scaled, compensated, corrected).
+NORM_NAMES=frozenset({'hypot','dist'})
+# One-argument float functions computed exactly from the bits (math.ulp).
+BITS_NAMES=frozenset({'ulp'})
+FLOAT_NAMES=FLOAT_NAMES|NORM_NAMES|BITS_NAMES
+NAMES=INTEGER_NAMES|REAL_NAMES|PREDICATE_NAMES|NORM_NAMES|BITS_NAMES
 
 def result_kind(identity):return 'bool'if identity.name in PREDICATE_NAMES else'float'if identity.name in FLOAT_NAMES else'int'
 
@@ -39,6 +44,10 @@ def binding_error(name, arguments, keywords):
     if keywords:
         return f'TypeError: math.{name}() takes no keyword arguments'
     count = len(arguments)
+    if name == 'dist' and count != 2:
+        return f'TypeError: dist expected 2 arguments, got {count}'
+    if name in BITS_NAMES and count != 1:
+        return f'TypeError: math.{name}() takes exactly one argument ({count} given)'
     if name in BINARY_NAMES:
         return None if count == 2 else f'TypeError: {name} expected 2 arguments, got {count}'
     if name in ({'isqrt','factorial'}|REAL_NAMES|PREDICATE_NAMES)-{'log'} and count != 1:
@@ -70,7 +79,10 @@ def analyze(model, plan, node, identity, captured_arg_cells, kw_pairs, environme
             kind = shape(value)
             if kind is None and not model.final:
                 continue
-            if identity.name in REAL_NAMES|PREDICATE_NAMES:
+            if identity.name == 'dist':
+                if not all(isinstance(choice, TupleType) and all(_real_kind(field) for field in choice.fields) for choice in alternatives(kind)):
+                    raise ClassUnsupported(node,'math.dist needs each point converted to a sequence of floats; fixed tuples of builtin numbers are implemented',types=((f'argument {index+1}',kind),),proof='math.dist point sequence protocol')
+            elif identity.name in REAL_NAMES|PREDICATE_NAMES|NORM_NAMES|BITS_NAMES:
                 if not all(_real_kind(choice)for choice in alternatives(kind)):
                     protocols={'sqrt':'__float__/__index__','floor':'__floor__/__float__/__index__','ceil':'__ceil__/__float__/__index__','trunc':'__trunc__'}.get(identity.name,'__float__/__index__')
                     raise ClassUnsupported(node,'math.'+identity.name+' needs its user '+protocols+' conversion protocol; the native adapter accepts captured builtin numbers and reports errors for closed builtin nonnumbers',types=((f'argument {index+1}',kind),),proof='canonical math real-number protocol')
@@ -184,6 +196,27 @@ def emit(generator, node, identity, captured_arg_Expressions, kw_map, wanted=Non
     if error is not None:
         result='bool'if raw_kind=='bool'else'f64'if raw_kind=='float'else'NativeInt'
         code=generator.at(f'Err::<{result},String>({_string(error)}.into())',node)
+    elif identity.name == 'ulp':
+        code='native_math_ulp('+_real(generator,captured_arg_Expressions[0],node,'sqrt')+')'
+    elif identity.name == 'hypot':
+        names=[_temporary(generator) for _ in captured_arg_Expressions]
+        lines=''.join('let '+name+':f64='+_real(generator,value,node,'sqrt')+';' for name,value in zip(names,captured_arg_Expressions))
+        code='{'+lines+'native_math_norm(&mut ['+','.join(names)+'])}'
+    elif identity.name == 'dist':
+        points=[]
+        lines=''
+        for value in captured_arg_Expressions:
+            point=_temporary(generator)
+            def coordinates(kind,text):
+                if not isinstance(kind,TupleType):
+                    raise _Unsupported('math.dist needs each point converted to a sequence of floats; fixed tuples of builtin numbers are implemented',node=node,types=(('point',kind),),proof='math.dist point sequence protocol')
+                owner=_temporary(generator)
+                items=','.join(_real(generator,_Expression(owner+'.'+str(index)+'.clone()',field),node,'sqrt') for index,field in enumerate(kind.fields))
+                return '{let '+owner+'=&('+text+');Ok::<Vec<f64>,String>(vec!['+items+'])}'
+            converted=project(value.kind,value.code,coordinates)if union_kind(value.kind)else coordinates(value.kind,value.code)
+            lines+='let '+point+':Vec<f64>='+generator.at(converted,node)+';'
+            points.append(point)
+        code='{'+lines+generator.at('native_math_dist(&'+points[0]+',&'+points[1]+')',node)+'}'
     elif identity.name in PREDICATE_NAMES:
         value=_predicate_argument(generator,captured_arg_Expressions[0],node,identity.name)
         method={'isnan':'is_nan','isinf':'is_infinite','isfinite':'is_finite'}[identity.name]
@@ -345,6 +378,8 @@ def helpers(integer, names=NAMES):
             pieces.append(f'type MathUnsigned=u{bits};\n'+_FIXED)
     if 'sqrt'in names:
         pieces.append('fn native_math_sqrt(value:f64)->Result<f64,String>{if value<0.0{Err(format!("ValueError: expected a nonnegative input, got {}",native_float_text(value)))}else{Ok(value.sqrt())}}')
+    if set(names)&NORM_NAMES:pieces.append(NORM_HELPERS)
+    if 'ulp' in names:pieces.append(ULP_HELPER)
     if set(names)&set(UNARY_NAMES):pieces.append(UNARY_HELPERS)
     if set(names)&set(BINARY_NAMES):pieces.append(BINARY_HELPERS)
     if set(names)&LOG_NAMES:
@@ -352,6 +387,66 @@ def helpers(integer, names=NAMES):
         if integer=='bigint':pieces.append(LOG_INTEGER_HELPERS)
     return '\n'.join(pieces)
 
+
+# CPython math_ulp: the gap to the next float away from zero (or below at the largest).
+ULP_HELPER=r'''
+fn native_math_ulp(value:f64)->f64{
+    let x=value.abs();
+    if x.is_nan()||x.is_infinite(){return x;}
+    let up=f64::from_bits(x.to_bits()+1);
+    if up.is_infinite(){return x-f64::from_bits(x.to_bits()-1);}
+    up-x
+}
+'''
+
+# CPython Modules/mathmodule.c vector_norm, math_hypot and math_dist_impl.
+NORM_HELPERS=r'''
+fn native_math_frexp_exponent(value:f64)->i32{
+    if value==0.0||!value.is_finite(){return 0;}
+    let bits=value.to_bits();let exponent=((bits>>52)&0x7ff) as i32;
+    if exponent==0{let scaled=value*f64::from_bits(0x4350000000000000);return native_math_frexp_exponent(scaled)-54;}
+    exponent-1022
+}
+// ldexp(1.0, exponent) for the exponents vector_norm scales by (normal or subnormal).
+fn native_math_power_of_two(exponent:i32)->f64{
+    if exponent>=-1022{f64::from_bits(((1023+exponent) as u64)<<52)}else{f64::from_bits(1u64<<(52+1022+exponent))}
+}
+fn native_math_vector_norm(values:&mut [f64],max:f64,found_nan:bool)->f64{
+    if max.is_infinite(){return max;}
+    if found_nan{return f64::NAN;}
+    if max==0.0||values.len()<=1{return max;}
+    let max_e=native_math_frexp_exponent(max);
+    if max_e< -1023{
+        for value in values.iter_mut(){*value/=f64::MIN_POSITIVE;}
+        return f64::MIN_POSITIVE*native_math_vector_norm(values,max/f64::MIN_POSITIVE,found_nan);
+    }
+    let scale=native_math_power_of_two(-max_e);
+    let (mut csum,mut frac1,mut frac2)=(1.0f64,0.0f64,0.0f64);
+    for value in values.iter(){
+        let x=*value*scale;
+        let hi=x*x;let lo=x.mul_add(x,-hi);
+        let sum=csum+hi;let rest=(csum-sum)+hi;
+        csum=sum;frac1+=lo;frac2+=rest;
+    }
+    let mut h=(csum-1.0+(frac1+frac2)).sqrt();
+    let hi=-h*h;let lo=(-h).mul_add(h,-hi);
+    let sum=csum+hi;let rest=(csum-sum)+hi;
+    csum=sum;frac1+=lo;frac2+=rest;
+    let x=csum-1.0+(frac1+frac2);
+    h+=x/(2.0*h);
+    h/scale
+}
+fn native_math_norm(values:&mut [f64])->f64{
+    let mut max=0.0f64;let mut found_nan=false;
+    for value in values.iter_mut(){*value=value.abs();found_nan|=value.is_nan();if *value>max{max=*value;}}
+    native_math_vector_norm(values,max,found_nan)
+}
+fn native_math_dist(p:&[f64],q:&[f64])->Result<f64,String>{
+    if p.len()!=q.len(){return Err("ValueError: both points must have the same number of dimensions".to_owned());}
+    let mut diffs:Vec<f64>=p.iter().zip(q.iter()).map(|(a,b)|a-b).collect();
+    Ok(native_math_norm(&mut diffs))
+}
+'''
 
 LOG_HELPERS=r'''
 fn native_math_logarithm(value:f64,operation:u8)->Result<f64,String>{

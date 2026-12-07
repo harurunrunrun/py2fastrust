@@ -129,6 +129,13 @@ def emit(emitter,node):
         initial='String::new()'if kind=='str'else'Vec::<u8>::new()'
         def add(part,code):
             if isinstance(part,EmptyType):return 'match '+code+'{}'
+            if kind=='bytes'and getattr(part,'_native_bytearray',False):
+                # _PyBytes_Join reads any buffer exporter's bytes.
+                held=emitter.fresh()
+                return 'let '+held+'=('+code+').0.borrow().clone();'+add('bytes',held)
+            if kind=='bytes'and getattr(part,'_native_array',False):
+                held=emitter.fresh()
+                return 'let '+held+':Vec<u8>=('+code+').0.borrow().iter().flat_map(|item|item.to_ne_bytes()).collect();'+add('bytes',held)
             if part!=kind:
                 name=_type_name(emitter,Expression(code,part),node)
                 template=('TypeError: sequence item {}: expected str instance, {} found'if kind=='str'else
@@ -143,7 +150,7 @@ def emit(emitter,node):
             action='push_str'if kind=='str'else'extend_from_slice'
             return capacity+f'if {index}!=0{{{result}.{action}(&({separator}));}}{result}.{action}(&({code}));'
         action=project(element,current,lambda part,code:'{'+add(part,code)+'}')
-        value='NativeText::from('+result+')'if kind=='str'else result
+        value='let '+result+'=NativeText::from('+result+');'+result if kind=='str'else result
         code='{let mut '+result+'='+initial+';for ('+index+','+current+')in '+values+'.into_iter().enumerate(){'+action+'}'+value+'}'
         return emitter.coerce(Expression(code,kind),wanted,node)
     return Expression('{'+setup+project(receiver.kind,receiver.code,joined)+'}',wanted)

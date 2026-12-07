@@ -500,6 +500,8 @@ class LinkedEmitter(Emitter):
             value=emit_item(self,node)
             if value is not None:return value
         if isinstance(node,ast.Attribute):
+            from .native_function_cache import method_site
+            if method_site(self.model,node)is not None:return super().expression(node)
             owner_kind=self.kind(node.value)
             from .native_types import alternatives
             if self.model.module_linker.module_receiver_kinds(owner_kind,node.attr):
@@ -590,7 +592,7 @@ class LinkedEmitter(Emitter):
     def export(self,owner,kind,name,node,*,importing=False):
         from .native import _string
         module=self.model.module_linker.by_number[kind.number]
-        if module.native_adapter and module.name=='sys'and name in {'stdout','stderr'}:
+        if module.native_adapter and module.name=='sys'and name in {'stdin','stdout','stderr'}:
             return Expression('{let _='+owner.code+';()}', name)
         key=self.model.unit.global_name(self.model.module_linker.by_number[kind.number].name,name)
         index=self.model.namespace.index(key)
@@ -618,6 +620,22 @@ class LinkedEmitter(Emitter):
         bindings=self.model.module_linker.imports[(self.plan.index,id(node))]
         linker=self.model.module_linker
         lines=[]
+        if isinstance(node,ast.ImportFrom)and len(bindings)>1:
+            # _handle_fromlist loads every missing child module before IMPORT_FROM
+            # binds any name, so later children run first and can fail first.
+            first=bindings[0];parts=first.module.split('.')
+            for index in range(1,len(parts)+1):
+                module=linker.modules['.'.join(parts[:index])]
+                temporary=self.fresh()
+                lines.append(f"let {temporary}={self.import_module(module,node)};")
+            package=Expression(temporary,module.kind)
+            for binding in bindings:
+                if binding.exported_name is None:continue
+                children=[linker.modules[child]for child in binding.children if child.rpartition('.')[2]==binding.exported_name]
+                if not children:continue
+                key=self.model.unit.global_name(binding.module,binding.exported_name)
+                field=self.model.namespace.index(key)
+                lines.append(f"if {package.code}.borrow().value_{field}.is_none(){{let _={self.import_module(children[0],node)};}}")
         for binding in bindings:
             parts=binding.module.split('.')
             target=None

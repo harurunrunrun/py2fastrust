@@ -67,6 +67,9 @@ class BisectAdapter:
         site=BisectCall(result,binding,key=bound['key'])
         sites=_sites(model);sites[(plan.index,id(node),identity.name)]=site
         key_kinds=[kind for kind in alternatives(shape(bound['key']))if kind!='none']if shape(bound['key'])is not None else[]
+        if shape(bound['key'])=='none':
+            from .native_bisect_instances import analyze as analyze_instances
+            analyze_instances(model,plan,node,identity,bound,environment)
         if key_kinds:
             from .native_types import union_type,EmptyType
             from .native_classes import Environment
@@ -99,7 +102,8 @@ class BisectAdapter:
             if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:index(Expression('('+code+').clone()',kind),parameter))
             if value.kind=='none'and parameter=='hi':return 'None'
             if value.kind in {'int','bool','int_bool'}:
-                return 'Some('+emitter.at('native_bisect_index(&('+emitter.number(value)+'))',node)+')'
+                helper='native_bisect_hi_index'if parameter=='hi'else'native_bisect_index'
+                return 'Some('+emitter.at(helper+'(&('+emitter.number(value)+'))',node)+')'
             template="TypeError: argument should be integer or None, not '{}'"if parameter=='hi'else"TypeError: '{}' object cannot be interpreted as an integer"
             return emitter.at('Err::<Option<isize>,String>(format!('+_string(template)+','+_type_name(emitter,value,node)+'))',node)
         emitter.model.native_frame_bisect=True
@@ -113,6 +117,9 @@ class BisectAdapter:
                 item_error='format!(\"TypeError: \'{}\' object does not support indexing\",'+typename+')'
                 message='if '+bounds[0]+'.unwrap_or(0)<0{\"ValueError: lo must be non-negative\".to_owned()}else if '+bounds[1]+'.is_none()||'+bounds[1]+'==Some(-1){'+length_error+'}else{'+item_error+'}'
                 return _error(emitter,node,wanted,message).code
+            from .native_bisect_instances import emit as emit_instances
+            instances=emit_instances(emitter,node,identity,owner,bound['x'],bounds,wanted)
+            if instances is not None:return instances
             element=owner.kind.element
             item=bound['x'];comparator=_checked_advance(emitter,element,element if mutating else item.kind,node,right)
             view='&mut ('+owner.code+').borrow_mut()'if mutating else'&('+owner.code+').borrow()'

@@ -75,6 +75,25 @@ class Operators:
         registry.observe_method(member,node)
         return member
 
+    def _subclass(self,derived,base):
+        """Whether instance kind ``derived`` is a proper subclass of instance kind ``base``."""
+        from .native_classes import InstanceType
+        if not(isinstance(derived,InstanceType)and isinstance(base,InstanceType))or derived==base:return False
+        target=self.model.classes[base.name];owner=getattr(self.model.classes[derived.name],'base',None)
+        while owner is not None:
+            if owner is target:return True
+            owner=getattr(owner,'base',None)
+        return False
+
+    def _overloaded(self,left,right,name):
+        """typeobject.c method_is_overloaded: right defines ``name`` differently from left."""
+        registry=getattr(self.model,'class_namespaces',None)
+        if registry is None:return False
+        right_owner,left_owner=self.model.classes[right.name],self.model.classes[left.name]
+        if name not in right_owner.methods:return False
+        if name not in left_owner.methods:return True
+        return registry.member(right_owner,name)is not registry.member(left_owner,name)
+
     def _include(self,result,value,node):
         from .native_classes import shape
         from .native_union_sequences import branches
@@ -107,8 +126,12 @@ class Operators:
                 branch=Branch(first,second);site.branches[(a,b)]=branch
                 candidates=[]
                 if isinstance(node,ast.AugAssign):candidates.append((a,'__i'+name+'__',False))
+                # slot_nb_*: a right operand of a proper subclass whose reflected
+                # method overrides the left type's goes first (method_is_overloaded).
+                reflected_first=self._subclass(b,a)and self._overloaded(a,b,'__r'+name+'__')
+                if reflected_first:candidates.append((b,'__r'+name+'__',True))
                 candidates.append((a,'__'+name+'__',False))
-                if a!=b:candidates.append((b,'__r'+name+'__',True))
+                if a!=b and not reflected_first:candidates.append((b,'__r'+name+'__',True))
                 stopped=False
                 for index,(kind,slot,reverse)in enumerate(candidates):
                     member=self._slot(kind,slot,node)
@@ -290,7 +313,9 @@ class Operators:
             for second in branches(right):
                 a,b=shape(first),shape(second);branch=Branch(first,second);site.branches[(a,b)]=branch
                 stopped=False
-                for rank,(kind,slot,reverse)in enumerate(((a,slots[0],False),(b,slots[1],True))):
+                # do_richcompare tries the reflected method of a right operand of a proper subclass first.
+                order=((b,slots[1],True),(a,slots[0],False))if self._subclass(b,a)else((a,slots[0],False),(b,slots[1],True))
+                for rank,(kind,slot,reverse)in enumerate(order):
                     member=lookup(kind,slot);negate=False
                     if member is None and isinstance(operator,ast.NotEq):member=lookup(kind,'__eq__');negate=member is not None
                     if member is None:continue
@@ -367,6 +392,20 @@ class Operators:
             if index+1==len(node.ops):return '{'+setup+retained+'}'
             return '{'+setup+'if '+emitter.truth(value,node)+'{'+tail(index+1,right)+'}else{'+retained+'}}'
         return Expression('{'+before+tail(0,left)+'}',wanted)
+
+    def emit_compare_condition(self,emitter,node):
+        """A chained comparison consumed only for truth tests each link result once."""
+        if len(node.ops)<2 or not any(key[:2]==(emitter.plan.index,id(node))for key in self.comparison_sites):return None
+        before,left=emitter.capture(emitter.expression(node.left))
+        def tail(index,left):
+            setup,right=emitter.capture(emitter.expression(node.comparators[index]))
+            value=self.emit_comparison(emitter,node,index,node.ops[index],left,right)
+            if value is None:value=Expression(emitter.comparison_builtin(node.ops[index],left,right,node),'bool')
+            more,value=emitter.capture(value);setup+=more
+            if index+1==len(node.ops):return '{'+setup+emitter.truth(value,node)+'}'
+            return '{'+setup+'if '+emitter.truth(value,node)+'{'+tail(index+1,right)+'}else{false}}'
+        from .native_classes import Expression
+        return '{'+before+tail(0,left)+'}'
 
     def implicit_comparison_guard(self,emitter,operator,left,right,node):
         from .native_classes import ClassUnsupported

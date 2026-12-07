@@ -99,6 +99,13 @@ class ZipLongestState:
             source, item, current = emitter.fresh(), emitter.fresh(), emitter.fresh()
             slot = 's' + str(index)
             nested = registry.pull(emitter, node, Expression(source, source_kind), active + (record.index,))
+            # zip_longest_next: PyIter_Next turns a source StopIteration into exhaustion of that
+            # source; any other error ends the whole iterator (numactive = 0) and propagates.
+            from .native_iterator_stop_policy import result as captured_result
+            from .native_exception_values import is_stop
+            error = emitter.fresh()
+            nested = Expression('match ' + captured_result(emitter, nested) + '{Ok(' + current + ')=>' + current + ',Err(' + error + ')=>{if '
+                                + is_stop(emitter, error) + '{None}else{' + value.code + '.borrow_mut().active=0;return Err(' + error + ');}}}', nested.kind)
             wanted = shape(field)
             filled = emitter.coerce(fill, wanted, node)
             pulled = emitter.coerce(Expression(current, nested.kind), wanted, node)

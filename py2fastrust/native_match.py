@@ -220,7 +220,7 @@ def emit(emitter, node):
     for case in node.cases:
         binds = []
         test = _match(emitter, case.pattern, value, binds)
-        guard = 'true' if case.guard is None else emitter.truth(emitter.expression(case.guard), case.guard)
+        guard = 'true' if case.guard is None else emitter.condition(case.guard).code
         body = emitter.statements(case.body)
         code += ('if !' + matched + '{if ' + test + '{' + ''.join(binds) + 'if ' + guard + '{'
                  + matched + '=true;' + body + '}}}')

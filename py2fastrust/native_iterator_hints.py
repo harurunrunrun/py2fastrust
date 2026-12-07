@@ -98,7 +98,8 @@ class SourceHint:
                          if self.reverse else '(' + length + ').saturating_sub(' + end + ')')
             return current + '.as_ref().map_or(0,|' + owner + '|' + remaining + ')'
         from .native_dictionary_positions import dictionary_kind
-        if not self.reverse and dictionary_kind(kind):
+        # dictreviter's __length_hint__ is the same checked remaining count.
+        if dictionary_kind(kind):
             return emitter.model.mappings.views.hint_cursor(emitter,node,kind,source)
         raise ClassUnsupported(node, "this iterable consumer needs its source cursor's checked remaining-position length hint; that provider capability is not implemented",
                                types=(('iterator source', kind),), proof='registered source cursor remaining-length hint')

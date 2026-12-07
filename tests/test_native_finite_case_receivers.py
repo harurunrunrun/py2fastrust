@@ -198,12 +198,9 @@ class FiniteCaseSelectionTests(unittest.TestCase):
             self.assertIn('attribute lookup before argument effects',result.diagnostics[0].message)
             self.assertIn('zero-argument mixed builtin calls',result.diagnostics[0].message)
 
-    def test_unicode_string_mixed_receiver_keeps_explicit_casing_gap(self):
-        result=transpile(SOURCES['str_nullable_unicode'][0],TranspileOptions(string_mode='unicode'))
-        self.assertFalse(result.success)
-        self.assertEqual(result.diagnostics[0].code,'E006')
-        self.assertIn('str.upper()',result.diagnostics[0].message)
-        self.assertIn('case-mapping',result.diagnostics[0].message)
+    def test_unicode_string_mixed_receiver_uses_full_case_mappings(self):
+        from tests.test_native_ascii_text_case import _unicode_run
+        _unicode_run(self,SOURCES['str_nullable_unicode'][0],'1\n')
 
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')

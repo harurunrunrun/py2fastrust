@@ -40,6 +40,7 @@ class Record:
     signature: object
     validated: bool = False
     user_methods: frozenset = frozenset()
+    frozen: bool = False
 
     def generates(self, name):return name not in self.user_methods
 
@@ -49,10 +50,28 @@ def _unsupported(node, message, proof):
     return ClassUnsupported(node, message, proof=proof)
 
 
+# Decorator options accepted with the value that keeps the implemented
+# behaviour; frozen accepts both values.
+OPTION_DEFAULTS = {'init': True, 'repr': True, 'eq': True, 'order': False, 'unsafe_hash': False,
+                   'match_args': True, 'kw_only': False, 'slots': False, 'weakref_slot': False}
+
+
+def options(node):
+    """{'frozen': bool} for admitted decorator keywords, or None."""
+    if not isinstance(node, ast.Call):return {'frozen': False}
+    result = {'frozen': False}
+    for keyword in node.keywords:
+        value = keyword.value
+        if keyword.arg is None or not (isinstance(value, ast.Constant) and type(value.value) is bool):return None
+        if keyword.arg == 'frozen':result['frozen'] = value.value
+        elif OPTION_DEFAULTS.get(keyword.arg, not value.value) != value.value:return None
+    return result
+
+
 def decorator_shape(node):
-    """The decorator syntax admitted for dataclass: a name or attribute, called with no arguments or not."""
+    """The decorator syntax admitted for dataclass: a name or attribute, called with admitted options or not."""
     if isinstance(node, ast.Call):
-        if node.args or node.keywords:return False
+        if node.args or options(node) is None:return False
         node = node.func
     return isinstance(node, ast.Name) or isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
 
@@ -77,7 +96,7 @@ def plan(model, owner):
     """Record the field layout of a decorated class definition."""
     node = owner.node
     if len(node.decorator_list) != 1 or not decorator_shape(node.decorator_list[0]):
-        raise _unsupported(node, 'class-decorator evaluation and native class-object replacement are not implemented; a single @dataclass decorator without options is', 'class decorator identity')
+        raise _unsupported(node, 'class-decorator evaluation and native class-object replacement are not implemented; a single @dataclass decorator, optionally with frozen and default-valued options, is', 'class decorator identity')
     if node.bases or node.keywords or node.type_params:
         raise _unsupported(node, 'a dataclass with bases, class keywords or type parameters needs inherited field collection; that layout is not implemented', 'dataclass field inheritance')
     fields = []
@@ -116,8 +135,14 @@ def plan(model, owner):
         deleted = isinstance(child, ast.Delete) and any(isinstance(target, ast.Attribute) and target.attr in names for target in child.targets)
         if deleted or isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and child.func.id == 'delattr':
             raise _unsupported(child, 'deleting a dataclass field makes the generated __eq__ and __repr__ raise AttributeError; that path is not implemented', 'dataclass field deletion')
+    frozen = options(node.decorator_list[0])['frozen']
+    if frozen:
+        for child in ast.walk(model.tree):
+            targets = (child.targets if isinstance(child, ast.Assign) else [child.target] if isinstance(child, (ast.AugAssign, ast.AnnAssign)) else [])
+            if any(isinstance(item, ast.Attribute) and item.attr in names for target in targets for item in ast.walk(target)) or isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and child.func.id == 'setattr':
+                raise _unsupported(child, 'assigning a field of a frozen dataclass raises dataclasses.FrozenInstanceError; that error path is not implemented', 'frozen dataclass assignment')
     signature = FunctionSignature.declaration(('self',) + names, default_names=tuple(item.name for item, flag in zip(fields, defaulted) if flag))
-    record = Record(owner, fields, signature, user_methods=frozenset(user))
+    record = Record(owner, fields, signature, user_methods=frozenset(user), frozen=frozen)
     registry(model)[owner.index] = record
     from .native_classes import Field as ClassField
     for item in fields:

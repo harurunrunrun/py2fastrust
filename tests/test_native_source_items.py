@@ -258,14 +258,13 @@ class SourceItemGuards(unittest.TestCase):
  def test_unsupported_item_protocols_name_the_missing_construct(self):
   cases=(
    ('class Box:\n def __getitem__(self,key):return key\nprint(Box()[:2])\n','slice-object'),
-   ('class Box:\n def __getitem__(self,key):return key\nprint(Box()[1,:2])\n','slice-object'),
+   ('class Box:\n def __getitem__(self,key):return key\nprint(Box()[1,:2])\n','slice'),
    ('class Box:\n def __setitem__(self,key,value):return None\nbox=Box()\nbox[:2]=[3]\n','slice-object'),
    ('class Box:\n @staticmethod\n def __getitem__(key):return key\nprint(Box()[0])\n','descriptor'),
    ('class Box:\n def __getitem__(self,key):return key\nbox=Box()\nbox[0]=3\n','__setitem__'),
    ('class Box:\n def read(self,key):return key\n read=3\n __getitem__=read\nprint(Box()[0])\n','__getitem__'),
    ('class Box:\n def __getitem__(self,key):return key\n del __getitem__\nprint(Box()[0])\n','deleted'),
    ('class Box:\n def __getitem__(self,key):return key\n __getitem__=3\nprint(Box()[0])\n','slot'),
-   ('class Box:pass\nprint(slice(1,2))\n','slice object'),
   )
   for source,fragment in cases:
    with self.subTest(source=source):

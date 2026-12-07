@@ -4,6 +4,8 @@ splitlines breaks at \\n, \\r, \\r\\n, \\v, \\f, \\x1c, \\x1d, \\x1e, \\x85,
 \\u2028 and \\u2029, keeping the terminator only with ``keepends``; a final
 terminator does not start an empty line. partition and rpartition split at the
 first or last occurrence of a non-empty separator and return three strings.
+The bytes methods behave the same over bytes; bytes.splitlines breaks only at
+\\n, \\r and \\r\\n.
 """
 import ast
 
@@ -18,20 +20,21 @@ def requires_frames(unit, analysis):
         for ordinal, fact in scope.calls.items():
             for identity in fact.identity.alternatives:
                 if isinstance(identity, MethodValue) and identity.name in NAMES:
-                    if builtin_text_receiver_kinds(unit, scope, nodes.get(ordinal), identity, allowed=frozenset({'str'})):
+                    if builtin_text_receiver_kinds(unit, scope, nodes.get(ordinal), identity, allowed=frozenset({'str', 'bytes'})):
                         return True
     return False
 
 
 def constraint(analysis, term, context, name, kinds, value, TupleValue):
     """Ordinary-analysis result facts so frame selection sees the method results."""
-    if name not in NAMES or kinds != {'str'}:
+    if name not in NAMES or kinds not in ({'str'}, {'bytes'}):
         return None
+    text = next(iter(kinds))
     if name == 'splitlines':
         result = value(analysis.allocation(term.site, 'list', context))
-        analysis.insert(result, 'element', value('str'))
+        analysis.insert(result, 'element', value(text))
         return result
-    return value(TupleValue((value('str'), value('str'), value('str'))))
+    return value(TupleValue((value(text), value(text), value(text))))
 
 
 def _error(name, arguments, keywords):
@@ -49,7 +52,8 @@ def analyze(model, plan, node, receiver, arguments, keywords):
     from .native_classes import Cell, ClassUnsupported, shape
     from .native_types import alternatives
     name = node.func.attr
-    if name not in NAMES or shape(receiver) != 'str':
+    text = shape(receiver)
+    if name not in NAMES or text not in ('str', 'bytes'):
         return None
     failure = _error(name, arguments, keywords)
     if failure is not None:
@@ -60,7 +64,11 @@ def analyze(model, plan, node, receiver, arguments, keywords):
         if any(kind is None for kind in kinds) or not kinds:
             if not model.final:
                 return model.cell(plan, node)
-        allowed = {'int', 'bool', 'int_bool'} if name == 'splitlines' else {'str'}
+        allowed = {'int', 'bool', 'int_bool'} if name == 'splitlines' else {text}
+        if name == 'splitlines':
+            # keepends uses the bool converter: any builtin value's truth.
+            from .native_classes import domain
+            if all(kind is not None and domain(kind) != 'object' for kind in kinds):continue
         if not set(kinds) <= allowed:
             raise ClassUnsupported(node, f'this str.{name}() argument needs its conversion or TypeError protocol; builtin {"integer/boolean" if name == "splitlines" else "str"} arguments are implemented',
                                    types=(('argument', shape(value)),), proof='str method argument conversion')
@@ -69,16 +77,17 @@ def analyze(model, plan, node, receiver, arguments, keywords):
         sites = model.text_partition_sites = set()
     sites.add((plan.index, id(node)))
     if name == 'splitlines':
-        return model.cell(plan, node, 'list', (Cell('str'),))
-    return model.cell(plan, node, 'tuple', (Cell('str'), Cell('str'), Cell('str')))
+        return model.cell(plan, node, 'list', (Cell(text),))
+    return model.cell(plan, node, 'tuple', (Cell(text), Cell(text), Cell(text)))
 
 
 def emit(emitter, node, receiver, arguments, keywords, wanted):
     from .native_classes import Expression
     from .native_types import TupleType
-    if (emitter.plan.index, id(node)) not in getattr(emitter.model, 'text_partition_sites', ()) or receiver.kind != 'str':
+    if (emitter.plan.index, id(node)) not in getattr(emitter.model, 'text_partition_sites', ()) or receiver.kind not in ('str', 'bytes'):
         return None
     name = node.func.attr
+    if receiver.kind == 'bytes':return _emit_bytes(emitter, node, name, receiver, arguments, keywords, wanted)
     text = '(' + receiver.code + ').as_str()'
     used = getattr(emitter.model, 'text_partition_used', None)
     if used is None:
@@ -99,6 +108,53 @@ def emit(emitter, node, receiver, arguments, keywords, wanted):
     raw = TupleType(('str', 'str', 'str'))
     value = Expression('{let ' + parts + '=' + call + ';(NativeText::from(' + parts + '.0),NativeText::from(' + parts + '.1),NativeText::from(' + parts + '.2))}', raw)
     return Expression(emitter.coerce(value, wanted, node), wanted)
+
+
+def _emit_bytes(emitter, node, name, receiver, arguments, keywords, wanted):
+    from .native_classes import Expression
+    from .native_types import TupleType
+    used = getattr(emitter.model, 'text_partition_used', None)
+    if used is None:
+        used = emitter.model.text_partition_used = set()
+    data = '&(' + receiver.code + ')[..]'
+    if name == 'splitlines':
+        used.add('bytes_splitlines')
+        values = list(arguments) + list(keywords.values())
+        keep = 'false' if not values else '(' + emitter.truth(values[0], node) + ')'
+        item = emitter.fresh()
+        converted = emitter.coerce(Expression(item, 'bytes'), wanted.element, node)
+        return Expression('class_list(native_bytes_splitlines(' + data + ',' + keep + ').into_iter().map(|' + item + '|' + converted
+                          + ').collect::<Vec<_>>())', wanted)
+    used.add('bytes_partition')
+    call = emitter.at('native_bytes_partition(' + data + ',&(' + arguments[0].code + ')[..],' + str(name == 'rpartition').lower() + ')', node)
+    value = Expression(call, TupleType(('bytes', 'bytes', 'bytes')))
+    return Expression(emitter.coerce(value, wanted, node), wanted)
+
+
+BYTES = r'''
+fn native_bytes_splitlines(data:&[u8],keepends:bool)->Vec<Vec<u8>>{
+    let mut lines=Vec::new();let mut start=0;let mut index=0;
+    while index<data.len(){
+        let byte=data[index];
+        if byte!=b'\n'&&byte!=b'\r'{index+=1;continue;}
+        let mut end=index+1;
+        if byte==b'\r'&&data.get(index+1)==Some(&b'\n'){end+=1;}
+        lines.push(data[start..if keepends{end}else{index}].to_vec());start=end;index=end;
+    }
+    if start<data.len(){lines.push(data[start..].to_vec());}
+    lines
+}
+fn native_bytes_partition(data:&[u8],separator:&[u8],last:bool)->Result<(Vec<u8>,Vec<u8>,Vec<u8>),String>{
+    if separator.is_empty(){return Err("ValueError: empty separator".to_owned());}
+    let mut positions=(0..=data.len().saturating_sub(separator.len())).filter(|&index|data.len()>=separator.len()&&&data[index..index+separator.len()]==separator);
+    let found=if last{positions.last()}else{positions.next()};
+    Ok(match found{
+        Some(index)=>(data[..index].to_vec(),separator.to_vec(),data[index+separator.len()..].to_vec()),
+        None if last=>(Vec::new(),Vec::new(),data.to_vec()),
+        None=>(data.to_vec(),Vec::new(),Vec::new()),
+    })
+}
+'''
 
 
 SPLITLINES = r'''
@@ -130,4 +186,5 @@ fn native_text_partition(text:&str,separator:&str,last:bool)->Result<(String,Str
 
 def runtime(model):
     used = getattr(model, 'text_partition_used', ())
-    return ('' if 'splitlines' not in used else SPLITLINES) + ('' if 'partition' not in used else PARTITION)
+    return (('' if 'splitlines' not in used else SPLITLINES) + ('' if 'partition' not in used else PARTITION)
+            + (BYTES if set(used) & {'bytes_splitlines', 'bytes_partition'} else ''))

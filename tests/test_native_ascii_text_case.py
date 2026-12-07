@@ -7,6 +7,23 @@ from tests import test_native_classes as _classes
 
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
+def _unicode_run(case, source, stdin=''):
+    import subprocess, sys, tempfile, shutil
+    from pathlib import Path
+    expected = subprocess.run([sys.executable, '-c', source], input=stdin, capture_output=True, text=True, timeout=60).stdout
+    result = transpile(source, TranspileOptions(string_mode='unicode'))
+    case.assertTrue(result.success, result.diagnostics)
+    directory = Path(tempfile.mkdtemp())
+    try:
+        (directory / 'main.rs').write_text(result.rust_source)
+        built = subprocess.run(['rustc', '--edition=2021', '-O', 'main.rs', '-o', 'main'], cwd=directory, capture_output=True, text=True, timeout=600)
+        case.assertEqual(built.returncode, 0, built.stderr[-2000:])
+        actual = subprocess.run([str(directory / 'main')], input=stdin, capture_output=True, text=True, timeout=60).stdout
+    finally:
+        shutil.rmtree(directory)
+    case.assertEqual(actual, expected)
+
+
 class AsciiTextCaseTests(unittest.TestCase):
     compile=_classes.NativeClassTests.compile
     compare=_classes.NativeClassTests.compare
@@ -26,12 +43,8 @@ class AsciiTextCaseTests(unittest.TestCase):
     def test_same_named_class_method_keeps_normal_dispatch(self):
         self.compare("class Text:\n def upper(self, value):return value+19\nprint(Text().upper(2))\n")
 
-    def test_unicode_mapping_gap_has_a_specific_diagnostic(self):
-        result=transpile("print('Straße'.upper())\n",TranspileOptions(string_mode='unicode'))
-        self.assertFalse(result.success)
-        self.assertEqual(result.diagnostics[0].code,'E006')
-        self.assertIn('str.upper()',result.diagnostics[0].message)
-        self.assertIn('case-mapping',result.diagnostics[0].message)
+    def test_unicode_mode_uses_full_case_mappings(self):
+        _unicode_run(self,"print('Straße'.upper())\n")
 
 
 if __name__=='__main__':unittest.main()

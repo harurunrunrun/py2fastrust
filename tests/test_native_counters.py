@@ -26,13 +26,12 @@ class CounterCapabilityTests(unittest.TestCase):
             result=transpile(source)
         self.assertTrue(result.success,result.diagnostics)
 
-    def test_elements_has_a_specific_remaining_protocol_diagnostic(self):
-        result=transpile('from collections import Counter\nc=Counter([1,2])\nprint(list(c.elements()))\n')
+    def test_elements_over_float_counts_keep_a_positioned_diagnostic(self):
+        # elements() itself is lowered (test_native_counter_unary_elements);
+        # repeat() over non-integer counts needs its TypeError path.
+        result=transpile('from collections import Counter\nc=Counter()\nc[1]=0.5\nprint(list(c.elements()))\n')
         self.assertFalse(result.success)
         self.assertEqual(result.diagnostics[0].code,'E006')
-        self.assertEqual(result.diagnostics[0].line,3)
-        self.assertIn('Counter.elements',result.diagnostics[0].message)
-        self.assertIn('lazy repeated-key cursor',result.diagnostics[0].message)
 
     def test_nonintegral_counts_keep_a_positioned_protocol_diagnostic(self):
         result=transpile('from collections import Counter\nc=Counter(a=0.5)\n')

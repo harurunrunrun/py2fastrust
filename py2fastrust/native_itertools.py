@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from .native_types import EMPTY,EmptyType
 
 
-NAMES=frozenset({'repeat','chain','islice','pairwise','accumulate','product','combinations','permutations','combinations_with_replacement','count','starmap','groupby','zip_longest'})
+NAMES=frozenset({'repeat','chain','islice','pairwise','accumulate','product','combinations','permutations','combinations_with_replacement','count','starmap','groupby','zip_longest','filterfalse'})
 
 
 @dataclass(frozen=True)
@@ -52,6 +52,12 @@ class ItertoolsAdapter:
     @staticmethod
     def analyze(model,plan,node,identity,normalized_call,positional,keywords,environment,*,factory):
         from .native_classes import Cell,shape
+        if identity.name=='filterfalse':
+            # filter() with the predicate's truth inverted (itertools.filterfalse).
+            if keywords:return ToolCall(factory("none"),error='TypeError: filterfalse() takes no keyword arguments')
+            if len(positional)!=2:return ToolCall(factory("none"),error=f'TypeError: filterfalse expected 2 arguments, got {len(positional)}')
+            result=model.iterators.filter(plan,node,positional[0],positional[1],environment,negate=True)
+            return ToolCall(factory(shape(result)))
         if identity.name=='starmap':
             from .native_itertools_starmap import analyze
             return analyze(model,plan,node,positional,keywords,environment,factory=factory)
@@ -105,6 +111,8 @@ class ItertoolsAdapter:
         from .native import _string
         if call.error is not None:
             return Expression(emitter.at(f'Err::<{emitter.rust_type(shape(call.result))},String>({_string(call.error)}.into())',node),shape(call.result))
+        if identity.name=='filterfalse':
+            return emitter.model.iterators.emit_filter(emitter,node,positional[0],positional[1],shape(call.result))
         if identity.name=='starmap':
             from .native_itertools_starmap import emit
             return emit(emitter,node,call,positional,keywords)

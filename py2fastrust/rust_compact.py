@@ -210,6 +210,8 @@ def _joins(left, right):
     """Whether two adjacent tokens would lex differently without a space."""
     if left.kind in ('word', 'number', 'lifetime') and right.kind in ('word', 'number', 'string', 'bytes', 'char', 'lifetime'):
         return True
+    # A literal followed by an identifier would read as a literal suffix ('0'as).
+    if left.kind in ('string', 'bytes', 'char') and right.kind in ('word', 'number'):return True
     if left.kind == 'punct' and right.kind == 'punct':return True
     if left.kind == 'number' and right.kind == 'punct' and right.text == '.':return True
     if left.kind == 'punct' and left.text == '/' and right.kind in ('comment', 'block'):return True
@@ -347,6 +349,27 @@ def _write_only(tokens, pairs, start, end, name):
     return writes
 
 
+def _tail_block(tokens, pairs, block, after):
+    """A block in tail position of its enclosing block whose rest is one expression."""
+    depth = 0
+    for position in after:
+        text = tokens[position].text
+        if tokens[position].kind == 'punct' and text in '([{':depth += 1
+        elif tokens[position].kind == 'punct' and text in ')]}':depth -= 1
+        elif depth == 0 and (text in (';', 'let') or text.startswith("'")):return False
+    previous = [position for position in range(block[0] - 1, -1, -1) if tokens[position].kind not in _SKIPPED]
+    following = [position for position in range(block[1] + 1, len(tokens)) if tokens[position].kind not in _SKIPPED]
+    if not previous or not following:return False
+    if tokens[previous[0]].kind != 'punct' or tokens[previous[0]].text not in (';', '{', '}'):return False
+    if tokens[following[0]].kind != 'punct' or tokens[following[0]].text != '}':return False
+    # A `{...}` right after `}` that closes an if/match arm body would join it.
+    if tokens[previous[0]].text == '}':
+        opener = next((key for key, value in pairs.items() if value == previous[0]), None)
+        before = [position for position in range(opener - 1, -1, -1) if tokens[position].kind not in _SKIPPED] if opener is not None else []
+        if not before or tokens[before[0]].text not in (';', '{', '}'):return False
+    return True
+
+
 def remove_unused(tokens):
     """Drop unobservable local declarations and unused trait imports.
 
@@ -398,6 +421,17 @@ def remove_unused(tokens):
                     # `name = value;` keeps evaluating value, without storing it.
                     replacements[position] = [_Token('word', 'let'), _Token('space', ' '), _Token('word', '_')]
             removed.update(range(index, end + 1))
+            # `{let t=x;{...}}` becomes `{...}`: once the binding goes, the
+            # inner braces alone would be a block wrapped in a block.
+            before = _significant_positions(tokens, block[0] + 1, index)
+            after = _significant_positions(tokens, end + 1, block[1])
+            if (not before and after and tokens[after[0]].text == '{' and tokens[after[0]].kind == 'punct'
+                    and pairs.get(after[0]) == after[-1]):
+                removed.update((after[0], after[-1]))
+            elif not before and after and _tail_block(tokens, pairs, block, after):
+                # `...;{let t=x;f()}}` becomes `...;f()}`: a tail block holding one
+                # expression would draw rustc's unused_braces.
+                removed.update(block)
         if not removed:return tokens
         result = []
         for index, token in enumerate(tokens):

@@ -350,6 +350,6 @@ def runtime(source,model):
     status=('if let Some(exit)=&error.native_exit{if exit.print_payload{eprintln!("{}",(exit.render)());}exit.status}else{class_exception_render_error(error);1}'
             if getattr(model,'native_exit_used',False)else'class_exception_render_error(error);1')
     tail='let class_exit_status=match &result{Ok(_)=>0,Err(error)=>{'+status+'}};'
-    flush='{let output=std::mem::take(&mut scope.io.borrow_mut().output);std::io::stdout().write_all(output.as_bytes()).unwrap();}'
+    flush='{let output=std::mem::take(&mut scope.io.borrow_mut().output);std::io::stdout().write_all(output.as_bytes()).unwrap();}class_stderr_flush(&scope);'
     tail=flush+tail+'class_atexit_run(&scope);'+flush+'if class_exit_status!=0{std::process::exit(class_exit_status);}'
     return source[:boundary]+tail+source[tokens[closing].start:]+support

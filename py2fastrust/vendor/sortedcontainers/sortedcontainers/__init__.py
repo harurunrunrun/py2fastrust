@@ -29,8 +29,10 @@ class SortedList:
     # Internal structure -------------------------------------------------
 
     def _reset(self, values):
-        self._lists = [values[start:start + _LOAD] for start in range(0, len(values), _LOAD)]
-        self._maxes = [chunk[-1] for chunk in self._lists]
+        # The outer lists keep their identity (upstream mutates them in place),
+        # so a live iterator sees the same outer list.
+        self._lists[:] = [values[start:start + _LOAD] for start in range(0, len(values), _LOAD)]
+        self._maxes[:] = [chunk[-1] for chunk in self._lists]
         self._len = len(values)
         self._rebuild()
 
@@ -120,21 +122,25 @@ class SortedList:
             self._grow(position, 1)
 
     def update(self, iterable):
-        values = list(iterable)
-        values.sort()
+        # Upstream 2.4.0: few new values are added one by one; otherwise the new
+        # values come first, the old ones follow, and a stable sort rebuilds.
+        values = sorted(iterable)
         if not values:
             return
-        if self._len:
-            merged = [value for chunk in self._lists for value in chunk]
-            merged.extend(values)
-            merged.sort()
-            self._reset(merged)
-        else:
-            self._reset(values)
+        if self._maxes:
+            if len(values) * 4 >= self._len:
+                values.extend([value for chunk in self._lists for value in chunk])
+                values.sort()
+                self.clear()
+            else:
+                for value in values:
+                    self.add(value)
+                return
+        self._reset(values)
 
     def clear(self):
-        self._lists = []
-        self._maxes = []
+        del self._lists[:]
+        del self._maxes[:]
         self._tree = []
         self._len = 0
 
@@ -251,7 +257,48 @@ class SortedList:
             high += length
         low = max(0, min(low, length))
         high = max(0, min(high, length))
-        return self._range(low, high, reverse)
+        # Upstream _islice captures the end chunks and their index ranges now;
+        # middle chunks are read from the outer list when reached.
+        lists = self._lists
+        if low >= high:
+            return self._chunk_slice(lists, [], 0, 0, 0, [], 0, 0, reverse, False)
+        min_pos, min_idx = self._locate(low)
+        if high == length:
+            max_pos = len(lists) - 1
+            max_idx = len(lists[max_pos])
+        else:
+            max_pos, max_idx = self._locate(high)
+        first = lists[min_pos]
+        last = lists[max_pos]
+        return self._chunk_slice(lists, first, min_pos, min_idx, len(first), last, max_pos, max_idx, reverse, True)
+
+    def _chunk_slice(self, lists, first, min_pos, min_idx, first_len, last, max_pos, max_idx, reverse, active):
+        if not active:
+            return
+        if min_pos == max_pos:
+            if reverse:
+                for index in reversed(range(min_idx, max_idx)):
+                    yield first[index]
+            else:
+                for index in range(min_idx, max_idx):
+                    yield first[index]
+            return
+        if reverse:
+            for index in reversed(range(max_idx)):
+                yield last[index]
+            for position in reversed(range(min_pos + 1, max_pos)):
+                for value in reversed(lists[position]):
+                    yield value
+            for index in reversed(range(min_idx, first_len)):
+                yield first[index]
+        else:
+            for index in range(min_idx, first_len):
+                yield first[index]
+            for position in range(min_pos + 1, max_pos):
+                for value in lists[position]:
+                    yield value
+            for index in range(max_idx):
+                yield last[index]
 
     def _range(self, low, high, reverse):
         if reverse:
@@ -301,20 +348,20 @@ class SortedList:
                 yield value
 
     def __reversed__(self):
-        position = len(self._lists) - 1
-        while position >= 0:
-            chunk = self._lists[position]
-            offset = len(chunk) - 1
-            while offset >= 0:
-                yield chunk[offset]
-                offset -= 1
-            position -= 1
+        # Upstream builds reversed(self._lists) immediately.
+        return self._reversed_chunks(reversed(self._lists))
+
+    def _reversed_chunks(self, chunks):
+        for chunk in chunks:
+            for value in reversed(chunk):
+                yield value
 
     def __repr__(self):
         return "SortedList(" + repr([value for chunk in self._lists for value in chunk]) + ")"
 
     def _sequence(self, other):
-        return list(other) if isinstance(other, (SortedList, list, tuple)) else None
+        # Upstream compares with any Sequence; the builtin ones are listed here.
+        return list(other) if isinstance(other, (SortedList, list, tuple, range, str, bytes)) else None
 
     def __eq__(self, other):
         values = self._sequence(other)

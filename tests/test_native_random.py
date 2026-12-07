@@ -189,9 +189,8 @@ class RandomWideErrorTests(unittest.TestCase):
 
 class RandomGuards(unittest.TestCase):
  def test_unimplemented_random_protocols_name_the_boundary(self):
-  cases=(("import random\nrandom.seed('abc')\n",'seed'),
-         ("import random\nrandom.seed(1.25)\n",'seed'),
-         ("import random\nprint(random.Random())\n",'Random'),
+  # str/bytes/float seeds are lowered (test_native_random_text_seeds).
+  cases=(("import random\nprint(random.Random())\n",'Random'),
          ("import random\nrandom.shuffle((1,2))\n",'shuffle'),
          ("import random\nprint(random.seed)\n",'bound receiver'))
   for source,fragment in cases:

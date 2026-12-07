@@ -62,6 +62,8 @@ def candidates(emitter,node):
         if isinstance(function,ast.Name):
             if function.id in emitter.model.functions or function.id in emitter.model.classes:return {}
         elif isinstance(function,ast.Attribute):
+            # Receivers without a value record (a builtin type name such as str) stay conservative.
+            if (emitter.plan.index,id(function.value))not in emitter.model.records:return {}
             if domain(emitter.kind(function.value))=="object":return {}
         else:return {}
     stores={emitter.model.resolved_name(emitter.plan,child)for child in nodes

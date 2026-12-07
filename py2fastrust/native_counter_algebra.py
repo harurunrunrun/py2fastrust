@@ -125,3 +125,47 @@ def _counter_kinds_of(kind):
     if kinds and all(mapping_kind(item) and item.record.flavor == 'Counter' for item in kinds):
         return kinds
     return None
+
+
+def analyze_unary(model, plan, node, value):
+    """+counter keeps positive counts; -counter keeps the negation of negative counts."""
+    from .native_classes import Cell
+    if not isinstance(node.op, (ast.UAdd, ast.USub)) or _counter_kinds(value) is None:return None
+    # A fresh Counter filled only by insertions while visiting its operand.
+    record = model.mappings.record(plan, node, 'dict', 'counter_operator', flavor='Counter')
+    record.operands = (value,)
+    for kind in _counter_kinds(value):
+        model.mappings.contribute_key(record, kind.record.key, node)
+    model.contribute(record.value, Cell('int'), node)
+    return model.cell(plan, node, record.kind)
+
+
+def emit_unary(emitter, node, value, wanted):
+    from .native_classes import Expression
+    from .native_unions import project, union_kind
+    from .native_primitive_ops import emit as primitive
+    if not isinstance(node.op, (ast.UAdd, ast.USub)) or _counter_kinds_of(value.kind) is None:return None
+    record = emitter.model.mappings.sites.get((emitter.plan.index, id(node), 'dict', 'Counter'))
+    if record is None:return None
+    record.emitted = True
+    source, result = emitter.fresh(), emitter.fresh()
+    owner = Expression(result, record.kind)
+    zero = Expression(emitter.literal(0), 'int', 0)
+
+    def keep(key, key_kind, count):
+        current = emitter.fresh()
+        held = Expression(current + '.clone()', 'int')
+        if isinstance(node.op, ast.UAdd):
+            test, stored = emitter.comparison(ast.Gt(), held, zero, node), current
+        else:
+            test = emitter.comparison(ast.Lt(), held, zero, node)
+            stored = '(' + primitive(emitter, ast.Sub(), zero, Expression(current + '.clone()', 'int'), node, 'int').code + ')'
+        store = emitter.model.mappings._set(emitter, node, owner, Expression(key, key_kind), Expression(stored, 'int'))
+        return 'let ' + current + '=' + count + ';if ' + test + '{' + store + '}'
+
+    def branch(kind, code):
+        return '{' + _entries(emitter, node, Expression('(' + code + ')', kind), keep) + '}'
+    body = project(value.kind, source, branch) if union_kind(value.kind) else branch(value.kind, source)
+    code = ('{let ' + source + '=(' + value.code + ').clone();let ' + result + '=' + emitter.model.mappings._new(emitter, record) + ';'
+            + body + ';' + result + '}')
+    return Expression(emitter.coerce(Expression(code, record.kind), wanted, node), wanted)

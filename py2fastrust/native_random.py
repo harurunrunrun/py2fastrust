@@ -17,6 +17,10 @@ SIGNATURES={
  'sample':FunctionSignature.declaration(('self','population','k','counts'),default_names=('counts',)),
  'uniform':FunctionSignature.declaration(('self','a','b')),
  'expovariate':FunctionSignature.declaration(('self','lambd'),default_names=('lambd',)),
+ 'triangular':FunctionSignature.declaration(('self','low','high','mode'),default_names=('low','high','mode')),
+ 'randbytes':FunctionSignature.declaration(('self','n')),
+ 'getstate':FunctionSignature.declaration(('self',)),
+ 'setstate':FunctionSignature.declaration(('self','state')),
  'gauss':FunctionSignature.declaration(('self','mu','sigma'),default_names=('mu','sigma')),
  'choices':FunctionSignature.declaration(('self','population','weights'),keyword_only=('cum_weights','k'),default_names=('weights','cum_weights','k')),
 }
@@ -38,7 +42,7 @@ class RandomType:
 
 
 RANDOM=RandomType()
-METHODS=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','sample','uniform','gauss','choices','expovariate'})
+METHODS=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','sample','uniform','gauss','choices','expovariate','triangular','randbytes','getstate','setstate'})
 GLOBAL_STREAM='&class_random_global()'
 
 
@@ -57,7 +61,8 @@ def binding(name,positional,keywords,metadata):
         return None
     pairs=tuple(keywords.items())if isinstance(keywords,dict)else keywords
     try:SIGNATURES[name].bind([None]+positional,pairs,{'a':None,'x':None,'version':None,'stop':None,'step':None,'counts':None,
-                                                          'mu':None,'sigma':None,'lambd':None,'weights':None,'cum_weights':None,'k':None})
+                                                          'mu':None,'sigma':None,'lambd':None,'weights':None,'cum_weights':None,'k':None,
+                                                          'low':None,'high':None,'mode':None,'n':None,'state':None})
     except CallBindingError as error:
         from .native_aot_callables import binding_error
         target=SimpleNamespace(signature=SIGNATURES[name],qualified_name='Random.'+name,node=metadata)
@@ -76,7 +81,8 @@ def arguments(name,positional,keywords,*,emitter=None):
         from .native_float_identity import literal
         real=lambda value:Expression(literal(emitter,repr(value)+'_f64',value,None),'float')
     defaults={'a':none,'x':none,'version':integer if emitter is None else Expression(emitter.literal(2),'int'),'stop':none,'step':integer,'counts':none,
-              'mu':real(0.0),'sigma':real(1.0),'lambd':real(1.0),'weights':none,'cum_weights':none,'k':integer}
+              'mu':real(0.0),'sigma':real(1.0),'lambd':real(1.0),'weights':none,'cum_weights':none,'k':integer,
+              'low':real(0.0),'high':real(1.0),'mode':none}
     pairs=tuple(keywords.items())if isinstance(keywords,dict)else keywords
     return SIGNATURES[name].bind([none]+positional,pairs,defaults).by_name
 
@@ -91,7 +97,7 @@ def supported_index(model,node,value,label):
 
 
 class RandomAdapter:
-    NAMES=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','sample','uniform','gauss','choices','expovariate','Random'})
+    NAMES=frozenset({'seed','random','getrandbits','randrange','randint','shuffle','choice','sample','uniform','gauss','choices','expovariate','triangular','randbytes','getstate','setstate','Random'})
     TYPES=frozenset({'Random'})
 
     @staticmethod
@@ -137,8 +143,8 @@ def analyze_values(model,node,name,values,factory,*,plan=None):
         model.native_random_required=True
         if name=='Random':
             for kind in alternatives(shape(values['x'])):
-                if kind is None or kind in {'none','int','bool','int_bool'}:continue
-                raise ClassUnsupported(node,'random.Random() with a '+str(kind)+' seed needs its seed conversion; integer and None seeds are implemented',types=(('seed',kind),),proof='native random seed conversion')
+                if kind is None or kind in {'none','int','bool','int_bool','str','bytes','float'}:continue
+                raise ClassUnsupported(node,'random.Random() with a '+str(kind)+' seed needs its seed conversion; integer, None, str, bytes and float seeds are implemented',types=(('seed',kind),),proof='native random seed conversion')
             return RandomCall(factory(RANDOM))
         if name=='choice':
             sequence=shape(values['seq'])
@@ -151,7 +157,9 @@ def analyze_values(model,node,name,values,factory,*,plan=None):
             for kind in alternatives(shape(values['a'])):
                 if kind is None or kind in {'none','int','bool','int_bool'}:continue
                 if kind in {'str','bytes','float'}:
-                    raise ClassUnsupported(node,'random.seed() with '+str(kind)+' needs its versioned text/hash or float-hash seed conversion; this native MT slice implements integer and None seeds',types=(('seed',kind),),proof='native random seed conversion')
+                    if kind!='float'and any(version not in {'int','bool'}for version in alternatives(shape(values['version']))if version is not None):
+                        raise ClassUnsupported(node,'random.seed() of text with a non-integer version needs that version\'s equality protocol',proof='random seed version comparison effects')
+                    continue
                 # Invalid sealed/container seeds produce Python's ordinary type error.
                 from .native_classes import domain
                 if domain(kind)=='object':raise ClassUnsupported(node,'random.seed() with a source instance needs its Python seed-type validation and possible custom version comparison; this seed object protocol is not implemented',proof='native random seed object validation')
@@ -162,6 +170,37 @@ def analyze_values(model,node,name,values,factory,*,plan=None):
                 for kind in alternatives(shape(values[label])):
                     if kind is None or kind in NUMBERS:continue
                     raise ClassUnsupported(node,'Random.'+name+'() with a '+str(kind)+' argument needs its numeric protocol; int and float arguments are implemented',types=((label,kind),),proof='native random real arguments')
+        elif name=='randbytes':
+            supported_index(model,node,values['n'],'byte count')
+            return RandomCall(factory('bytes'))
+        elif name in {'getstate','setstate'}:
+            from .native_classes import Cell
+            from .native_types import TupleType,TupleSequenceType
+            if plan is None:raise ClassUnsupported(node,'Random.'+name+'() needs its call plan for the state tuple',proof='native random state tuple')
+            if name=='getstate':
+                gauss=Cell();model.contribute(gauss,Cell('none'),node);model.contribute(gauss,Cell('float'),node)
+                result=model.cell(plan,node,identity=('random_state',))
+                model.contribute(result,Cell('tuple',(Cell('int'),Cell('tuple_sequence',(Cell('int'),)),gauss)),node)
+                return RandomCall(result)
+            state=shape(values['state'])
+            if state is None and not model.final:return RandomCall(factory('none'))
+            ok=(isinstance(state,TupleType)and len(state.fields)==3 and state.fields[0]in {'int','bool'}
+                and type(state.fields[1])is TupleSequenceType and state.fields[1].element in {'int','bool'}
+                and all(kind in {'none','float'}for kind in alternatives(state.fields[2])))
+            if not ok:
+                raise ClassUnsupported(node,'Random.setstate() is implemented for (version, tuple of ints, None or float) states such as getstate() returns; other state values need their unpacking/conversion protocols',types=(('state',state),),proof='native random state tuple')
+            return RandomCall(factory('none'))
+        elif name=='triangular':
+            from .native_classes import Cell
+            for label in('low','high','mode'):
+                for kind in alternatives(shape(values[label])):
+                    if kind is None or kind in NUMBERS or label=='mode'and kind=='none':continue
+                    raise ClassUnsupported(node,'Random.triangular() with a '+str(kind)+' argument needs its numeric protocol; int and float arguments are implemented',types=((label,kind),),proof='native random real arguments')
+            result=model.cell(plan,node,identity=('random_triangular',))
+            model.contribute(result,Cell('float'),node)
+            # A zero high - low with a mode returns low itself (ZeroDivisionError path).
+            if any(kind!='none'for kind in alternatives(shape(values['mode']))):model.contribute(result,values['low'],node)
+            return RandomCall(result)
         elif name=='choices':
             from .native_types import TupleSequenceType
             supported_index(model,node,values['k'],'sample size')
@@ -173,7 +212,7 @@ def analyze_values(model,node,name,values,factory,*,plan=None):
             for kind in alternatives(population):
                 if isinstance(kind,(ListType,TupleSequenceType)):elements.append(EMPTY if kind.element is None else kind.element)
                 elif isinstance(kind,TupleType):elements.extend(kind.fields)
-                elif domain(kind)=='range'and model.integer!='bigint':elements.append('int')
+                elif domain(kind)=='range':elements.append('int')
                 else:
                     raise ClassUnsupported(node,'random.choices() needs indexed access for this population; native lists and tuples are implemented',types=(('population',kind),),proof='native random choices population')
             given=[]
@@ -207,7 +246,7 @@ def analyze_values(model,node,name,values,factory,*,plan=None):
             if not model.final and(population is None or None in alternatives(population)):return RandomCall(factory(EMPTY))
             elements=[]
             for kind in alternatives(population):
-                if domain(kind)=='range' and model.integer!='bigint':elements.append('int')
+                if domain(kind)=='range':elements.append('int')
                 elif isinstance(kind,(ListType,TupleSequenceType)):elements.append(EMPTY if kind.element is None else kind.element)
                 else:
                     raise ClassUnsupported(node,'random.sample() needs indexed access for this population; native ranges, lists and tuples are implemented',types=(('population',kind),),proof='native random sample population')
@@ -247,6 +286,8 @@ def emit_values(emitter,node,name,record,values,stream):
             seed=values['x']
             def created(kind,code):
                 value=Expression(code,kind)
+                if kind in {'str','bytes','float'}:
+                    return 'Rc::new(RefCell::new(Some('+seed_state(emitter,node,value,Expression(emitter.literal(2),'int'))+')))'
                 state='ClassRandomMt::entropy()'if kind=='none'else'ClassRandomMt::integer(&class_random_from_native(&('+emitter.number(value)+')))'
                 return 'Rc::new(RefCell::new(Some('+state+')))'
             code=project(seed.kind,seed.code,created)if union_kind(seed.kind)else created(seed.kind,seed.code)
@@ -257,6 +298,9 @@ def emit_values(emitter,node,name,record,values,stream):
             def seeded(kind,code):
                 value=Expression(code,kind)
                 if kind=='none':return emitter.at('class_random_seed_none('+stream+')',node)
+                if kind in {'str','bytes','float'}:
+                    state=seed_state(emitter,node,value,values['version'])
+                    return '{let state='+state+';*('+stream+').borrow_mut()=Some(state);}'
                 if kind in {'int','bool','int_bool'}:return emitter.at('class_random_seed_integer('+stream+',&('+emitter.number(value)+'))',node)
                 return emitter.at('Err::<(),String>("TypeError: The only supported seed types are:\\nNone, int, float, str, bytes, and bytearray.".to_owned())',node)
             code=project(seed.kind,seed.code,seeded)if union_kind(seed.kind)else seeded(seed.kind,seed.code)
@@ -275,6 +319,10 @@ def emit_values(emitter,node,name,record,values,stream):
             rate=emitter.fresh()
             setup='let '+rate+'='+real_value(emitter,node,values['lambd'])+';'
             code=wrap(emitter,'{'+setup+emitter.at('class_random_expovariate('+stream+','+rate+')',node)+'}',node)
+        elif name=='triangular':code=triangular_value(emitter,node,values,wanted,stream)
+        elif name=='randbytes':code=emitter.at('class_random_bytes('+stream+',&('+index_value(emitter,node,values['n'])+'))',node)
+        elif name=='getstate':code=getstate_value(emitter,node,wanted,stream)
+        elif name=='setstate':code=setstate_value(emitter,node,values['state'],stream)
         elif name=='choices':code=choices_value(emitter,node,values,wanted,stream)
         elif name=='getrandbits':code=emitter.at('class_random_bits('+stream+',&('+index_value(emitter,node,values[0])+'))',node)
         elif name=='randrange':code=range_value(emitter,node,values,stream)
@@ -282,6 +330,90 @@ def emit_values(emitter,node,name,record,values,stream):
         elif name=='sample':code=sample_value(emitter,node,values,wanted,stream)
         else:code=shuffle_value(emitter,node,values['x'],stream)
         return Expression(code,wanted)
+
+
+def seed_state(emitter,node,value,version):
+    """An MT state seeded like Random.seed for str, bytes and float values."""
+    if value.kind=='float':
+        return emitter.at('class_random_mt_float('+emitter.scalar(value).code+')',node)
+    if value.kind=='str':
+        points='('+value.code+').as_str().chars().map(|c|c as u32).collect::<Vec<u32>>()'
+        data='('+value.code+').as_str().as_bytes()'
+    else:
+        points='('+value.code+').iter().map(|b|*b as u32).collect::<Vec<u32>>()'
+        data='&('+value.code+')[..]'
+    return emitter.at('class_random_mt_text(&'+points+','+data+',&('+emitter.number(version)+'))',node)
+
+
+def getstate_value(emitter,node,wanted,stream):
+    """(3, the 624 MT words plus the index, gauss_next) as Random.getstate returns."""
+    from .native_classes import Expression
+    from .native_types import TupleType
+    words,gauss=emitter.fresh(),emitter.fresh()
+    emitter.model.materialized_tuple=True
+    gauss_kind=wanted.fields[2]
+    none=emitter.coerce(Expression('()','none'),gauss_kind,node)
+    value=emitter.coerce(Expression('value','float'),gauss_kind,node)
+    to_native='class_random_to_native(Int::from_i128(word as i128))'
+    return ('{let ('+words+','+gauss+')='+emitter.at('class_random_state('+stream+')',node)+';'
+            '('+emitter.literal(3)+',NativeTuple::from_vec('+words+'.into_iter().map(|word|'+to_native+').collect()),'
+            'match '+gauss+'{None=>'+none+',Some(value)=>'+value+'})}')
+
+
+def setstate_value(emitter,node,state,stream):
+    from .native_classes import Expression
+    held,words=emitter.fresh(),emitter.fresh()
+    gauss_kind=state.kind.fields[2]
+    from .native_unions import project,union_kind
+    def gauss(kind,code):
+        return 'None'if kind=='none'else'Some('+emitter.scalar(Expression('('+code+').clone()','float')).code+')'
+    gauss_code=project(gauss_kind,held+'.2',gauss)if union_kind(gauss_kind)else gauss(gauss_kind,held+'.2')
+    version=emitter.number(Expression(held+'.0.clone()',state.kind.fields[0]))
+    items='('+held+'.1).as_slice().iter().map(|item|class_random_from_native(&('+emitter.number(Expression('item.clone()',state.kind.fields[1].element))+'))).collect::<Vec<Int>>()'
+    return ('{let '+held+'=('+state.code+').clone();let '+words+'='+items+';'
+            +emitter.at('class_random_setstate('+stream+',&('+version+'),'+words+','+gauss_code+')',node)+'}')
+
+
+def triangular_value(emitter,node,values,wanted,stream):
+    """Lib/random.py triangular: u=random(); c from mode; mirror when u > c."""
+    import ast
+    from .native_classes import Expression
+    from .native_unions import project,union_kind
+    from .native_float_identity import wrap
+    numeric=emitter.numeric
+    names=[emitter.fresh()for _ in range(3)]
+    setup=''
+    held=[]
+    for name,label in zip(names,('low','high','mode')):
+        value=values[label]
+        setup+='let '+name+'='+value.code+';'
+        held.append(Expression(name+'.clone()',value.kind))
+    low,high,mode=held
+    u,c,root=emitter.fresh(),emitter.fresh(),emitter.fresh()
+    setup+='let '+u+':f64='+emitter.at('class_random_float('+stream+')',node)+';'
+    def finish(low,high):
+        # low + (high - low) * sqrt(u * c), with mirrored bounds when u > c.
+        span=numeric.binary(ast.Sub(),emitter.scalar(high),emitter.scalar(low),node)
+        scaled=numeric.binary(ast.Mult(),span,Expression(root,'float'),node)
+        total=numeric.binary(ast.Add(),emitter.scalar(low),scaled,node)
+        return emitter.coerce(Expression(wrap(emitter,total.code,node),'float'),wanted,node)
+    def with_mode(kind,code):
+        if kind=='none':
+            body='let '+c+':f64=0.5;'
+            return '{'+body+tail()+'}'
+        current=Expression('('+code+').clone()',kind)
+        numerator=numeric.binary(ast.Sub(),emitter.scalar(current),emitter.scalar(low),node)
+        denominator=numeric.binary(ast.Sub(),emitter.scalar(high),emitter.scalar(low),node)
+        den=emitter.fresh()
+        zero=emitter.comparison(ast.Eq(),Expression(den+'.clone()',denominator.kind),Expression(emitter.literal(0),'int',0),node)
+        # int / int is Python true division of the exact difference.
+        quotient=numeric.binary(ast.Div(),numerator,Expression(den+'.clone()',denominator.kind),node)
+        return ('{let '+den+'='+denominator.code+';if '+zero+'{'+emitter.coerce(low,wanted,node)+'}else{let '+c+':f64='+quotient.code+';'+tail()+'}}')
+    def tail():
+        return ('let '+root+':f64;if '+u+'>'+c+'{'+root+'=((1.0-'+u+')*(1.0-'+c+')).sqrt();'+finish(high,low)+'}'
+                'else{'+root+'=('+u+'*'+c+').sqrt();'+finish(low,high)+'}')
+    body=project(mode.kind,mode.code,with_mode)if union_kind(mode.kind)else with_mode(mode.kind,mode.code)
+    return '{'+setup+body+'}'
 
 
 def choice_value(emitter,node,sequence,wanted,stream):
@@ -346,6 +478,19 @@ def emit_method(emitter,node):
     # Bind the result so no borrow temporary outlives the captured operands.
     value=emitter.fresh()
     return Expression('{'+setup+'let '+value+'='+result.code+';'+value+'}',result.kind)
+
+
+def _i128(emitter,count):
+    """A count as i128; arbitrary-precision counts saturate (they only meet range checks)."""
+    if emitter.model.integer!='bigint':return '('+count+') as i128'
+    return '('+count+').to_i128().unwrap_or(if ('+count+').is_negative(){i128::MIN}else{i128::MAX})'
+
+
+def _range_item(emitter,source):
+    """The range item at a usize `index`."""
+    if emitter.model.integer=='bigint':
+        return source+'.start.exact_add(&'+source+'.step.exact_mul(&Int::from_i128(index as i128)))'
+    return source+'.start.wrapping_add(('+source+'.step).wrapping_mul(index as NativeInt))'
 
 
 def index_value(emitter,node,value):
@@ -449,8 +594,8 @@ def choices_value(emitter,node,values,wanted,stream):
     def chosen(kind,code):
         items=emitter.fresh()
         if domain(kind)=='range':
-            body=('{let '+items+'=&('+code+');let indices='+emitter.at('class_random_choices('+stream+',class_random_range_len('+items+'),('+count+') as i128,'+weights+','+cumulative+')',node)+';'
-                  'class_list(indices.iter().map(|&index|'+items+'.start.wrapping_add(('+items+'.step).wrapping_mul(index as NativeInt))).collect::<Vec<NativeInt>>())}')
+            body=('{let '+items+'=&('+code+');let indices='+emitter.at('class_random_range_len('+items+').and_then(|length|class_random_choices('+stream+',length,'+_i128(emitter,count)+','+weights+','+cumulative+'))',node)+';'
+                  'class_list(indices.iter().map(|&index|'+_range_item(emitter,items)+').collect::<Vec<NativeInt>>())}')
             return emitter.coerce(Expression(body,ListType('int')),wanted,node)
         if isinstance(kind,TupleType):
             element=union_type(*kind.fields)if kind.fields else EMPTY;owner=emitter.fresh()
@@ -458,7 +603,7 @@ def choices_value(emitter,node,values,wanted,stream):
             borrowed='{let '+owner+'=&('+code+');vec!['+parts+']}'
             kind=ListType(element)
         else:borrowed='('+code+').borrow()'if isinstance(kind,ListType)else'('+code+').as_slice()'
-        body=('{let '+items+'='+borrowed+';let indices='+emitter.at('class_random_choices('+stream+','+items+'.len(),('+count+') as i128,'+weights+','+cumulative+')',node)+';'
+        body=('{let '+items+'='+borrowed+';let indices='+emitter.at('class_random_choices('+stream+','+items+'.len(),'+_i128(emitter,count)+','+weights+','+cumulative+')',node)+';'
               'class_list(indices.iter().map(|&index|'+items+'[index].clone()).collect::<Vec<_>>())}')
         return emitter.coerce(Expression(body,ListType(kind.element)),wanted,node)
     population=values['population']
@@ -482,15 +627,15 @@ def sample_value(emitter,node,values,wanted,stream):
     def sampled(kind,code):
         if domain(kind)=='range':
             source=emitter.fresh()
-            body=('{let '+source+'=&('+code+');let indices='+emitter.at('class_random_sample_indices('+stream+',class_random_range_len('+source+'),('+count+') as i128)',node)+';'
-                  'class_list(indices.iter().map(|&index|'+source+'.start.wrapping_add(('+source+'.step).wrapping_mul(index as NativeInt))).collect::<Vec<NativeInt>>())}')
+            body=('{let '+source+'=&('+code+');let indices='+emitter.at('class_random_range_len('+source+').and_then(|length|class_random_sample_indices('+stream+',length,'+_i128(emitter,count)+'))',node)+';'
+                  'class_list(indices.iter().map(|&index|'+_range_item(emitter,source)+').collect::<Vec<NativeInt>>())}')
         elif isinstance(kind,ListType):
             items=emitter.fresh()
-            body=('{let '+items+'=('+code+').borrow();let indices='+emitter.at('class_random_sample_indices('+stream+','+items+'.len(),('+count+') as i128)',node)+';'
+            body=('{let '+items+'=('+code+').borrow();let indices='+emitter.at('class_random_sample_indices('+stream+','+items+'.len(),'+_i128(emitter,count)+')',node)+';'
                   'class_list(indices.iter().map(|&index|'+items+'[index].clone()).collect::<Vec<_>>())}')
         else:
             items=emitter.fresh()
-            body=('{let '+items+'=('+code+').as_slice();let indices='+emitter.at('class_random_sample_indices('+stream+','+items+'.len(),('+count+') as i128)',node)+';'
+            body=('{let '+items+'=('+code+').as_slice();let indices='+emitter.at('class_random_sample_indices('+stream+','+items+'.len(),'+_i128(emitter,count)+')',node)+';'
                   'class_list(indices.iter().map(|&index|'+items+'[index].clone()).collect::<Vec<_>>())}')
         return emitter.coerce(Expression(body,ListType(kind.element)if isinstance(kind,ListType)else ListType('int')if domain(kind)=='range'else ListType(kind.element)),wanted,node)
     population=values['population']

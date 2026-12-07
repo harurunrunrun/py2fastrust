@@ -189,6 +189,14 @@ class NamedTuples:
     def analyze_attribute(self,plan,node,receiver,environment):
         from .native_classes import Cell,shape,ClassUnsupported
         kind=shape(receiver)
+        nullable=_nullable_record(kind)
+        if nullable is not None and node.attr in nullable.record.names:
+            # ``x.field`` where x is None or one NamedTuple record: the field
+            # of the record, or CPython's AttributeError for None at run time.
+            index=nullable.record.names.index(node.attr)
+            cell=next(value.root()for value in receiver.root().args if getattr(value.root().tag,'_native_tuple_record',False))
+            self.attributes[(plan.index,id(node))]=('nullable_field',nullable.record,index)
+            return self.model.remember(plan,node,cell.args[index])
         if not isinstance(kind,NamedTupleType):return None
         record=kind.record
         if node.attr in record.names:
@@ -208,6 +216,15 @@ class NamedTuples:
         if site is None:return None
         operation,record,index=site
         before,value=emitter.capture(emitter.expression(node.value))
+        if operation=='nullable_field':
+            from .native_unions import project
+            wanted=emitter.kind(node)
+            message=_string(f"AttributeError: 'NoneType' object has no attribute {node.attr!r}")
+            def arm(kind,code):
+                if kind=='none':
+                    return emitter.at(f'Err::<{emitter.rust_type(wanted)},String>({message}.to_owned())',node)
+                return emitter.coerce(Expression(f'{code}.{index}.clone()',kind.fields[index]),wanted,node)
+            return Expression('{'+before+project(value.kind,value.code,arm)+'}',wanted)
         if operation=='field':code=f'{value.code}.{index}.clone()'
         else:code=tuple_code(f'NativeText::from({_string(name)})'for name in record.names)
         return Expression('{'+before+code+'}',emitter.kind(node))
@@ -240,6 +257,17 @@ class NamedTuples:
         from .native_classes import ClassUnsupported
         if owner.index in self.records and name in {'_fields','_field_defaults','_make','_replace','_asdict'}:
             raise ClassUnsupported(node,f'NamedTuple factory metadata {name!r} cannot be replaced by an ordinary class-body data store',proof='NamedTuple protected factory metadata')
+
+
+def _nullable_record(kind):
+    """The NamedTuple alternative of a None-or-record union, else None."""
+    from .native_unions import union_kind
+    from .native_types import alternatives
+    if not union_kind(kind):return None
+    values=alternatives(kind)
+    records=[value for value in values if isinstance(value,NamedTupleType)]
+    if len(records)!=1 or not all(value=='none' or value==records[0] for value in values):return None
+    return records[0]
 
 
 def show(emitter,value,node):

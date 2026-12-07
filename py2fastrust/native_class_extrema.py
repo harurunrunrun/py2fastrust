@@ -14,6 +14,7 @@ class ExtremaSite:
     source:object=None
     callback:object=None
     error:str|None=None
+    rich:object=None
 
 
 def _sites(model):
@@ -75,7 +76,7 @@ def _contribute(model,destination,value,node):
 
 
 def analyze(model,plan,node,name,arguments,keywords,environment,*,factory):
-    from .native_classes import Cell,shape,Environment
+    from .native_classes import Cell,shape,Environment,InstanceType
     values=dict(keywords);error=binding_error(name,len(arguments),values)
     element=model.cell(plan,node,identity=('extrema_element',name))
     site=ExtremaSite(element,values.get('key',Cell('none')),error=error)
@@ -100,6 +101,17 @@ def analyze(model,plan,node,name,arguments,keywords,environment,*,factory):
         site.callback=analyze_values(model.callable_cells,plan,node,callback,
             CallArguments((Argument(node),),()),[element],[],inside,identity=('extrema_key',name))
         model.replace_environment(environment,model.join(environment,inside,node,('extrema_key',name)))
+    # min_max: PyObject_RichCompareBool(item, best, Py_LT/Py_GT) may call source rich comparisons.
+    score=element if not key_kinds else(site.callback.result if site.callback is not None else None)
+    if score is not None and shape(score)is not None and any(isinstance(kind,InstanceType)for kind in alternatives(shape(score))):
+        inside=Environment(environment)
+        index=('extrema_less',name);truth=('extrema_truth',name)
+        compared=model.operators.comparison(plan,node,index,ast.Lt()if name=='min'else ast.Gt(),score,score,inside)
+        if compared is not None:
+            from .native_source_lengths import analyze_truth
+            analyze_truth(model,plan,node,compared,inside,identity=truth)
+            model.replace_environment(environment,model.join(environment,inside,node,('extrema_comparison',name)))
+            site.rich=(index,truth)
     # Tuple candidates compare items by identity, then equality, as sorting does.
     from .native_float_identity import require
     for branch in key_kinds or['none']:
@@ -153,7 +165,14 @@ def _select(emitter,node,name,site,arguments,keywords,key,wanted):
             from .native_aot_callables import emit_values
             computed=emit_values(e,node,site.callback,Expression('('+key.code+').clone()',key.kind),[Expression(candidate.code+'.clone()',element)],[],callback_kind)
         more,score=e.capture(computed)
-        decision=e.comparison(ast.Lt()if name=='min'else ast.Gt(),Expression(score.code+'.clone()',callback_kind),Expression(key_saved+'.clone()',callback_kind),node)
+        operator=ast.Lt()if name=='min'else ast.Gt()
+        candidate_score,saved_score=Expression(score.code+'.clone()',callback_kind),Expression(key_saved+'.clone()',callback_kind)
+        rich=getattr(site,'rich',None)
+        if rich is not None:
+            compared=e.model.operators.emit_comparison(e,node,rich[0],operator,candidate_score,saved_score)
+            prefix,compared=e.capture(compared)
+            decision='{'+prefix+e.truth(compared,node,identity=rich[1])+'}'
+        else:decision=e.comparison(operator,candidate_score,saved_score,node)
         return before+more+f'let replace=match &{best}{{Some((_,{key_saved}))=>{decision},None=>true}};if replace{{{best}=Some(({candidate.code},{score.code}));}}'
     if len(arguments)>1:
         body=''.join(append_item(emitter,value)for value in arguments)

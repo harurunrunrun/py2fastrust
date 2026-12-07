@@ -68,6 +68,10 @@ fn class_bytearray_slice_assign(owner:&ClassByteArray,start:Option<i128>,stop:Op
   let length=data.len().checked_sub(indices.len()).and_then(|length|length.checked_add(values.len())).filter(|length|*length<=isize::MAX as usize).ok_or_else(||"MemoryError".to_owned())?;
   if length>data.len(){let extra=length-data.len();data.try_reserve(extra).map_err(|_|"MemoryError".to_owned())?;}
   data.splice(begin..end,values);
+ }else if values.is_empty(){
+  // bytearray_ass_subscript deletes the selected items when nothing is assigned.
+  let mut selected=vec![false;data.len()];for index in indices{selected[index]=true;}
+  let mut position=0;data.retain(|_|{let keep=!selected[position];position+=1;keep});
  }else{
   if indices.len()!=values.len(){return Err(format!("ValueError: attempt to assign bytes of size {} to extended slice of size {}",values.len(),indices.len()));}
   for(index,value)in indices.zip(values){data[index]=value;}

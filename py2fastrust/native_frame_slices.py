@@ -10,6 +10,22 @@ NONINDEXABLE=frozenset({'int','bool','int_bool','float','none','function'})
 INVALID_BOUNDS=frozenset({'float','str','bytes','list','tuple','tuple_sequence','function','range'})
 
 
+def slice_object_index(model,plan,node,environment):
+    """Whether a subscript's index is a slice object (not slice syntax)."""
+    from .native_classes import shape,domain
+    if isinstance(node.slice,ast.Slice):return False
+    return domain(shape(model.expression(plan,node.slice,environment)))=='slice'
+
+
+def literal_bounds(node):
+    """Whether every slice bound is a literal integer, a negated one or None."""
+    if not isinstance(node.slice,ast.Slice):return False
+    def literal(bound):
+        if bound is None or isinstance(bound,ast.Constant)and(bound.value is None or type(bound.value)is int):return True
+        return isinstance(bound,ast.UnaryOp)and isinstance(bound.op,(ast.UAdd,ast.USub))and literal(bound.operand)and bound.operand is not None
+    return all(literal(bound)for bound in(node.slice.lower,node.slice.upper,node.slice.step))
+
+
 def fixed_tuple_indices(model,node,length):
     from .native_union_sequences import constant_index
     from .native_classes import ClassUnsupported
@@ -64,6 +80,8 @@ def requires_frames(unit,analysis):
             if owner is not None and (len(choices)>1 or any(kind in {'bytes','range'}or isinstance(kind,TupleSequenceType)for kind in choices)):
                 return True
             if any(isinstance(kind,ListType)and not immutable(kind.element)for kind in choices):return True
+            from .native_types import TupleType
+            if any(isinstance(kind,TupleType)for kind in choices)and not literal_bounds(node):return True
             for bound in (node.slice.lower,node.slice.upper,node.slice.step):
                 if bound is None:continue
                 kind=facts.expressions.get(unit.ordinal(bound))
@@ -78,7 +96,12 @@ def analyze(model,plan,node,environment):
     from .native_source_items import source_owner,check_key
     if source_owner(model,owner)is not None:check_key(node)
     captured_bounds=[]
-    for bound in (node.slice.lower,node.slice.upper,node.slice.step):
+    if not isinstance(node.slice,ast.Slice):
+        # A slice object index: its three optional integer bounds.
+        from .native_slice_objects import _bound_kind
+        model.expression(plan,node.slice,environment)
+        captured_bounds=[model.cell_for_kind(_bound_kind())for _ in range(3)]
+    for bound in ((node.slice.lower,node.slice.upper,node.slice.step)if isinstance(node.slice,ast.Slice)else()):
         if bound is None:captured_bounds.append(None);continue
         value=model.expression(plan,bound,environment);captured_bounds.append(value)
         for kind in alternatives(shape(value)):
@@ -102,6 +125,12 @@ def analyze(model,plan,node,environment):
         # Slicing a non-indexable alternative always raises: it adds no value.
         elif value.tag in NONINDEXABLE:output=Cell(EMPTY)
         elif value.tag=='range':output=Cell('range')
+        elif tuple_cell(value)and not literal_bounds(node):
+            # Runtime bounds: the selected fields form a variable-length tuple.
+            element=Cell()
+            for item in value.args:model.contribute(element,item,node)
+            output=Cell('tuple_sequence',(element,))
+            model.materialized_tuple=True
         elif tuple_cell(value):
             indices=fixed_tuple_indices(model,node,len(value.args))
             output=Cell('none')if indices is None else Cell('tuple',tuple(value.args[index]for index in indices))
@@ -149,6 +178,21 @@ def _owner(emitter,node,owner,bounds,wanted):
     if union_kind(owner.kind):
         return Expression(project(owner.kind,owner.code,lambda kind,code:_owner(emitter,node,Expression(f'({code}).clone()',kind),bounds,wanted).code),wanted)
     tag=domain(owner.kind)
+    if tag=='tuple'and not literal_bounds(node):
+        from .native_types import TupleType,union_type
+        element=union_type(*owner.kind.fields)if owner.kind.fields else EMPTY
+        emitter.model.materialized_tuple=True
+        setup,source=emitter.capture(owner)
+        fields=emitter.fresh()
+        items=','.join(emitter.coerce(Expression(f'{source.code}.{index}.clone()',field),element,node)for index,field in enumerate(owner.kind.fields))
+        setup+=f'let {fields}:Vec<{emitter.rust_type(element)}>=vec![{items}];'
+        converted,names=convert_bounds(emitter,node,bounds)
+        setup+=converted
+        indices,values,position=emitter.fresh(),emitter.fresh(),emitter.fresh()
+        setup+=f'let {indices}='+emitter.at(f'native_slice_indices({fields}.len(),{",".join(names)})',node)+';'
+        setup+=f'let mut {values}=Vec::<{emitter.rust_type(element)}>::new();for {position} in {indices}{{{values}.push({fields}[{position}].clone());}}'
+        value=Expression(f'NativeTuple::from_vec({values})',TupleSequenceType(element))
+        return Expression('{'+setup+emitter.coerce(value,wanted,node)+'}',wanted)
     if tag=='tuple':
         from .native_types import TupleType,tuple_code
         indices=fixed_tuple_indices(emitter.model,node,len(owner.kind.fields))
@@ -173,6 +217,16 @@ def _owner(emitter,node,owner,bounds,wanted):
     else:length=f'{owner.code}.len()'
     indices=emitter.fresh()
     setup+=f'let {indices}='+emitter.at(f'native_slice_indices({length},{",".join(names)})',node)+';'
+    if tag=='tuple_sequence':
+        # tuplesubscript returns the exact tuple itself for a full step-1 span.
+        element=owner.kind.element
+        values,position=emitter.fresh(),emitter.fresh()
+        full=f'({names[2]}.is_none()||{names[2]}==Some(1))&&{indices}.len()=={length}'
+        build=(f'let mut {values}=Vec::<{emitter.rust_type(element)}>::new();'
+               +emitter.at(f'{values}.try_reserve({indices}.len()).map_err(|_|"MemoryError: cannot allocate slice".to_owned())',node)+';'
+               +f'for {position} in {indices}{{{values}.push({owner.code}.as_slice()[{position}].clone());}}NativeTuple::from_vec({values})')
+        value=Expression(f'if {full}{{({owner.code}).clone()}}else{{{build}}}',TupleSequenceType(element))
+        return Expression('{'+setup+emitter.coerce(value,wanted,node)+'}',wanted)
     if tag=='str':
         value=Expression(emitter.at(f'native_text_slice(&{owner.code},{indices},'+('true'if emitter.model.string_mode=='ascii'else'false')+')',node),'str')
     else:
@@ -201,7 +255,11 @@ def _owner(emitter,node,owner,bounds,wanted):
 def emit(emitter,node,wanted):
     setup,owner=emitter.capture(emitter.expression(node.value))
     bounds=[]
-    for bound in (node.slice.lower,node.slice.upper,node.slice.step):
+    if not isinstance(node.slice,ast.Slice):
+        from .native_slice_objects import bounds as object_bounds
+        before,value=emitter.capture(emitter.expression(node.slice));setup+=before
+        bounds=object_bounds(emitter,value)
+    for bound in ((node.slice.lower,node.slice.upper,node.slice.step)if isinstance(node.slice,ast.Slice)else()):
         if bound is None:bounds.append(None)
         else:
             before,value=emitter.capture(emitter.expression(bound));setup+=before;bounds.append(value)

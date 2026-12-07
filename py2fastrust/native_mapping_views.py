@@ -50,11 +50,16 @@ impl<K,V,C:Eq+std::hash::Hash> ClassMappingOwner for RefCell<NativeKeyDict<K,V,C
 '''
 
 CURSORS=OWNER_TRAIT+r'''
-struct ClassMappingCursor<O:ClassMappingOwner>{source:Option<Rc<O>>,expected:usize,position:usize,remaining:usize,failed:bool}
+struct ClassMappingCursor<O:ClassMappingOwner>{source:Option<Rc<O>>,expected:usize,position:usize,remaining:usize,failed:bool,reverse:bool}
 impl<O:ClassMappingOwner> ClassMappingCursor<O>{
     fn new(source:Rc<O>)->Self{
         let expected=source.mapping().borrow().len();
-        Self{source:Some(source),expected,position:0,remaining:expected,failed:false}
+        Self{source:Some(source),expected,position:0,remaining:expected,failed:false,reverse:false}
+    }
+    // dictreviter: walks entries from the end; only a size change is reported.
+    fn new_reversed(source:Rc<O>)->Self{
+        let (expected,position)={let read=source.mapping().borrow();(read.len(),read.entries.positions.len())};
+        Self{source:Some(source),expected,position,remaining:expected,failed:false,reverse:true}
     }
     fn length_hint(&self)->usize{
         if self.failed{return 0;}
@@ -64,6 +69,13 @@ impl<O:ClassMappingOwner> ClassMappingCursor<O>{
         let source=match &self.source{Some(source)=>source.clone(),None=>return Ok(None)};
         let read=source.mapping().borrow();
         if self.failed||read.len()!=self.expected{self.failed=true;return Err("RuntimeError: dictionary changed size during iteration".to_owned());}
+        if self.reverse{
+            let mut position=self.position.min(read.entries.positions.len());
+            while position>0&&read.entries.positions[position-1]==NATIVE_ENTRY_NONE{position-=1;}
+            if position==0{drop(read);self.source=None;return Ok(None);}
+            let slot=read.entries.positions[position-1];self.position=position-1;self.remaining=self.remaining.saturating_sub(1);
+            let pair=&read.entries[slot];return Ok(Some(project(&pair.0,&pair.1)));
+        }
         let mut position=self.position;
         while position<read.entries.positions.len()&&read.entries.positions[position]==NATIVE_ENTRY_NONE{position+=1;}
         if position>=read.entries.positions.len(){drop(read);self.source=None;return Ok(None);}
@@ -190,6 +202,34 @@ class Views:
         if mode=='values':return Expression('('+value+').clone()',v)
         return Expression('('+key+'.clone(),'+value+'.clone())',TupleType((k,v)))
 
+    def contains(self,emitter,node,left,right):
+        """dictkeys_contains / dictitems_contains / the values view's equality scan."""
+        from .native_classes import Expression,shape
+        from .native_unions import project,union_kind
+        from .native_types import TupleType
+        from .native_float_identity import search_equal
+        from .native_class_mappings import query_canonical
+        record=right.kind.record;mode=record.mode;source=shape(record.source)
+        mappings=self.mappings
+        def leaf(kind,text):
+            owner=Expression('('+text+').clone()',kind)
+            if mode=='keys':return mappings.comparison(emitter,ast.In(),left,owner,node)
+            value_kind=shape(kind.record.value)
+            if mode=='values':
+                read,item,held=emitter.fresh(),emitter.fresh(),emitter.fresh()
+                test=search_equal(emitter,Expression('('+item+').clone()',value_kind),Expression('('+left.code+').clone()',left.kind),node)
+                return '{let '+held+'='+text+';let '+read+'='+held+'.borrow();let found='+read+'.entries.iter().any(|(_,'+item+')|'+test+');found}'
+            # items: only a 2-tuple can match; its key is looked up, then the values compared.
+            if not(isinstance(left.kind,TupleType)and len(left.kind.fields)==2):return 'false'
+            key=Expression('('+left.code+').0.clone()',left.kind.fields[0])
+            found,canonical_name,stored=emitter.fresh(),emitter.fresh(),emitter.fresh()
+            query=query_canonical(emitter,key,shape(kind.record.key))
+            test=search_equal(emitter,Expression(stored+'.clone()',value_kind),Expression('('+left.code+').1.clone()',left.kind.fields[1]),node)
+            return ('{let '+found+'=match '+query+'{Some('+canonical_name+')=>('+text+').borrow().get(&'+canonical_name+').cloned(),None=>None};'
+                    'match '+found+'{Some('+stored+')=>'+test+',None=>false}}')
+        text='('+right.code+').source.clone()'
+        return project(source,text,leaf)if union_kind(source)else leaf(source,text)
+
     def cursor_payload(self,emitter,kind):
         from .native_classes import shape
         from .native_class_mappings import mapping_kind,canonical_type
@@ -204,7 +244,11 @@ class Views:
             return 'ClassMappingCursor<'+owner+'>'
         return None
 
-    def construct_cursor(self,emitter,kind,code):
+    def construct_cursor(self,emitter,kind,code,reverse=False):
+        cursor=self._construct_cursor(emitter,kind,code)
+        return cursor.replace('ClassMappingCursor::new(','ClassMappingCursor::new_reversed(')if reverse else cursor
+
+    def _construct_cursor(self,emitter,kind,code):
         from .native_classes import shape
         from .native_unions import project,union_kind
         from .native_set_cursors import accepts,construct

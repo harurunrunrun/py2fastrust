@@ -43,6 +43,22 @@ class MappingRecord:
 def mapping_kind(kind):return isinstance(kind,MappingType)
 
 
+def _keys_merge(mappings,plan,node,record,source,environment):
+    from .native_dict_keys_protocol import analyze
+    return analyze(mappings,plan,node,record,source,environment)
+
+
+FROZENSET_QUERIES=frozenset({'issubset','issuperset','isdisjoint','__contains__','__len__'})
+
+
+def _guard_frozenset_method(node,kind):
+    from .native_classes import ClassUnsupported
+    method=getattr(node.func,'attr',None)
+    if method in FROZENSET_QUERIES:return
+    if any(mapping_kind(part)and part.record.flavor=='frozenset'for part in alternatives(kind)):
+        raise ClassUnsupported(node,f'frozenset method {method!r} would mutate the set or build a new frozenset; only membership, length, iteration, comparisons and subset queries are implemented for frozenset values',types=(('receiver',kind),),proof='frozenset result type')
+
+
 def optional_key(kind):
     """The key kind of a `None | key` union whose other alternative is one int or text kind, or None.
 
@@ -307,10 +323,12 @@ class Mappings:
 
     def analyze_builtin(self,plan,node,name,arguments,keywords,environment,factory):
         from .native_classes import Cell,ClassUnsupported,shape
-        if name not in {'dict','set'}:return None
-        if len(arguments)>1 or name=='set'and keywords:
+        if name not in {'dict','set','frozenset'}:return None
+        if len(arguments)>1 or name!='dict'and keywords:
             raise ClassUnsupported(node,'this mapping constructor needs a compatible captured argument binding',proof='mapping constructor signature')
-        record=self.record(plan,node,name,'constructor')
+        flavor=name
+        if name=='frozenset':name='set'
+        record=self.record(plan,node,name,'constructor',flavor=flavor)
         if arguments:
             source=arguments[0];kind=shape(source);record.source=source
             choices=alternatives(kind)
@@ -319,6 +337,7 @@ class Mappings:
                     if name=='dict'and choice.record.category!='dict':raise ClassUnsupported(node)
                     self.contribute_key(record,choice.record.key,node)
                     if name=='dict':self.model.contribute(record.value,choice.record.value,node)
+            elif name=='dict'and _keys_merge(self,plan,node,record,source,environment):pass
             else:
                 record.source_type=self.model.iterators.source(plan,node,source,environment=environment)
                 item=self.model.iterators.demand(plan,node,Cell(record.source_type),environment)
@@ -359,6 +378,7 @@ class Mappings:
         # A point receiver can change adapters on a later analysis visit.
         getattr(self.model,'mapping_update_calls',{}).pop((plan.index,id(node),None),None)
         getattr(self.model,'mapping_pop_calls',{}).pop((plan.index,id(node),None),None)
+        _guard_frozenset_method(node,shape(receiver))
         mutated=self.set_methods.analyze(plan,node,receiver,arguments,keywords,environment)
         if mutated is not None:return mutated
         from .native_set_algebra import analyze_method as set_algebra_method
@@ -388,10 +408,17 @@ class Mappings:
         if name=='clear'and not arguments and all(mapping_kind(kind)and kind.record.category=='dict'for kind in kinds):
             return self.model.cell(plan,node,'none')
         if name=='copy'and not arguments:
-            if len(kinds)!=1:raise ClassUnsupported(node,'copying these mapping alternatives needs a joined destination key/value ABI',proof='mapping copy result representation')
-            old=kinds[0].record;record=self.record(plan,node,old.category,'copy',flavor=old.flavor);record.source=receiver
+            records=[kind.record for kind in kinds if mapping_kind(kind)]
+            first=records[0]
+            same=(len(records)==len(kinds)and all(other.category==first.category and other.flavor==first.flavor
+                       and shape(other.key)==shape(first.key)and shape(other.value)==shape(first.value)for other in records))
+            if len(kinds)!=1 and(not same or first.flavor not in {'dict','set'}or shape(first.key)is None):
+                if not self.model.final and not same:return self.model.cell(plan,node)
+                raise ClassUnsupported(node,'copying these mapping alternatives needs a joined destination key/value ABI',proof='mapping copy result representation')
+            old=first;record=self.record(plan,node,old.category,'copy',flavor=old.flavor);record.source=receiver
             self.defaultdicts.copy_record(record,old,node)
-            self.contribute_key(record,old.key,node);self.model.contribute(record.value,old.value,node)
+            for other in records:
+                self.contribute_key(record,other.key,node);self.model.contribute(record.value,other.value,node)
             return self.model.cell(plan,node,record.kind)
         if name in {'get','setdefault'}and 1<=len(arguments)<=2:
             for kind in kinds:
@@ -475,6 +502,7 @@ class Mappings:
 
     def emit_builtin(self,emitter,node,name,arguments,keywords,wanted):
         from .native_classes import Expression,shape,ClassUnsupported
+        if name=='frozenset':name='set'
         record=wanted.record;record.emitted=True;owner=emitter.fresh();code=f'let {owner}={self._new(emitter,record)};'
         if arguments:
             source=arguments[0]
@@ -489,6 +517,9 @@ class Mappings:
                         body=f'{{let {stable}=({text}).clone();let {read}={stable}.borrow();'+emitter.at(owner+'.borrow_mut().prepare_mapping_seed(&'+read+'.entries)',node)+f';for ({key},{value})in {read}.entries.iter(){{'
                     return body+self._set(emitter,node,Expression(owner,wanted),Expression(key+'.clone()',shape(old.key)),Expression(value+'.clone()',shape(old.value))if name=='dict'else Expression('()','none'))+'}}'
                 code+=(project(source.kind,source.code,copy)if union_kind(source.kind)else copy(source.kind,source.code))+';'
+            elif name=='dict'and getattr(self.model,'dict_keys_merges',{}).get((emitter.plan.index,id(node)))is not None:
+                from .native_dict_keys_protocol import emit as emit_keys_merge
+                code+=emit_keys_merge(self,emitter,node,Expression(owner,wanted),source)
             else:
                 setup,iterator=emitter.capture(self.model.iterators.construct(emitter,node,source,kind=record.source_type));code+=setup
                 pulled=self.model.iterators.pull(emitter,node,iterator);item=emitter.fresh()
@@ -563,10 +594,10 @@ class Mappings:
         if getattr(wanted,'_native_mapping_view',False):code=self.views.emit(emitter,node,owner,wanted)
         elif name=='copy':
             record=wanted.record;record.emitted=True
-            if record.category=='set':
-                copied=emitter.fresh();code='{let '+copied+'='+self._new(emitter,record)+';'+self.cpython_sets.merge(emitter,node,Expression(copied,wanted),owner)+copied+'}'
-            elif record.flavor=='defaultdict':code=self.defaultdicts.emit_copy(emitter,node,owner,wanted)
-            else:
+            def copy_one(owner):
+                if record.category=='set':
+                    copied=emitter.fresh();return '{let '+copied+'='+self._new(emitter,record)+';'+self.cpython_sets.merge(emitter,node,Expression(copied,wanted),owner)+copied+'}'
+                if record.flavor=='defaultdict':return self.defaultdicts.emit_copy(emitter,node,owner,wanted)
                 from .native_classes import shape
                 method='try_constructor_copy'if record.flavor=='Counter'else'try_python_copy'
                 from .native_dictionary_copy_places import method as copy_method
@@ -574,7 +605,10 @@ class Mappings:
                 query=copy_query(emitter,shape(owner.kind.record.key))
                 copied=emitter.fresh()
                 call=emitter.at(owner.code+'.borrow().'+method+'('+query+')',node)
-                code='{let '+copied+'='+call+';Rc::new(RefCell::new('+copied+'))}'
+                return '{let '+copied+'='+call+';Rc::new(RefCell::new('+copied+'))}'
+            from .native_unions import project,union_kind
+            # Same-layout alternatives (several allocation sites) copy into the joined record.
+            code=project(owner.kind,owner.code,lambda kind,text:copy_one(Expression('('+text+').clone()',kind)))if union_kind(owner.kind)else copy_one(owner)
         elif name=='add':code='{'+self.emit_store(emitter,node,owner,arguments[0],Expression('()','none'))+'()}'
         elif name=='clear':
             from .native_unions import project
@@ -649,7 +683,10 @@ class Mappings:
             observe_set(emitter,value.kind,node)
             key,read,text=(emitter.fresh()for _ in range(3))
             shown=emitter.show(Expression(key+'.clone()',shape(record.key)),node,True)
-            return '{let '+read+'=('+value.code+').borrow();let '+text+'=if '+read+'.is_empty(){"set()".to_owned()}else{format!("{{{}}}",'+read+'.entries().map(|('+key+',_,_)|'+shown+').collect::<Vec<_>>().join(", "))};'+text+'}'
+            empty,shell=('"set()"','"{{{}}}"')if record.flavor!='frozenset'else('"frozenset()"','"frozenset({{{}}})"')
+            owner=emitter.fresh()
+            # Bind the owner first: a cloned temporary would end before the borrow is used.
+            return '{let '+owner+'=('+value.code+').clone();let '+read+'='+owner+'.borrow();let '+text+'=if '+read+'.is_empty(){'+empty+'.to_owned()}else{format!('+shell+','+read+'.entries().map(|('+key+',_,_)|'+shown+').collect::<Vec<_>>().join(", "))};'+text+'}'
         before,value=emitter.capture(Expression('('+value.code+').clone()',value.kind))
         key,item,read=(emitter.fresh()for _ in range(3))
         a=emitter.show(Expression(key+'.clone()',shape(record.key)),node,True)
@@ -665,6 +702,9 @@ class Mappings:
 
     def comparison(self,emitter,operator,left,right,node):
         from .native_classes import Expression,shape,ClassUnsupported
+        if getattr(right.kind,'_native_mapping_view',False)and isinstance(operator,(ast.In,ast.NotIn)):
+            code=self.views.contains(emitter,node,left,right)
+            return '!('+code+')'if isinstance(operator,ast.NotIn)else code
         if not mapping_kind(right.kind):return None
         record=right.kind.record
         if isinstance(operator,(ast.In,ast.NotIn)):
@@ -697,7 +737,7 @@ class Mappings:
 
     def runtime(self,emitter):
         from .native_classes import shape
-        if not self.records:return ''
+        if not self.records:return self.cpython_sets.runtime()
         from .native_ordered_entries import ORDERED_HELPERS,POSITIONED_HELPERS
         from .native_key_containers import HELPERS,BIG_HASH
         from .native_constraint_lowering import EMPTY_HELPERS

@@ -196,7 +196,9 @@ class CPythonSets:
         return any(record.emitted and record.category=='set'and requires_secret(shape(record.key))for record in self.mappings.records)
 
     def runtime(self):
-        if not any(record.category=='set'for record in self.mappings.records):return ''
+        sets=any(record.category=='set'for record in self.mappings.records)
+        extra=getattr(self.model,'builtin_hash_roots',set())
+        if not sets and not extra:return ''
         from .native_cpython_hash import RUNTIME as HASH
         from .native_cpython_set_runtime import RUNTIME as SET
         native=('match &value.0{IntRepr::Small(number)=>native_cp_hash_integer(*number),IntRepr::Big{negative,digits}=>native_cp_hash_digits(*negative,digits)}'if self.model.integer=='bigint'else'native_cp_hash_integer(*value as i128)')
@@ -219,10 +221,11 @@ class CPythonSets:
         from .native_classes import shape
         for record in self.mappings.records:
             if record.emitted and record.category=='set':hash_roots(shape(record.key))
+        roots.update(extra)
         if self.needs_secret():roots.update(('native_cp_initialize_secret','native_cp_program_secret'))
         from .rust_pruning import prune_rust_source
         helpers=HASH+'\nfn native_cp_hash_native(value:&NativeInt)->i64{'+native+'}\n'+(SECRET if self.needs_secret()else'')
-        return prune_rust_source(helpers,roots=tuple(sorted(roots)))+'\n'+SET
+        return prune_rust_source(helpers,roots=tuple(sorted(roots)))+'\n'+(SET if sets else'')
 
     def entry(self):
         return ('if let Err(error)=native_cp_initialize_secret(){eprintln!("{}",error);std::process::exit(1);}'if self.needs_secret()else'')

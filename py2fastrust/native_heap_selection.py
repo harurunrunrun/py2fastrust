@@ -54,6 +54,16 @@ def analyze(model,plan,node,identity,metadata,positional,keywords,environment,*,
     if count is not None and any(kind not in {'int','bool','int_bool'}for kind in alternatives(count)):
         raise ClassUnsupported(node,'heap selection count needs an integer range bound; noninteger and user __index__ count protocols, including the floating count route, are not implemented',types=(('count',count),),proof='integer bounded-selection count')
     source=bound['iterable'];inside=Environment(environment)
+    from .native_classes import InstanceType
+    if shape(source)is not None and any(isinstance(kind,InstanceType)for kind in alternatives(shape(source))):
+        # n != 1 consults len(iterable) before iterating it.
+        from .native_source_lengths import analyze_length
+        measured=Environment(inside)
+        analyze_length(model,plan,node,source,measured,identity=('heap_selection_len',identity.name))
+        # The n >= len route is sorted(iterable), whose list() consults the length hint after iter().
+        from .native_source_lengths import analyze_hint
+        analyze_hint(model,plan,node,source,measured,('heap_selection_sorted',identity.name))
+        model.replace_environment(inside,model.join(inside,measured,node,('heap_selection_len',identity.name)))
     if getattr(shape(source),'_native_class_generator',False):
         source_kind=shape(source);element=model.generators.demand(plan,node,source,inside)
     else:

@@ -233,7 +233,7 @@ def load(emitter,region,index,node):
 
 def store(emitter,region,index,value,node):
     offset=emitter.fresh()
-    checked=emitter.at(f'class_index(&({emitter.number(index)}),{region.storage()}.len()).map_err(|_|"IndexError: list assignment index out of range".to_owned())',node)
+    checked=emitter.at(f'class_index(&({emitter.number(index)}),{region.storage()}.len()).map_err(|error|class_index_error(error,"IndexError: list assignment index out of range"))',node)
     return f'{{let {offset}={checked};{region.storage(True)}[{offset}]={emitter.coerce(value,region.kind.element,node)};}}'
 
 

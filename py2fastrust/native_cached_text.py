@@ -73,7 +73,7 @@ fn native_big_text_item(value:&NativeText,index:&Int)->Result<NativeText,String>
 'class_string_get':r'''
 fn class_string_get(value:&NativeText,index:&NativeInt)->Result<NativeText,String> {
     let length=if NATIVE_TEXT_UNICODE {value.codepoint_len()}else{value.byte_len()};
-    let index=class_index(index,length).map_err(|_|"IndexError: string index out of range".to_string())?;
+    let index=class_index(index,length).map_err(|error|class_index_error(error,"IndexError: string index out of range"))?;
     native_text_get(value,index as i128)
 }
 ''',
@@ -164,7 +164,7 @@ fn class_split_text(value:&str)->ClassList<NativeText> {
 _ASCII_REPLACEMENTS={
 'class_string_get':r'''
 fn class_string_get(value:&NativeText,index:&NativeInt)->Result<NativeText,String> {
-    let index=class_index(index,value.byte_len()).map_err(|_|"IndexError: string index out of range".to_string())?;
+    let index=class_index(index,value.byte_len()).map_err(|error|class_index_error(error,"IndexError: string index out of range"))?;
     native_text_get(value,index as i128)
 }
 ''',

@@ -519,9 +519,32 @@ class Builder:
             self.current=otherwise;self.statements(node.orelse)
             if self.current is not None:self.end(('jump',after))
             self.current=after;return
+        if isinstance(node,ast.Match):
+            # The subject is evaluated once into the frame. Each case tests its
+            # pattern, binds its captures and evaluates its guard in one branch
+            # condition, as native_match.emit does without suspension points.
+            from .native_match import _match
+            from .native_classes import Expression
+            subject=self.expression(node.subject)
+            join=self.new()
+            for case in node.cases:
+                value=self.read(subject)
+                holder=self.emitter.fresh()
+                binds=[]
+                test=_match(self.emitter,case.pattern,Expression(holder,value.kind),binds)
+                guard='true'if case.guard is None else self.emitter.condition(case.guard).code
+                condition='{let '+holder+'='+value.code+';if '+test+'{'+''.join(binds)+guard+'}else{false}}'
+                body,following=self.new(),self.new()
+                self.end(('branch',condition,body,following))
+                self.current=body;self.statements(case.body)
+                if self.current is not None:self.end(('jump',join))
+                self.current=following
+            self.end(('jump',join))
+            self.current=join;return
         if isinstance(node,(ast.Break,ast.Continue)):
             self.end(('jump',self.loops[-1][0 if isinstance(node,ast.Continue)else 1]));return
         if isinstance(node,ast.Assert)and not self.has_call(node):self.emit(self.emitter.statement(node));return
+        if isinstance(node,(ast.Import,ast.ImportFrom)):self.emit(self.emitter.statement(node));return
         raise Unproved('ordinary control has no typed continuation block')
 
     def frame(self):

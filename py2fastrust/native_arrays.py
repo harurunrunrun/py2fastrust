@@ -119,7 +119,11 @@ def error(emitter,node,kind,message):
 
 
 def decode(emitter,kind,code):
-    if kind.element=='float':return '('+code+') as f64'
+    if kind.element=='float':
+        # C's float-to-double conversion quiets a signaling NaN; set the quiet bit
+        # explicitly so optimized builds cannot carry the original payload through.
+        if kind.code=='f':return '{let value=('+code+') as f64;if value.is_nan(){f64::from_bits(value.to_bits()|(1_u64<<51))}else{value}}'
+        return '('+code+') as f64'
     return 'Int::from_i128(('+code+')as i128)'if emitter.model.integer=='bigint'else'('+code+')as NativeInt'
 
 
@@ -369,8 +373,6 @@ def analyze_method(model,plan,node,owner,arguments,keywords,environment):
         else:
             record.source=model.iterators.source(plan,node,value,('array_method',name),environment=environment)
             model.iterators.demand(plan,node,model.cell_for_kind(record.source),environment)
-    if not error and name=='frombytes'and getattr(shape(arguments[0]),'_native_bytearray',False):
-        raise ClassUnsupported(node,'array.frombytes() from bytearray requires its mutable bytes-buffer export adapter; that buffer source form is not implemented',proof='array frombytes bytearray buffer export')
     if not hasattr(model,'native_array_methods'):
         model.native_array_methods={}
         from .native_callback_effects import register
@@ -399,8 +401,26 @@ def emit_method(emitter,node):
         raw=emitter.fresh();code='let '+raw+'='+pack(emitter,node,kind,arguments[0])+';'+emitter.at('class_array_'+str(ord(kind.code))+'_append_raw(&'+owner.code+','+raw+')',node)+';'
         result=Expression('{'+code+'}', 'none')
     elif name=='frombytes':
-        if arguments[0].kind!='bytes':result=error(emitter,node,'none','format!("TypeError: a bytes-like object is required, not \'{}\'",'+_type_name(emitter,arguments[0],node)+')')
-        else:result=Expression(emitter.at('class_array_'+str(ord(kind.code))+'_extend_bytes(&'+owner.code+',&'+arguments[0].code+')',node),'none')
+        # array_array_frombytes_impl: any buffer with itemsize 1; the receiver's own
+        # buffer is exported during the resize (BufferError when it grows).
+        from .native_unions import project,union_kind
+        extend='class_array_'+str(ord(kind.code))+'_extend_bytes(&'+owner.code+','
+        def source(choice,code):
+            if choice=='bytes':return emitter.at(extend+'&('+code+'))',node)
+            if getattr(choice,'_native_bytearray',False):
+                held=emitter.fresh()
+                return '{let '+held+'=('+code+').0.borrow().clone();'+emitter.at(extend+'&'+held+')',node)+'}'
+            if getattr(choice,'_native_array',False):
+                if choice.code not in 'bB':return emitter.at('Err::<(),String>("TypeError: a bytes-like object is required".to_owned())',node)
+                held=emitter.fresh()
+                alias=('if Rc::ptr_eq(&('+code+').0,&'+owner.code+'.0)&&!'+held+'.is_empty(){'+emitter.at('Err::<(),String>("BufferError: cannot resize an array that is exporting buffers".to_owned())',node)+'}else{'
+                       if choice==kind else'')
+                return ('{let '+held+':Vec<u8>=('+code+').0.borrow().iter().flat_map(|item|item.to_ne_bytes()).collect();'+alias
+                        +emitter.at(extend+'&'+held+')',node)+('}'if alias else'')+'}')
+            return error(emitter,node,'none','format!("TypeError: a bytes-like object is required, not \'{}\'",'+_type_name(emitter,Expression(code,choice),node)+')').code
+        value=arguments[0]
+        code=project(value.kind,value.code,source)if union_kind(value.kind)else source(value.kind,value.code)
+        result=Expression('{'+code+';}','none')
     elif name=='tobytes':result=Expression(emitter.at('class_array_'+str(ord(kind.code))+'_asbytes(&'+owner.code+')',node),'bytes')
     elif name=='tolist':
         raw=emitter.fresh();code=owner.code+'.0.borrow().iter().copied().map(|'+raw+'|'+decode(emitter,kind,raw)+').collect()'

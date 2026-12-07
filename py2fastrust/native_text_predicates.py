@@ -4,10 +4,10 @@ from importlib.resources import files
 import re
 
 STR_PREDICATES=frozenset({"isupper","islower","isalpha","isalnum","isascii","isdecimal",
-                          "isdigit","isnumeric","isspace","istitle","isidentifier"})
+                          "isdigit","isnumeric","isspace","istitle","isidentifier","isprintable"})
 BYTES_PREDICATES=frozenset({"isupper","islower","isalpha","isalnum","isascii","isdigit","isspace","istitle"})
 _TABLES={"isalpha":"ALPHA","isalnum":"ALNUM","isdecimal":"DECIMAL","isdigit":"DIGIT",
-         "isnumeric":"NUMERIC","isspace":"SPACE","isupper":"UPPER","islower":"LOWER"}
+         "isnumeric":"NUMERIC","isspace":"SPACE","isupper":"UPPER","islower":"LOWER","isprintable":"PRINTABLE"}
 
 
 def supports(kind,name):
@@ -66,6 +66,7 @@ def _ascii(name,code,kind):
     if name=="isascii":return f"{code}<128"
     if name=="isspace":return f"(({code}>=9&&{code}<=13)||{code}==32"+(f"||({code}>=28&&{code}<=31)" if kind=="str" else "")+")"
     if name=="isidentifier":return f"({upper}||{lower}||{code}==95)"
+    if name=="isprintable":return f"({code}>=32&&{code}<=126)"
     raise ValueError(name)
 
 
@@ -123,6 +124,7 @@ def render_helpers(requests,string_mode):
                 cont=f"(if code<128{{{_ascii('isalnum','code',kind)}||code==95}}else{{{property('IDENTIFIER_CONTINUE','code')}}})"
             else:cont=f"({_ascii('isalnum','code',kind)}||code==95)"
             body=f"let mut chars={iterator};match chars.next(){{Some(code)if {start}=>chars.all(|code|{cont}),_=>false}}"
+        elif name=="isprintable":body=f"{iterator}.all(|code|native_{kind}_{name}_code(code))"
         else:body=f"!value.is_empty()&&{iterator}.all(|code|native_{kind}_{name}_code(code))"
         functions.append(f"fn native_{kind}_{name}(value:{input_type})->bool{{{body}}}")
     for kind,name in sorted(codes):

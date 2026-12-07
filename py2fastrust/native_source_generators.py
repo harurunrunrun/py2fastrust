@@ -357,7 +357,11 @@ def generate(emitter):
     emitter.owned_local_lists={};emitter.owned_matrices={};emitter.record_places={}
     from .native_source_generator_environments import prepare,frame_fields,factory_initialize,resume_initialize
     prepare(emitter)
-    builder=GeneratorBuilder(emitter);fields,initial=builder.declarations()
+    from .native_typed_continuations import Unproved
+    try:builder=GeneratorBuilder(emitter)
+    except Unproved as error:
+        raise ClassUnsupported(plan.node,'this source generator body needs a suspension-aware lowering for one of its statements ('+str(error)+')',proof='source generator continuation block')from None
+    fields,initial=builder.declarations()
     frame_fields(emitter,fields,initial)
     context=parameter(model,plan)
     if context:

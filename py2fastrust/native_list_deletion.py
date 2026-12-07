@@ -103,6 +103,10 @@ fn class_list_delete_item<T>(owner:&Rc<RefCell<Vec<T>>>,index:Option<i128>)->Res
  };
  drop(removed);Ok(())
 }
+'''
+
+# Slice deletion uses native_slice_indices, present only with frame slices.
+SLICE_RUNTIME = r'''
 fn class_list_delete_slice<T>(owner:&Rc<RefCell<Vec<T>>>,start:Option<i128>,stop:Option<i128>,step:Option<i128>)->Result<(),String>{
  let removed:Vec<T>={
   let mut target=owner.borrow_mut();
@@ -126,4 +130,5 @@ fn class_list_delete_slice<T>(owner:&Rc<RefCell<Vec<T>>>,start:Option<i128>,stop
 
 
 def runtime(model):
-    return RUNTIME if getattr(model, 'native_list_deletion_required', False) else ''
+    if not getattr(model, 'native_list_deletion_required', False):return ''
+    return RUNTIME + (SLICE_RUNTIME if getattr(model, 'native_frame_slices_required', False) else '')

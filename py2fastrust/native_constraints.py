@@ -303,6 +303,9 @@ class SemanticGraph:
             data=(None,tuple((item.name,item.asname) for item in node.names)) if isinstance(node,ast.Import) else (node.module,tuple((item.name,item.asname) for item in node.names))
             return Operation(site,"import",data=data)
         if isinstance(node,(ast.Pass,ast.Global,ast.Nonlocal)):return Operation(site,"pass",data=type(node).__name__)
+        if isinstance(node,ast.TypeAlias):
+            from .native_lazy_typing import inert_type_alias
+            if inert_type_alias(self.unit.tree if getattr(self,"unit",None)is not None else node,node):return Operation(site,"pass",data="TypeAlias")
         return Operation(site,"unknown")
 
     def block(self,statements):return tuple(self.statement(node) for node in statements)

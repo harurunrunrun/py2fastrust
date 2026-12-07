@@ -11,6 +11,12 @@ def requires_frames(unit, analysis):
     from .native_types import alternatives, list_type, SharedListType
     from .native_key_types import DictType
     for node in ast.walk(unit.tree):
+        if isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Mult):
+            # In-place list repetition (list.__imul__) is lowered on frames only.
+            if any(any(list_type(kind) for kind in alternatives(facts.expressions.get(unit.ordinal(node.target))))
+                   for facts in analysis.scopes.values()):
+                return True
+            continue
         if not isinstance(node, ast.AugAssign) or not isinstance(node.op, ast.Add):
             continue
         for facts in analysis.scopes.values():
