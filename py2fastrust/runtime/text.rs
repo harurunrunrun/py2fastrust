@@ -7222,19 +7222,34 @@ impl TextFormatSpec {
             Ok(value)
         };
         let width = number(&mut at)?.unwrap_or(0);
+        let both_groups = |first: Option<char>, next: Option<&char>| {
+            first.is_some_and(|first| next.is_some_and(|next| ",_".contains(*next) && *next != first))
+        };
         let integer_group = chars.get(at).copied().filter(|value| ",_".contains(*value));
         if integer_group.is_some() { at += 1; }
+        if both_groups(integer_group, chars.get(at)) { return Err(pyerr("ValueError", "Cannot specify both ',' and '_'.")); }
         let mut precision = None;
         let mut fractional_group = None;
         if chars.get(at) == Some(&'.') {
             at += 1; precision = number(&mut at)?;
             fractional_group = chars.get(at).copied().filter(|value| ",_".contains(*value));
             if fractional_group.is_some() { at += 1; }
+            if both_groups(fractional_group, chars.get(at)) { return Err(pyerr("ValueError", "Cannot specify both ',' and '_'.")); }
             if precision.is_none() && fractional_group.is_none() { return Err(pyerr("ValueError", "Format specifier missing precision")); }
         }
         let presentation = chars.get(at).copied();
         if presentation.is_some() { at += 1; }
         if at != chars.len() { return Err(pyerr("ValueError", format!("Invalid format specifier '{source}'"))); }
+        // Generic grouping validation precedes every type-specific check (formatter_unicode.c).
+        if let Some(group) = integer_group {
+            let kind = presentation.unwrap_or('\0');
+            if !("deEfFgG%\0".contains(kind) || (group == '_' && "boxX".contains(kind))) {
+                return Err(pyerr("ValueError", format!("Cannot specify '{group}' with '{kind}'.")));
+            }
+        }
+        if let Some(group) = fractional_group.filter(|_| presentation == Some('n')) {
+            return Err(pyerr("ValueError", format!("Cannot specify '{group}' with 'n'.")));
+        }
         Ok(Self { fill, align, sign, negative_zero, alternate, width, integer_group, precision, fractional_group, presentation })
     }
 }
@@ -7277,8 +7292,8 @@ fn text_format_exponent(source: &str, uppercase: bool) -> String {
 
 fn text_format_float(value: f64, options: &TextFormatSpec) -> PyResult<String> {
     let ty = options.presentation;
-    if ty.is_some_and(|value| !"eEfFgGn%".contains(value)) { return Err(pyerr("ValueError", format!("Unknown format code '{}' for object of type 'float'", ty.unwrap()))); }
-    if ty == Some('n') && (options.integer_group.is_some() || options.fractional_group.is_some()) { return Err(pyerr("ValueError", "Cannot specify grouping with 'n'")); }
+    if ty.is_some_and(|value| !"eEfFgGn%".contains(value)) { return Err(pyerr("ValueError", format!("Unknown format code '{}' for object of type 'float'", {let code=ty.unwrap();(if (33..128).contains(&(code as u32)){code.to_string()}else{format!("\\x{:x}",code as u32)})}))); }
+    if let Some(group) = options.integer_group.or(options.fractional_group).filter(|_| ty == Some('n')) { return Err(pyerr("ValueError", format!("Cannot specify '{group}' with 'n'."))); }
     let uppercase = matches!(ty, Some('E' | 'F' | 'G'));
     let magnitude = if ty == Some('%') { value.abs() * 100.0 } else { value.abs() };
     let mut body = if magnitude.is_nan() { "nan".into() }
@@ -7356,7 +7371,7 @@ impl Runtime {
             Value::Str(value) => Some((|| {
                 let options = TextFormatSpec::parse(specification, false)?;
                 if options.presentation.is_some_and(|value| value != 's') { return Err(pyerr("ValueError", "Unknown format code for object of type 'str'")); }
-                if options.sign.is_some() || options.negative_zero || options.alternate || options.integer_group.is_some() || options.fractional_group.is_some() || options.align == '=' { return Err(pyerr("ValueError", "Invalid format specifier for string")); }
+                if options.sign.is_some() || options.negative_zero || options.alternate || options.integer_group.is_some() || options.align == '=' { return Err(pyerr("ValueError", "Invalid format specifier for string")); }
                 let value = if let Some(precision) = options.precision { value.chars().take(precision).collect() } else { value };
                 text_format_pad(value.to_string(), &options, 0)
             })()),

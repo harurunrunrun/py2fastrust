@@ -103,7 +103,23 @@ class Deques:
         kinds=alternatives(shape(receiver))
         if not kinds or not all(isinstance(kind,DequeType)for kind in kinds):return None
         name=node.func.attr
-        if name not in METHODS:raise ClassUnsupported(node,'deque.'+name+' needs its shared deque operation/cursor adapter; this typed frame slice implements append, appendleft, pop, popleft, clear, copy, extend, extendleft, reverse, rotate, count, index (without start/stop), remove and insert',proof='registered deque method protocol')
+        if name not in METHODS and name!='__init__':raise ClassUnsupported(node,'deque.'+name+' needs its shared deque operation/cursor adapter; this typed frame slice implements append, appendleft, pop, popleft, clear, copy, extend, extendleft, reverse, rotate, count, index (without start/stop), remove and insert',proof='registered deque method protocol')
+        if name=='__init__':
+            # deque_init on an existing deque: new maxlen, cleared contents, then extend.
+            binding=self._binding(node,CONSTRUCTOR,normalize_call(node))
+            site=DequeSite(receiver,name,binding)
+            values=iter(arguments+[value for _,value in keywords])
+            bound=binding.capture(lambda expression,parameter:next(values),defaults={'iterable':None,'maxlen':Cell('none')}).by_name
+            for kind in alternatives(shape(bound['maxlen'])):
+                if kind not in {'none','int','bool','int_bool'}:
+                    raise ClassUnsupported(node,'deque maxlen needs this value\'s __index__ protocol; that index conversion adapter is not implemented',types=(('maxlen',kind),),proof='deque maximum length index conversion')
+            if bound['iterable']is not None:
+                source=bound['iterable']
+                site.source_type=self.model.iterators.source(plan,node,source,environment=environment)
+                item=self.model.iterators.demand(plan,node,Cell(site.source_type),environment)
+                for kind in kinds:self._contribute(kind.record.element,item,node)
+            self.sites[(plan.index,id(node))]=site
+            return self.model.cell(plan,node,'none')
         parameters=METHODS[name];binding=self._binding(node,FunctionSignature.declaration(parameters,positional_only=parameters,default_names=('n',)if name=='rotate'else()),normalize_call(node))
         site=DequeSite(receiver,name,binding)
         if name in {'extend','extendleft'}:
@@ -222,8 +238,16 @@ class Deques:
         for value in normalize_call(node).evaluation_order:
             setup,item=emitter.capture(emitter.expression(value.expression));before+=setup;arguments.append(item)
         wanted=emitter.kind(node)
+        if site.name=='__init__':
+            values=iter(arguments)
+            bound=site.binding.capture(lambda expression,parameter:next(values),defaults={'iterable':None,'maxlen':Expression('()','none')}).by_name
+            limit=emitter.fresh();before+='let '+limit+'='+self._maxlen(emitter,node,bound['maxlen'])+';'
         def leaf(kind,text):
             owner,read=emitter.fresh(),emitter.fresh();prefix='let '+owner+'=('+text+').clone();'
+            if site.name=='__init__':
+                code='{let mut state='+owner+'.borrow_mut();state.maxlen='+limit+';state.clear();}'
+                if bound['iterable']is not None:code+=self._consume(emitter,node,Expression(owner,kind),bound['iterable'],site,extending=True)
+                return '{'+prefix+code+'()}'
             if site.name in {'extend','extendleft'}:
                 return '{'+prefix+self._consume(emitter,node,Expression(owner,kind),arguments[0],site,left=site.name=='extendleft',extending=True)+'()}'
             if site.name in {'append','appendleft'}:

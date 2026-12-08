@@ -424,7 +424,7 @@ class ClassNamespaces:
             index=self.model.namespace.index(member.key)
             removed=emitter.fresh()
             code=(f'{{let {removed}={{{module}.borrow_mut().value_{index}.take()}};'
-                  +f'if {removed}.is_some(){{drop({removed});Ok(())}}else{{Err({_string(message)}.to_owned())}}}}')
+                  +f'if {removed}.is_some(){{{{let _released={removed};}}Ok(())}}else{{Err({_string(message)}.to_owned())}}}}')
             return emitter.at(code,node)
         if isinstance(node,ast.Name):code=remove(None,None)
         else:code=project(receiver.kind,receiver.code,remove)if union_kind(receiver.kind)else remove(receiver.kind,receiver.code)
@@ -574,9 +574,14 @@ def requires_namespaces(program):
         parents={id(child):parent for parent in executable_nodes(unit.tree)for child in ast.iter_child_nodes(parent)}
         for owner in classes:
             from .native_class_operators import SUPPORTED_SLOTS
-            if any(isinstance(member,ast.FunctionDef)and member.name in SUPPORTED_SLOTS|{'__call__','__copy__'}for member in owner.body):return True
+            if any(isinstance(member,ast.FunctionDef)and member.name in SUPPORTED_SLOTS|{'__call__','__copy__','__bytes__','__next__','__int__','__float__','__complex__','__abs__','__round__','__ceil__','__floor__','__trunc__'}for member in owner.body):return True
             if owner.bases or owner.keywords or owner.decorator_list:return True
             if any(isinstance(node,(ast.ClassDef,ast.Assign,ast.AugAssign,ast.Delete))or isinstance(node,ast.AnnAssign)and node.value is not None or isinstance(node,ast.FunctionDef)and node.decorator_list for node in owner.body):return True
+        if classes and any(isinstance(node,ast.Call)and isinstance(node.func,ast.Name)and node.func.id=='print'
+                           and any(keyword.arg=='file'and not isinstance(keyword.value,(ast.Attribute,ast.Constant))for keyword in node.keywords)
+                           for node in executable_nodes(unit.tree)):
+            # print(file=writer) may dispatch to a source write/flush method.
+            return True
         method_names={member.name for owner in classes for member in owner.body
                       if isinstance(member,ast.FunctionDef)and not member.decorator_list
                       and not ClassNamespaces.special_name(member.name)}

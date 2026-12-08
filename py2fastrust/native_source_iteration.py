@@ -52,6 +52,8 @@ def analyze(registry,plan,node,value,environment):
     if returned is None:
         if not model.final:raise AnalysisPending()
         raise ClassUnsupported(node,'source __iter__ return storage is unresolved after source-method analysis',proof='resolved source __iter__ cursor')
+    if _next_protocol(model,returned):
+        return _next_record(registry,plan,node,kind,returned,environment).kind
     if not(iterator_kind(returned)or members(registry,returned)):
         raise ClassUnsupported(node,'source __iter__ must return a registered native iterator; this return value needs noniterator TypeError handling or an unimplemented user __next__ protocol',types=(('__iter__ return',returned),),proof='registered source __iter__ result protocol')
     return returned
@@ -73,4 +75,71 @@ def construct(registry,emitter,node,source):
     before,function=emitter.capture(function);setup+=before
     result=emit_values(emitter,node,site.callback,function,[owner],[],shape(site.callback.result),
         captured_class_context=CapturedClassContext(site.member,context))
+    record=registry.sites.get((emitter.plan.index,id(node),'source_next',source.kind))
+    if record is not None and _next_protocol(registry.model,result.kind):
+        # The __iter__ result drives a typed pull state that calls its __next__.
+        record.emitted=True
+        return Expression('{'+setup+'Rc::new(RefCell::new(ClassIteratorState_'+str(record.index)+'{source:'+result.code+'}))}',record.kind)
     return Expression('{'+setup+result.code+'}',result.kind)
+
+
+def _next_protocol(model,kind):
+    from .native_instance_calls import defines_slot
+    return defines_slot(model,kind,'__next__')
+
+
+def _next_record(registry,plan,node,owner_kind,instance_kind,environment):
+    """Iteration over an __iter__ result that defines __next__ (StopIteration ends it)."""
+    from .native_classes import ClassUnsupported
+    from .native_instance_calls import slot_member
+    from .native_aot_callables import analyze_values
+    from .native_iterator_hints import ABSENT
+    model=registry.model
+    record=registry._record(plan,node,'source_next',owner_kind)
+    record.adapter=SourceNextState;record.instance_kind=instance_kind;record.hint_protocol=ABSENT
+    if environment is not None:
+        member=slot_member(model,instance_kind,'__next__',node)
+        callback=analyze_values(model.callable_cells,plan,node,member.function_cell,CallArguments((Argument(node),),()),
+                                [model.cell_for_kind(instance_kind)],[],environment,identity=('source_next_protocol',instance_kind))
+        record.next_site=IterationSite(member,callback)
+        registry._contribute(record.element,callback.result,node)
+    elif getattr(record,'next_site',None)is None:
+        raise ClassUnsupported(node,'source __next__ iteration needs its original analyzed call site',proof='source __next__ protocol site')
+    return record
+
+
+class SourceNextState:
+    @staticmethod
+    def owned(record):return (record.instance_kind,)
+
+    @staticmethod
+    def demand(registry,plan,node,record,environment,active):return record.element
+
+    @staticmethod
+    def may_call(registry,record,seen):return True
+
+    @staticmethod
+    def fields(emitter,record):return 'source:'+emitter.rust_type(record.instance_kind)
+
+    @staticmethod
+    def pull(registry,emitter,node,value,active):
+        from .native_classes import Expression,shape
+        from .native_module_linking import ClassReferenceType
+        from .native_class_binding_contexts import CapturedClassContext
+        from .native_aot_callables import emit_values
+        from .native_class_calls import body_synchronous
+        record=value.kind.record;site=record.next_site;kind=shape(record.element)
+        instance,reference,outcome,error=(emitter.fresh()for _ in range(4))
+        setup='let '+instance+'={'+value.code+'.borrow().source.clone()};let '+reference+'={'+instance+'.borrow().class_definition.clone()};'
+        context=Expression(reference,ClassReferenceType(site.member.owner.index))
+        before,function=emitter.capture(registry.model.class_namespaces.emit_get(emitter,node,context,site.member))
+        result=emit_values(emitter,node,site.callback,function,[Expression(instance+'.clone()',record.instance_kind)],[],kind,
+                           captured_class_context=CapturedClassContext(site.member,context))
+        flow='ClassResult<'+emitter.rust_type(kind)+'>'
+        body='Ok('+result.code+')'
+        call=('(||->'+flow+'{'+body+'})()'if body_synchronous(emitter.model,emitter.plan)else'(async{'+body+'}).await')
+        # StopIteration from __next__ ends the iteration; other errors propagate.
+        code=('{'+setup+before+'let '+outcome+':'+flow+'='+call+';match '+outcome+'{Ok(value)=>Some(value),Err('+error+')=>'
+              'if '+error+'.message.split(\':\').next()==Some("StopIteration"){None}else{return Err('+error+')}}}')
+        return Expression(code,kind)
+

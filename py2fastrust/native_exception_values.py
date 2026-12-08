@@ -137,7 +137,7 @@ class Exceptions:
             validate_payload(self.model,TupleType(tuple(shape(value)for value in record.arguments)),
                              record.node,'An explicit exception argument tuple')
         retained=any(isinstance(kind,ExceptionValue)and kind.record.potentially_stored
-                     for value,_ in self.raises.values()for kind in alternatives(shape(value)))
+                     for site in self.raises.values()if site is not None for kind in alternatives(shape(site[0])))
         if retained and self.identity_sites:
             node=next(iter(self.identity_sites.values()))
             raise ClassUnsupported(node,'id() together with a raised stored exception can observe local objects retained by Python traceback frames; native exceptions retain typed arguments and logical traceback locations, but complete native frame-root retention is not implemented',proof='object identity and retained exception frame roots')
@@ -204,21 +204,45 @@ class Exceptions:
     def analyze_raise(self,plan,node,environment):
         from .native_classes import ClassUnsupported,shape
         from .native_types import alternatives
-        if node.cause is not None:
-            raise ClassUnsupported(node,'explicit exception causes require raise-from cause binding and suppression metadata; that source protocol is not implemented',proof='explicit exception cause protocol')
+        if node.cause is not None and node.exc is None:
+            raise ClassUnsupported(node,'a bare raise cannot take a cause',proof='raise statement syntax')
         if node.exc is None:
-            raise ClassUnsupported(node,'bare raise requires the current active exception object, including cleanup frames; that active-exception namespace is not implemented',proof='active exception object for bare raise')
+            # A bare raise lexically inside an except clause of the same function re-raises that
+            # clause's exception; elsewhere the active exception is dynamic and stays unsupported.
+            if id(node) in _handler_reraises(self.model):
+                self.raises[(plan.index,id(node))]=None
+                return
+            raise ClassUnsupported(node,'bare raise outside a lexically enclosing except clause requires the dynamic active exception object; that active-exception namespace is not implemented',proof='active exception object for bare raise')
         value=self.model.expression(plan,node.exc,environment)
         records={}
         for kind in alternatives(shape(value)):
             if isinstance(kind,ExceptionClass):records[kind]=self.construct(plan,node,kind,[],[])
         self.raises[(plan.index,id(node))]=(value,records)
+        if node.cause is not None:
+            # raise X from Y: Y is an exception class (instantiated), an instance or None (do_raise).
+            cause=self.model.expression(plan,node.cause,environment)
+            constructed={}
+            for kind in alternatives(shape(cause)):
+                if isinstance(kind,ExceptionClass):constructed[kind]=self.construct(plan,node.cause,kind,[],[])
+            if not hasattr(self,'causes'):self.causes={}
+            self.causes[(plan.index,id(node))]=(cause,constructed)
 
     def emit_raise(self,emitter,node):
         from .native_classes import Expression
         from .native_unions import project,union_kind
-        value,records=self.raises[(emitter.plan.index,id(node))]
+        site=self.raises[(emitter.plan.index,id(node))]
+        if site is None:
+            active=getattr(emitter,'active_exceptions',None)
+            assert active, 'bare raise outside an emitted except clause'
+            return '{return Err('+active[-1]+'.clone());}'
+        value,records=site
         before,current=emitter.capture(emitter.expression(node.exc))
+        cause_site=getattr(self,'causes',{}).get((emitter.plan.index,id(node)))
+        attach=''
+        if cause_site is not None:
+            setup,cause=emitter.capture(emitter.expression(node.cause))
+            before+=setup
+            attach=self._cause(emitter,node,cause,cause_site[1])
         def branch(kind,code):
             setup=''
             if isinstance(kind,ExceptionClass):
@@ -229,8 +253,31 @@ class Exceptions:
             else:
                 return '{'+emitter.at('Err::<(),String>("TypeError: exceptions must derive from BaseException".to_owned())',node)+';}'
             error=emitter.fresh()
+            if attach:
+                return '{'+setup+f'let mut {error}=class_exception_raise({item.code}.payload.clone(),{item.code}.trace.clone(),{node.lineno},{emitter.location_code()});'+attach.replace('__ERROR__',error)+f'return Err({error});'+'}'
             return '{'+setup+f'let {error}=class_exception_raise({item.code}.payload.clone(),{item.code}.trace.clone(),{node.lineno},{emitter.location_code()});return Err({error});'+'}'
         return before+(project(current.kind,current.code,branch)if union_kind(current.kind)else branch(current.kind,current.code))+';'
+
+    def _cause(self,emitter,node,cause,constructed):
+        """Statements setting __cause__ (and __suppress_context__) on the raised error named __ERROR__."""
+        from .native_classes import Expression
+        from .native_unions import project,union_kind
+        location=emitter.location_code()
+        def error_of(item):
+            held,snapshot,made=emitter.fresh(),emitter.fresh(),emitter.fresh()
+            return ('{let '+held+'=('+item+').trace.clone();let '+snapshot+'={'+held+'.borrow().clone()};match '+snapshot+'{Some(mut '+made+')=>{'+made+'.origin=Some('+held+');'+made+'},'
+                    'None=>{let mut '+made+'=native_error(String::new(),'+str(node.lineno)+','+location+');'+made+'.frames.clear();'+made+'.origin_visible=false;'
+                    +made+'.exception_kind=Some(('+item+').payload.class_kind());'+made+'.message=('+item+').payload.class_message();'+made+'.payload=Some(('+item+').payload.clone());'
+                    +made+'.origin=Some('+held+');'+made+'}}}')
+        def branch(kind,code):
+            if kind=='none':return 'None'
+            if isinstance(kind,ExceptionClass):
+                setup,item=emitter.capture(self.emit_construct(emitter,node.cause,constructed[kind],[],[],ExceptionValue(constructed[kind])))
+                return '{'+setup+'Some(Box::new('+error_of(item.code)+'))}'
+            if isinstance(kind,ExceptionValue):return 'Some(Box::new('+error_of('('+code+')')+'))'
+            return emitter.at('Err::<Option<Box<NativeError>>,String>("TypeError: exception causes must derive from BaseException".to_owned())',node)
+        value=project(cause.kind,cause.code,branch)if union_kind(cause.kind)else branch(cause.kind,cause.code)
+        return '__ERROR__.cause='+value+';__ERROR__.suppress_context=true;class_exception_sync(&__ERROR__);'
 
     def payloads(self,emitter):
         from .native_classes import Expression,shape
@@ -276,3 +323,22 @@ def comparison(operator,left,right):
     if left.kind==right.kind:
         same='true'if isinstance(left.kind,ExceptionClass)else'Rc::ptr_eq(&'+left.code+',&'+right.code+')'
     return '!('+same+')'if isinstance(operator,(ast.IsNot,ast.NotEq))else same
+
+
+def _handler_reraises(model):
+    """ids of bare raise statements lexically inside an except clause, not crossing nested scopes."""
+    cached=getattr(model,'native_handler_reraises',None)
+    if cached is not None:return cached
+    found=set()
+    scopes=(ast.FunctionDef,ast.AsyncFunctionDef,ast.Lambda,ast.ClassDef)
+    def visit(node):
+        if isinstance(node,ast.Raise)and node.exc is None:found.add(id(node))
+        if isinstance(node,scopes):return
+        for child in ast.iter_child_nodes(node):visit(child)
+    tree=getattr(getattr(model,'unit',None),'tree',None)
+    if tree is not None:
+        for node in ast.walk(tree):
+            if isinstance(node,ast.ExceptHandler):
+                for statement in node.body:visit(statement)
+    model.native_handler_reraises=found
+    return found

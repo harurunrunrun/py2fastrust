@@ -24,7 +24,7 @@ def bind(positional,keywords):
     count=len(positional)+len(keywords)
     if count>3:return None,f'TypeError: reduce() takes at most 3 arguments ({count} given)'
     for key,_ in keywords:
-        if key!='initial':return None,f"TypeError: reduce() got an unexpected keyword argument '{key}'"
+        if key!='initial':return None,_unexpected_keyword(key)
     initial=positional[2]if len(positional)==3 else dict(keywords).get('initial')
     return (positional[0],positional[1],initial),None
 
@@ -167,3 +167,13 @@ def _narrow(emitter,node,value,wanted):
         if kind not in allowed:return 'unreachable!("fold result violates proved callback cardinality")'
         return emitter.coerce(Expression('('+code+').clone()',kind),wanted,node)
     return '{'+before+(project(value.kind,value.code,branch)if union_kind(value.kind)else branch(value.kind,value.code))+'}'
+
+
+def _unexpected_keyword(key):
+    """The converting CPython's own reduce() binding message (it may add a "Did you mean" hint)."""
+    import functools
+    try:
+        functools.reduce(lambda left, right: left, (), **{key: None})
+    except TypeError as error:
+        return 'TypeError: ' + str(error)
+    return f"TypeError: reduce() got an unexpected keyword argument '{key}'"

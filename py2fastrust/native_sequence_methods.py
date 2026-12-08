@@ -85,8 +85,14 @@ def lower(g,storage,method,bound,node,environment,*,sort_key=None):
             equal=_equal(g,_Expression(f"(*{item})",element,owned=False),needle)
         if name=="count":code=f"native_sequence_count({storage.read},|{item}|{equal})"
         else:
+            # list.index converts explicit bounds with _PyEval_SliceIndexNotNone: None raises TypeError.
+            none_bound=next((bound[key]for key in("start","stop")if key in bound and bound[key].kind=="none"),None)
+            if none_bound is not None:
+                failure=g.at('Err::<usize,String>("TypeError: slice indices must be integers or have an __index__ method".to_owned())',node)
+                code=f"{{let _={none_bound.code};{failure}}}"
+                return _Expression(f"({code}) as NativeInt" if g.bits else f"Int::from_i128(({code}) as i128)","int")
             start=_bound(g,bound.get("start"),"0_i128")
-            stop="None" if "stop"not in bound or bound["stop"].kind=="none" else f"Some({_bound(g,bound['stop'],None)})"
+            stop="None" if "stop"not in bound else f"Some({_bound(g,bound['stop'],None)})"
             code=g.at(f"native_sequence_index({storage.read},{start},{stop},|{item}|{equal})",node)
         code=f"({code}) as NativeInt" if g.bits else f"Int::from_i128(({code}) as i128)"
     elif name=="sort":

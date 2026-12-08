@@ -63,12 +63,26 @@ def _format_string(node):
     return isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and isinstance(node.left, ast.Constant) and isinstance(node.left.value, str)
 
 
+def _format_bytes(node):
+    """An ASCII bytes template whose directives are all numeric (bytes_format shares their text)."""
+    if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod) and isinstance(node.left, ast.Constant) and isinstance(node.left.value, bytes)):
+        return False
+    if any(byte >= 128 for byte in node.left.value):return False
+    pieces, reason = parse(node.left.value.decode('ascii'))
+    return pieces is not None and all(piece['type'] in INTEGER | REAL for piece in pieces if isinstance(piece, dict))
+
+
 def requires_frames(unit):
-    return any(_format_string(node) for node in ast.walk(unit.tree))
+    return any(_format_string(node) or _format_bytes(node) for node in ast.walk(unit.tree))
 
 
 def analyze(model, plan, node, operator, left, right, identity):
     from .native_classes import ClassUnsupported, shape
+    if _format_bytes(node):
+        kind = shape(right)
+        if kind is None:
+            return model.cell(plan, node, identity=identity) if not model.final else None
+        return model.cell(plan, node, 'bytes', identity=identity)
     if not _format_string(node):
         return None
     pieces, reason = parse(node.left.value)
@@ -110,7 +124,13 @@ def _directive(emitter, node, directive, value):
         operation = 'Int::from_f64' if emitter.model.integer == 'bigint' else 'native_float_integer'
         value = Expression(emitter.at(f'{operation}({emitter.scalar(value).code})', node), 'int')
     if kind in REAL and tag != 'float':
-        value = Expression(emitter.coerce(value, 'float', node), 'float')
+        # PyNumber_Float on an int operand (formatfloat): huge values raise float()'s OverflowError.
+        number = emitter.number(value)
+        if emitter.model.integer == 'bigint':
+            converted = emitter.at('(' + number + ').ratio(&Int::exact_small(1)).map_err(|_|"OverflowError: int too large to convert to float".to_owned())', node)
+        else:
+            converted = '((' + number + ') as f64)'
+        value = Expression(converted, 'float')
     if kind in INTEGER and directive['precision'] is not None:
         return _integer_precision(emitter, node, directive, value)
     return format_value(emitter, node, value, literal)
@@ -174,12 +194,34 @@ def _character(emitter, node, value, tag):
                       + f'match char::from_u32({point} as u32){{Some({character})=>NativeText::from({character}.to_string()),None=>{surrogate}}}}}}}', 'str')
 
 
+def _subscriptable(emitter, kind):
+    from .native_classes import domain
+    tag = domain(kind)
+    if tag in {'dict', 'list', 'bytes', 'bytearray', 'array', 'range', 'globals_dict'}:
+        return True
+    if tag == 'object':
+        owner = emitter.model.classes.get(kind.name)
+        return owner is not None and '__getitem__' in owner.methods
+    return False
+
+
 def emit(emitter, operator, left, right, node, wanted):
     from .native_classes import Expression
-    from .native_types import TupleType
+    if _format_bytes(node):
+        # The numeric directives produce ASCII text; bytes_format reports its own leftover message.
+        text = _emit(emitter, operator, left, right, node, 'str', node.left.value.decode('ascii'), 'bytes')
+        held = emitter.fresh()
+        code = '{let ' + held + '=' + text.code + ';' + held + '.as_str().as_bytes().to_vec()}'
+        return Expression(emitter.coerce(Expression(code, 'bytes'), wanted, node), wanted)
     if not _format_string(node):
         return None
-    pieces, _ = parse(node.left.value)
+    return _emit(emitter, operator, left, right, node, wanted, node.left.value, 'string')
+
+
+def _emit(emitter, operator, left, right, node, wanted, template, label):
+    from .native_classes import Expression
+    from .native_types import TupleType
+    pieces, _ = parse(template)
     directives = [piece for piece in pieces if isinstance(piece, dict)]
     from .native import _string
     from .native_types import tuple_field
@@ -199,9 +241,14 @@ def emit(emitter, operator, left, right, node, wanted):
         values = [Expression('{if ' + holder.code + '.len()<=' + str(index) + '{' + missing + ';}' + holder.code + '.as_slice()[' + str(index) + '].clone()}', right.kind.element)
                   for index in range(count)]
         extra = ('if ' + holder.code + '.len()>' + str(count) + '{'
-                 + emitter.at('Err::<(),String>("TypeError: not all arguments converted during string formatting".to_owned())', node) + ';}')
+                 + emitter.at('Err::<(),String>("TypeError: not all arguments converted during ' + label + ' formatting".to_owned())', node) + ';}')
     elif isinstance(right.kind, TupleType):
         values = [Expression(tuple_field(holder.code, index) + '.clone()', field) for index, field in enumerate(right.kind.fields)]
+        extra = ''
+    elif not directives and _subscriptable(emitter, right.kind):
+        # PyUnicode_Format treats any operand with mp_subscript (other than tuple/str) as a mapping,
+        # so a template without conversions accepts it without the leftover-argument error.
+        values = []
         extra = ''
     else:
         values = [holder]
@@ -209,7 +256,7 @@ def emit(emitter, operator, left, right, node, wanted):
     if len(values) < len(directives):
         return Expression(emitter.at(f'Err::<{emitter.rust_type(wanted)},String>("TypeError: not enough arguments for format string".to_owned())', node), wanted)
     if len(values) > len(directives):
-        return Expression(emitter.at(f'Err::<{emitter.rust_type(wanted)},String>("TypeError: not all arguments converted during string formatting".to_owned())', node), wanted)
+        return Expression(emitter.at(f'Err::<{emitter.rust_type(wanted)},String>("TypeError: not all arguments converted during {label} formatting".to_owned())', node), wanted)
     result = emitter.fresh()
     parts = [setup, f'let mut {result}=String::new();']
     remaining = iter(values)

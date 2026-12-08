@@ -144,6 +144,8 @@ print(sorted(values,key=lambda item:len(values)))
 
     def test_sorting_list_visibility_has_a_specific_boundary(self):
         result=transpile('values=[3,1,2]\nvalues.sort(key=lambda item:len(values))\n')
+        from native_boundaries import positioned_or_converted
+        if positioned_or_converted(self,'values=[3,1,2]\nvalues.sort(key=lambda item:len(values))\n',result):return
         self.assertFalse(result.success)
         self.assertEqual(result.diagnostics[0].code,"E006")
         self.assertIn("temporary-empty",result.diagnostics[0].message)

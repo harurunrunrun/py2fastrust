@@ -184,8 +184,8 @@ def emit_hint(emitter,node,value,consumer):
         body='Ok::<usize,NativeError>('+size+')'
         call=('(||->ClassResult<usize>{'+body+'})()'if entry_result(model,emitter.plan)else'(async{'+body+'}).await')
         typed=model.exceptions.used
-        suppress='error.message=="TypeError"||error.message.starts_with("TypeError:")'
-        if typed:suppress='error.exception_kind==Some(ClassExceptionKind::TypeError)||('+suppress+')'
+        # PyObject_LengthHint swallows TypeError and every subclass, including source subclasses.
+        suppress=_suppressed(model,('TypeError',))
         # A swallowed internal hint call never adds this outer Python frame to
         # a retained exception object. Keep actual callback frames intact.
         frame='('+str(node.lineno)+','+emitter.location_code()+')'
@@ -204,8 +204,7 @@ def emit_optional_length(emitter,node,value,*,identity):
     body='Ok::<usize,NativeError>('+size+')'
     call=('(||->ClassResult<usize>{'+body+'})()'if entry_result(model,emitter.plan)else'(async{'+body+'}).await')
     typed=model.exceptions.used
-    suppress='error.message=="TypeError"||error.message.starts_with("TypeError:")||error.message=="AttributeError"||error.message.starts_with("AttributeError:")'
-    if typed:suppress='error.exception_kind==Some(ClassExceptionKind::TypeError)||('+suppress+')'
+    suppress=_suppressed(model,('TypeError','AttributeError'))
     frame='('+str(node.lineno)+','+emitter.location_code()+')'
     clean='if error.frames.last()==Some(&'+frame+'){error.frames.pop();}'
     if typed:clean+='class_exception_sync(&error);'
@@ -261,3 +260,12 @@ def runtime(model):
             'if '+negative+'{return Err("ValueError: __len__() should return >= 0".to_owned());}'
             'let length=('+wide+').and_then(|value|isize::try_from(value).ok()).ok_or_else(||"OverflowError: cannot fit \'int\' into an index-sized integer".to_owned())?;'
             'Ok(length as usize)}')+reserve
+
+
+def _suppressed(model,bases):
+    """Rust test: the error's class is one of ``bases`` or a (builtin or source) subclass of them."""
+    from .native_exception_handlers import covered_names
+    from .native_user_exceptions import covered
+    names=set()
+    for base in bases:names|=set(covered(model,covered_names(base)))
+    return 'matches!(error.message.split(\':\').next().unwrap_or(""),'+'|'.join('"'+name+'"'for name in sorted(names))+')'

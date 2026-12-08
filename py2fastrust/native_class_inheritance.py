@@ -143,6 +143,11 @@ def _super_site(model, plan, node):
     if not (isinstance(function, ast.Attribute) and isinstance(function.value, ast.Call)
             and isinstance(function.value.func, ast.Name) and function.value.func.id == 'super'):return None
     if model.resolved_name(plan, function.value.func) != 'super':return None
+    # A local, enclosing or rebound global ``super`` shadows the builtin.
+    lexical = getattr(model, 'lexical', None)
+    if ('super' in plan.declared or 'super' in getattr(model, 'global_written_names', ())
+            or lexical is not None and (lexical.field_for(function.value.func) is not None or lexical.function_for(function.value.func) is not None)):
+        return None
     call = function.value
     owner = plan.owner
     registry = getattr(model, 'class_namespaces', None)

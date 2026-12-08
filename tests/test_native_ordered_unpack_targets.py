@@ -139,6 +139,8 @@ class OrderedUnpackDiagnostics(unittest.TestCase):
         source='values={0:1}\nvalues[0],other=2,3\nprint(values,other)\n'
         for integer in ('i64','i128','bigint'):
             result=transpile(source,TranspileOptions(integer=integer,filename='targets.py'))
+            from native_boundaries import positioned_or_converted
+            if positioned_or_converted(self,source,result):return
             self.assertFalse(result.success)
             message=' '.join(str(item)for item in result.diagnostics)
             self.assertIn('indexed/attribute unpacking',message)

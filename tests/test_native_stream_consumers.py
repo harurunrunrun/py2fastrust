@@ -116,6 +116,8 @@ print(a,b)
         converted_or_positioned(self,"a,b=map(int,input().split(unknown=1))",inputs=("1 2\n",))
         for source in ("print(input(prompt='x'))", "print(sum(range()))", "values=[1]\nvalues.sort(unknown=True)"):
             result=transpile(source)
+            from native_boundaries import positioned_or_converted
+            if positioned_or_converted(self,source,result):continue
             self.assertFalse(result.success)
             self.assertEqual(result.diagnostics[0].code,"E006")
             self.assertGreater(result.diagnostics[0].line,0)

@@ -266,7 +266,8 @@ class Registry:
             for condition in expression.node.generators[0].ifs:
                 before,test=emitter.capture(emitter.condition(condition));body+=before+'if !('+emitter.truth(test,condition)+'){continue;}'
             result=emitter.expression(expression.node.elt)
-            body+='return Ok(Some('+emitter.coerce(result,shape(expression.iterator.element),expression.node.elt)+'));}'
+            from .native_statement_lifetimes import unbraced_expression
+            body+='return Ok(Some('+unbraced_expression(emitter.coerce(result,shape(expression.iterator.element),expression.node.elt))+'));}'
         layout='struct ClassRetainedExpressionFrame_'+i+'{'+','.join(fields)+'}'
         if not body:return layout
         return layout+'\nfn class_retained_expression_resume_'+i+'(frame:&mut ClassRetainedExpressionFrame_'+i+')->ClassResult<Option<'+emitter.rust_type(shape(expression.iterator.element))+'>>{let class_scope=frame.scope.clone();'+body+'}'

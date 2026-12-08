@@ -21,11 +21,11 @@ def runtime(source,model):
         close=tokens[pairs[index+1]];prefix=''if source[:close.start].rstrip().endswith(',')else','
         declaration=index and tokens[index-1].text=='struct'
         if declaration:
-            fields='exception_kind:Option<ClassExceptionKind>,payload:Option<Rc<dyn ClassExceptionPayload>>,origin:Option<Rc<RefCell<Option<NativeError>>>>,cause:Option<Box<NativeError>>,origin_visible:bool'
+            fields='exception_kind:Option<ClassExceptionKind>,payload:Option<Rc<dyn ClassExceptionPayload>>,origin:Option<Rc<RefCell<Option<NativeError>>>>,cause:Option<Box<NativeError>>,origin_visible:bool,suppress_context:bool'
             if not has_context:fields+=',context:Option<Box<NativeError>>'
             declarations+=1
         else:
-            fields='exception_kind:None,payload:None,origin:None,cause:None,origin_visible:true'
+            fields='exception_kind:None,payload:None,origin:None,cause:None,origin_visible:true,suppress_context:false'
             if not has_context:fields+=',context:None'
             constructors+=1
         edits.append((close.start,close.start,prefix+fields))
@@ -97,6 +97,10 @@ fn class_exception_raise(payload:Rc<dyn ClassExceptionPayload>,origin:Rc<RefCell
 fn class_exception_same_origin(left:&NativeError,right:&NativeError)->bool{
  match(&left.origin,&right.origin){(Some(left),Some(right))=>Rc::ptr_eq(left,right),_=>false}
 }
+// A bare raise re-raises a copy of the caught error: it must not become its own context.
+fn class_exception_same_error(left:&NativeError,right:&NativeError)->bool{
+ class_exception_same_origin(left,right)||(left.origin.is_none()&&right.origin.is_none()&&left.message==right.message&&left.line==right.line&&left.frames==right.frames)
+}
 fn class_exception_attach_context(error:&mut NativeError,previous:NativeError){
  if class_exception_same_origin(error,&previous){return;}
  let mut current=class_exception_current(&previous);let mut path=Vec::<NativeError>::new();
@@ -121,7 +125,7 @@ fn class_exception_render_inner(error:&NativeError,seen:&mut std::collections::H
  if let Some(origin)=&error.origin{if !seen.insert(Rc::as_ptr(origin)as usize){return false;}}
  if let Some(cause)=&error.cause{
   if class_exception_render_inner(cause,seen){eprintln!("\nThe above exception was the direct cause of the following exception:\n");}
- }else if let Some(context)=&error.context{
+ }else if let Some(context)=error.context.as_ref().filter(|_|!error.suppress_context){
   if class_exception_render_inner(context,seen){eprintln!("\nDuring handling of the above exception, another exception occurred:\n");}
  }
  if error.origin_visible||!error.frames.is_empty(){

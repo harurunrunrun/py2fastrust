@@ -120,13 +120,9 @@ class NativeLengthBindingTests(unittest.TestCase):
     def test_invalid_bindings_and_unproved_view_protocols_are_explicit(self):
         # The missing list.keys attribute now converts (AttributeError) and must match CPython.
         converted_or_positioned(self,"print(len([1].keys()))\n")
+        # Invalid len() bindings now raise CPython's TypeError at run time.
         for source in ("print(len())\n","print(len([1],[2]))\n","print(len(obj=[1]))\n"):
-            with self.subTest(source=source):
-                result=transpile(source,TranspileOptions(filename="bad-length.py"))
-                self.assertFalse(result.success)
-                self.assertIsNone(result.rust_source)
-                self.assertEqual(result.diagnostics[0].code,"E006")
-                self.assertIn("len",result.diagnostics[0].message)
+            converted_or_positioned(self,source)
 
 
 if __name__=="__main__":unittest.main()

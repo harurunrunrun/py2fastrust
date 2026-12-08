@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from .native_types import EMPTY,EmptyType
 
 
-NAMES=frozenset({'repeat','chain','islice','pairwise','accumulate','product','combinations','permutations','combinations_with_replacement','count','starmap','groupby','zip_longest','filterfalse'})
+NAMES=frozenset({'repeat','chain','islice','pairwise','cycle','accumulate','product','combinations','permutations','combinations_with_replacement','count','starmap','groupby','zip_longest','filterfalse'})
 
 
 @dataclass(frozen=True)
@@ -19,12 +19,16 @@ def _bind(name,positional,keywords):
     keywords=list(keywords)
     if name!='repeat':
         if keywords:return None,f'TypeError: {name}() takes no keyword arguments'
+        if name=='cycle'and len(positional)!=1:
+            return None,f'TypeError: cycle expected 1 argument, got {len(positional)}'
         if name=='pairwise'and len(positional)!=1:
             return None,f'TypeError: pairwise expected 1 argument, got {len(positional)}'
         if name=='islice'and not 2<=len(positional)<=4:
             return None,f'TypeError: islice expected {"at least 2"if len(positional)<2 else"at most 4"} arguments, got {len(positional)}'
         return list(positional),None
-    if len(positional)>2:return None,f'TypeError: repeat() takes at most 2 arguments ({len(positional)} given)'
+    # PyArg_ParseTupleAndKeywords("O|n:repeat") checks the total count before keyword names.
+    total=len(positional)+len(keywords)
+    if total>2:return None,f'TypeError: repeat() takes at most 2 {"keyword " if not positional else ""}arguments ({total} given)'
     values=dict(zip(('object','times'),positional))
     for key,value in keywords:
         if key not in {'object','times'}:return None,f"TypeError: repeat() got an unexpected keyword argument '{key}'"
@@ -84,7 +88,7 @@ class ItertoolsAdapter:
         registry=model.iterators
         record=registry._record(plan,node,'itertools_'+identity.name)
         from .native_iterator_hints import ABSENT,REPEAT
-        record.hint_protocol={'repeat':REPEAT,'chain':ABSENT,'islice':ABSENT,'pairwise':ABSENT}.get(identity.name)
+        record.hint_protocol={'repeat':REPEAT,'chain':ABSENT,'islice':ABSENT,'pairwise':ABSENT,'cycle':ABSENT}.get(identity.name)
         record.adapter=ItertoolsState
         record.tool=identity.name
         record.input_values=tuple(values if record.tool=='chain'else values[:1])
@@ -151,7 +155,8 @@ class ItertoolsAdapter:
                 start=values[1]if len(values)>2 else None
                 stop=values[2]if len(values)>2 else values[1]
                 step=values[3]if len(values)>3 else None
-                for name,value in (('start',start),('stop',stop),('step',step)):
+                # islice_new converts stop, then start, then step.
+                for name,value in (('stop',stop),('start',start),('step',step)):
                     temporary=emitter.fresh()
                     code=('None'if name=='stop'else'1'if name=='step'else'0')if value is None else _index(emitter,node,value,name)
                     setup+=f'let {temporary}={code};'
@@ -160,6 +165,7 @@ class ItertoolsAdapter:
             cursor=emitter.model.iterators.construct(emitter,node,values[0],kind=record.input_types[0])
             fields.append('source:Some('+cursor.code+')')
             if record.tool=='pairwise':fields.append('previous:None')
+            if record.tool=='cycle':fields.extend(('saved:Vec::new()','position:0'))
         return Expression('{'+setup+f'Rc::new(RefCell::new(ClassIteratorState_{record.index}{{'+','.join(fields)+'}))}',record.kind)
 
 
@@ -196,6 +202,18 @@ def _index(emitter,node,value,role):
 
 class ItertoolsState:
     @staticmethod
+    def show(emitter,value,node,representation):
+        """repeat_repr: repeat(object) or repeat(object, remaining); other tools keep the object address."""
+        from .native_classes import Expression,shape
+        record=value.kind.record
+        if record.tool!='repeat':
+            return 'format!("<itertools.'+record.tool+' object at 0x{:x}>",Rc::as_ptr(&('+value.code+'))as usize)'
+        state,item=emitter.fresh(),emitter.fresh()
+        shown=emitter.show(Expression(item,shape(record.source)),node,True)
+        return ('{let '+state+'=('+value.code+').clone();let ('+item+',remaining)={let read='+state+'.borrow();(read.value.clone(),read.remaining)};'
+                'match remaining{Some(count)=>format!("repeat({}, {})",'+shown+',count),None=>format!("repeat({})",'+shown+')}}')
+
+    @staticmethod
     def owned(record):
         from .native_classes import shape
         if record.tool=='repeat':return (shape(record.source),)
@@ -222,6 +240,7 @@ class ItertoolsState:
                 fields.extend((f'original_{index}:Option<{emitter.rust_type(shape(value))}>',f'active_{index}:Option<{emitter.rust_type(source)}>'))
             return ','.join(fields)
         fields=f'source:Option<{emitter.rust_type(record.input_types[0])}>'
+        if record.tool=='cycle':return fields+f',saved:Vec<{emitter.rust_type(shape(emitter.model.iterators.item(record.input_types[0])))}>,position:usize'
         if record.tool=='pairwise':return fields+f',previous:Option<{emitter.rust_type(shape(emitter.model.iterators.item(record.input_types[0])))}>'
         return fields+',index:usize,next:usize,stop:Option<usize>,step:usize'
 
@@ -233,6 +252,7 @@ class ItertoolsState:
         if record.tool=='repeat':
             return Expression('{let mut '+state+'='+value.code+'.borrow_mut();match '+state+'.remaining{Some(0)=>None,Some(n)=>{'+state+'.remaining=Some(n-1);Some('+state+'.value.clone())},None=>Some('+state+'.value.clone())}}',kind)
         if record.tool=='chain':return ItertoolsState._chain(registry,emitter,node,value,active)
+        if record.tool=='cycle':return ItertoolsState._cycle(registry,emitter,node,value,active)
         source=emitter.fresh();current=emitter.fresh();label='itertools_pull_'+emitter.fresh()
         item_kind=shape(registry.item(record.input_types[0]))
         nested=registry.pull(emitter,node,Expression(source,record.input_types[0]),active+(record.index,))
@@ -248,13 +268,16 @@ class ItertoolsState:
             ending='match '+current+'{}'if isinstance(kind,EmptyType)else'Some(('+previous+','+current+'))'
             return Expression('{'+code+ending+'}}',kind)
         target=emitter.fresh();index=emitter.fresh()
-        code+='loop{let ('+index+','+target+')={let '+state+'='+value.code+'.borrow();('+state+'.index,'+state+'.next)};if '+index+'>='+target+'{break;}let Some('+current+')=('+nested.code+')else{'+exhausted+'};'
+        code+='loop{let ('+index+','+target+')={let '+state+'='+value.code+'.borrow();('+state+'.index,'+state+'.next)};if ('+index+' as isize)>=('+target+' as isize){break;}let Some('+current+')=('+nested.code+')else{'+exhausted+'};'
         advance=emitter.at(f'{state}.index.checked_add(1).ok_or_else(||"OverflowError: islice iterator index overflow".to_owned())',node)
         code+='{let mut '+state+'='+value.code+'.borrow_mut();'+state+'.index='+advance+';}}'
         code+='if {let '+state+'='+value.code+'.borrow();'+state+'.stop.is_some_and(|stop|'+state+'.index>=stop)}{'+exhausted+'}'
         code+='let Some('+current+')=('+nested.code+')else{'+exhausted+'};{let mut '+state+'='+value.code+'.borrow_mut();'
         increment=emitter.at(f'{state}.index.checked_add(1).ok_or_else(||"OverflowError: islice iterator index overflow".to_owned())',node)
-        code+=state+'.index='+increment+';'+state+'.next='+state+'.next.checked_add('+state+'.step).unwrap_or(isize::MAX as usize).min('+state+'.stop.unwrap_or(isize::MAX as usize));}'
+        # islice_next: next += step on Py_ssize_t; an overflow or a pass beyond stop resets next to stop (-1 without one).
+        code+=(state+'.index='+increment+';{let old='+state+'.next as isize;let mut new=old.wrapping_add('+state+'.step as isize);'
+               'if new<old||'+state+'.stop.is_some_and(|stop|new>stop as isize){new='+state+'.stop.map(|stop|stop as isize).unwrap_or(-1);}'
+               +state+'.next=new as usize;}}')
         return Expression('{'+code+'Some('+current+')}}',kind)
 
     @staticmethod
@@ -265,7 +288,14 @@ class ItertoolsState:
         arms=[]
         for index,source_kind in enumerate(record.input_types):
             cursor=emitter.fresh();raw=emitter.fresh();item=emitter.fresh()
-            constructed=registry.construct(emitter,node,Expression(raw,shape(record.input_values[index])),kind=source_kind)
+            # Inputs are acquired lazily, but their iteration sites belong to the chain() call.
+            from .native_source_iteration import has_protocol
+            from .native_types import alternatives
+            source_value=shape(record.input_values[index])
+            protocol=any(has_protocol(registry.model,choice)for choice in alternatives(source_value)or(source_value,))
+            # Only source __iter__ sites are keyed by the chain() call; other errors point at the pull.
+            site=record.node if protocol and record.plan is emitter.plan else node
+            constructed=registry.construct(emitter,site,Expression(raw,shape(record.input_values[index])),kind=source_kind)
             pulled=registry.pull(emitter,node,Expression(cursor,source_kind),active+(record.index,),stop='clear')
             converted=emitter.coerce(Expression(item,pulled.kind),kind,node)
             body='let '+cursor+'={'+value.code+f'.borrow().active_{index}.clone()'+'};let '+cursor+'=if let Some(value)='+cursor+'{value}else{'
@@ -273,4 +303,18 @@ class ItertoolsState:
             body+='if let Some('+item+')='+pulled.code+'{break \''+label+' Some('+converted+');}{let mut state='+value.code+f'.borrow_mut();state.index+=1;state.active_{index}=None;'+'}'
             arms.append(str(index)+'=>{'+body+'}')
         code+=','.join(arms+["_=>{"+value.code+'.borrow_mut().done=true;break None;}'])+'}}'
+        return Expression('{'+code+'}',kind)
+
+    @staticmethod
+    def _cycle(registry,emitter,node,value,active):
+        """itertools.cycle (cycle_next): save each source item, then replay the saved items forever."""
+        from .native_classes import Expression,shape
+        record=value.kind.record;kind=shape(record.element)
+        source=emitter.fresh();current=emitter.fresh();state=emitter.fresh();label='cycle_pull_'+emitter.fresh()
+        nested=registry.pull(emitter,node,Expression(source,record.input_types[0]),active+(record.index,))
+        code="'"+label+':{let '+source+'={'+value.code+'.borrow().source.clone()};if let Some('+source+')='+source+'{'
+        code+='if let Some('+current+')=('+nested.code+'){'+value.code+'.borrow_mut().saved.push('+current+'.clone());break \''+label+' Some('+current+');}'
+        code+=value.code+'.borrow_mut().source=None;}'
+        code+='let mut '+state+'='+value.code+'.borrow_mut();if '+state+'.saved.is_empty(){break \''+label+' None;}'
+        code+='let '+current+'='+state+'.saved['+state+'.position].clone();'+state+'.position+=1;if '+state+'.position>='+state+'.saved.len(){'+state+'.position=0;}Some('+current+')}'
         return Expression('{'+code+'}',kind)

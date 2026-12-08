@@ -105,7 +105,14 @@ def format_value(emitter,node,value,specification):
     emitter.model.formatting_required=True
     if tag in {'int','bool','int_bool'}:
         number=emitter.number(value);shown=emitter.show(value,node)
-        code=f'if ({spec}).is_empty(){{{shown}}}else{{'+emitter.at(f'native_format_integer(&({number}),&({spec}))',node)+'}'
+        formatted=f'native_format_integer(&({number}),&({spec}))'
+        rename='.map_err(|message|message.replace("for object of type \'int\'","for object of type \'bool\'"))'
+        if tag=='bool':formatted+=rename
+        elif tag=='int_bool':
+            bound=Expression('native_format_scalar',value.kind)
+            formatted=(f'{{let native_format_scalar={emitter.scalar(value).code};let native_format_bool=matches!(native_format_scalar,NativeScalar::Bool(_));'
+                f'native_format_integer(&({emitter.number(bound)}),&({spec})).map_err(|message|if native_format_bool{{message.replace("for object of type \'int\'","for object of type \'bool\'")}}else{{message}})}}')
+        code=f'if ({spec}).is_empty(){{{shown}}}else{{'+emitter.at(formatted,node)+'}'
     elif tag=='wide':
         shown=emitter.show(value,node)
         # Decimal presentations obey the digit limit first, as in CPython.
@@ -193,11 +200,11 @@ fn native_format_float(value:f64,spec:&str)->Result<String,String>{
 fn native_format_parse_error(message:String,kind:&str)->String{if message.starts_with("ValueError: Invalid format specifier '"){format!("{message} for object of type '{kind}'")}else{message}}
 fn native_format_string(value:&str,spec:&str)->Result<String,String>{
     let options=NativeFormatSpec::parse(spec,false).map_err(|message|native_format_parse_error(message,"str"))?;
-    if let Some(code)=options.presentation{if code!='s'{return Err(format!("ValueError: Unknown format code '{code}' for object of type 'str'"))}}
+    if let Some(code)=options.presentation{if code!='s'{return Err(format!("ValueError: Unknown format code '{}' for object of type 'str'",(if (33..128).contains(&(code as u32)){code.to_string()}else{format!("\\x{:x}",code as u32)})))}}
     if options.sign.is_some(){return Err("ValueError: Sign not allowed in string format specifier".into())}
     if options.negative_zero{return Err("ValueError: Negative zero coercion (z) not allowed in string format specifier".into())}
     if options.alternate{return Err("ValueError: Alternate form (#) not allowed in string format specifier".into())}
-    if let Some(group)=options.integer_group.or(options.fractional_group){return Err(format!("ValueError: Cannot specify '{group}' with 's'."))}
+    if let Some(group)=options.integer_group{return Err(format!("ValueError: Cannot specify '{group}' with 's'."))}
     if options.align=='='{return Err("ValueError: '=' alignment not allowed in string format specifier".into())}
     let text=if let Some(precision)=options.precision{value.chars().take(precision).collect()}else{value.to_owned()};
     text_format_pad(text,&options,0)

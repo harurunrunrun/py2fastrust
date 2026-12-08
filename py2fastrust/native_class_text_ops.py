@@ -129,7 +129,9 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
     from .native_unions import project,union_kind
     from .native_class_builtins import _error,_type_name
     if node.func.attr=='decode'and receiver.kind=='bytes':
-        call='std::str::from_utf8(&('+receiver.code+')).map(str::to_owned).map_err(|_|"UnicodeDecodeError: bytes are not valid UTF-8".to_owned())'
+        emitter.model.class_utf8_errors_required=True
+        held=emitter.fresh()
+        call='{let '+held+':&[u8]=&('+receiver.code+');std::str::from_utf8('+held+').map(str::to_owned).map_err(|error|class_utf8_error_text('+held+',error))}'
         code='NativeText::from('+emitter.at(call,node)+')'
         return Expression(emitter.coerce(Expression(code,'str'),wanted,node),wanted)
     site=_sites(emitter.model).get((emitter.plan.index,id(node)))
@@ -142,6 +144,12 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
             return _error(emitter,node,wanted,'"'+message+'".to_owned()').code
         characters=bound['chars']
         def chars_branch(chars_kind,chars):
+            from .native_class_text_search import buffer_needle
+            raw=buffer_needle(chars_kind,chars)if kind=='bytes'else None
+            if raw is not None:
+                # bytes.strip takes any buffer of characters to remove.
+                held=emitter.fresh()
+                return '{let '+held+':Vec<u8>='+raw+';'+chars_branch('bytes',held)+'}'
             if chars_kind not in {kind,'none'}:
                 if kind=='bytes'and domain(chars_kind)=='object':
                     raise ClassUnsupported(node,'these bytes stripping characters need a user buffer protocol; the native strip adapter currently accepts builtin bytes or None',types=(('chars',chars_kind),),proof='strip builtin byte buffer representation')
@@ -174,6 +182,21 @@ def runtime(model):
     replacement=replace_runtime(model)
     from .native_class_text_search import runtime as search_runtime
     search=search_runtime(model)
+    if getattr(model,'class_utf8_errors_required',False):search+='\n'+UTF8_ERRORS
     if not getattr(model,'text_operation_sites',None):return replacement+'\n'+search
     from .native_text_methods import HELPERS
     return HELPERS+'\n'+BYTES_STRIP+'\n'+replacement+'\n'+search
+
+
+UTF8_ERRORS=r'''
+fn class_utf8_error_text(data:&[u8],error:std::str::Utf8Error)->String{
+    // PyUnicode_DecodeUTF8 error ranges and reasons for the strict handler.
+    let start=error.valid_up_to();
+    let (end,reason)=match error.error_len(){
+        None=>(data.len(),"unexpected end of data"),
+        Some(length)=>{let first=data[start];if first<0xC2||first>0xF4{(start+1,"invalid start byte")}else{(start+length,"invalid continuation byte")}}
+    };
+    if end-start==1{format!("UnicodeDecodeError: 'utf-8' codec can't decode byte 0x{:02x} in position {}: {}",data[start],start,reason)}
+    else{format!("UnicodeDecodeError: 'utf-8' codec can't decode bytes in position {}-{}: {}",start,end-1,reason)}
+}
+'''

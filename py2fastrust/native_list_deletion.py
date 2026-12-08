@@ -5,7 +5,8 @@ index is normalized once against the current length and reports
 ``IndexError: list assignment index out of range`` outside it. A slice uses
 the same index adjustment as slice reads; a step of 1 removes one contiguous
 run, other steps remove every selected position, and a zero step raises
-``ValueError`` before any element is removed.
+``ValueError`` before any element is removed. Single-typecode ``array.array``
+buffers share these rules with ``array assignment index out of range``.
 """
 import ast
 
@@ -15,6 +16,12 @@ INTEGRAL = frozenset({'int', 'bool', 'int_bool'})
 def _list_owner(owner):
     from .native_classes import domain, shape
     return domain(shape(owner)) == 'list'
+
+
+def _array_owner(owner):
+    from .native_classes import shape
+    from .native_arrays import ArrayType
+    return isinstance(shape(owner), ArrayType)
 
 
 def requires_frames(unit, analysis):
@@ -41,7 +48,7 @@ def analyze(model, plan, target, environment):
     if shape(owner) is None and not model.final:
         # Not resolved yet: a later analysis pass decides this deletion.
         return True
-    if not _list_owner(owner):
+    if not (_list_owner(owner) or _array_owner(owner)):
         return False
     parts = (target.slice.lower, target.slice.upper, target.slice.step) if isinstance(target.slice, ast.Slice) else (target.slice,)
     for part in parts:
@@ -71,6 +78,10 @@ def emit(emitter, target):
         return None
     before, owner = emitter.capture(emitter.expression(target.value))
     emitter.model.native_list_deletion_required = True
+    from .native_arrays import ArrayType
+    buffer = isinstance(owner.kind, ArrayType)
+    storage = '&' + owner.code + ('.0' if buffer else '')
+    message = '"IndexError: ' + ('array' if buffer else 'list') + ' assignment index out of range"'
     if isinstance(target.slice, ast.Slice):
         from .native_frame_slices import convert_bounds
         bounds = []
@@ -83,22 +94,22 @@ def emit(emitter, target):
             bounds.append(value)
         setup, names = convert_bounds(emitter, target, bounds)
         emitter.model.native_frame_slices_required = True
-        call = 'class_list_delete_slice(&' + owner.code + ',' + ','.join(names) + ')'
+        call = 'class_list_delete_slice(' + storage + ',' + ','.join(names) + ')'
         return '{' + before + setup + emitter.at(call, target) + ';}'
     setup, index = emitter.capture(emitter.expression(target.slice))
     number = emitter.number(index)
     wide = '(' + number + ').to_i128()' if emitter.model.integer == 'bigint' else 'Some((' + number + ') as i128)'
-    call = 'class_list_delete_item(&' + owner.code + ',' + wide + ')'
+    call = 'class_list_delete_item(' + storage + ',' + wide + ',' + message + ')'
     return '{' + before + setup + emitter.at(call, target) + ';}'
 
 
 RUNTIME = r'''
-fn class_list_delete_item<T>(owner:&Rc<RefCell<Vec<T>>>,index:Option<i128>)->Result<(),String>{
+fn class_list_delete_item<T>(owner:&Rc<RefCell<Vec<T>>>,index:Option<i128>,message:&str)->Result<(),String>{
  let index=index.filter(|index|isize::try_from(*index).is_ok()).ok_or_else(||"IndexError: cannot fit 'int' into an index-sized integer".to_owned())?;
  let removed={
   let mut target=owner.borrow_mut();let length=target.len() as i128;
   let position=if index<0{index+length}else{index};
-  if position<0||position>=length{return Err("IndexError: list assignment index out of range".to_owned());}
+  if position<0||position>=length{return Err(message.to_owned());}
   target.remove(position as usize)
  };
  drop(removed);Ok(())

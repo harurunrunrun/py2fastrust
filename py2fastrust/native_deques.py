@@ -90,7 +90,8 @@ def constructor(g,node,environment):
             if stream.eager:lines.append(stream.begin)
         else:
             value=g.expression(operand.expression,environment);name=g.temporary()
-            lines.append(f'let {name}={value.code};')
+            # A borrowed (non-owned) maxlen binding stays readable after construction.
+            lines.append(f'let {name}={value.code if value.owned else g.coerce(value,value.kind)};')
             maximum=_Expression(name,value.kind)
     maximum_code='None'
     if maximum is not None:

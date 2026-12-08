@@ -121,11 +121,9 @@ class ConstraintExecutionTests(unittest.TestCase):
         # A shape-changing mutable payload needs a shared carrier/handle proof.
         # Until that ABI is available it must not be copied or moved twice.
         source='a=[1]\nfor i in range(int(input())):\n print(a)\n if i==2:\n  a="end"\n  break\nprint(a)\n'
-        for mode in ("i64","i128","bigint"):
-            result=transpile(source,TranspileOptions(integer=mode,filename="moves.py"))
-            self.assertFalse(result.success)
-            self.assertIsNone(result.rust_source)
-            self.assertEqual(result.diagnostics[0].code,"E006")
+        # Former boundary: the class-frame fallback converts it and must match CPython.
+        from native_boundaries import converted_or_positioned
+        converted_or_positioned(self,source,("0\n","3\n","5\n"))
 
     def test_conditionally_assigned_mutable_carrier_survives_later_iterations(self):
         self.compare('for i in range(int(input())):\n if i==0:a=[i]\nprint(a)\n',("0\n","1\n","5\n"),release=True)

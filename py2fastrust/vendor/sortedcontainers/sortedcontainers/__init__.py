@@ -500,6 +500,41 @@ class SortedSet:
     def __xor__(self, other):
         return self.symmetric_difference(other)
 
+    # In-place operators update this set and return it, as upstream's
+    # __ior__ = update, __iand__ = intersection_update, and so on.
+    def difference_update(self, iterable):
+        values = set(iterable)
+        for value in values:
+            self.discard(value)
+        return self
+
+    def intersection_update(self, iterable):
+        values = set(iterable)
+        for value in list(self._set):
+            if value not in values:
+                self.discard(value)
+        return self
+
+    def symmetric_difference_update(self, iterable):
+        for value in set(iterable):
+            if value in self._set:
+                self.discard(value)
+            else:
+                self.add(value)
+        return self
+
+    def __ior__(self, other):
+        return self.update(other)
+
+    def __iand__(self, other):
+        return self.intersection_update(other)
+
+    def __isub__(self, other):
+        return self.difference_update(other)
+
+    def __ixor__(self, other):
+        return self.symmetric_difference_update(other)
+
     def __len__(self):
         return len(self._set)
 

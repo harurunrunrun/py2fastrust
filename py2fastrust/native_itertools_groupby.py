@@ -59,6 +59,12 @@ def analyze(model, plan, node, positional, keywords, environment, *, factory):
     # groupby compares keys with PyObject_RichCompareBool: identical objects are equal.
     from .native_float_identity import require
     require(model, plan, node, ('scalar_identity', 'groupby'), outer.keys)
+    # Keys compare identity-first (PyObject_RichCompareBool): source instances need their identity token.
+    from .native_classes import InstanceType, shape as key_shape
+    from .native_types import alternatives as key_alternatives
+    from .native_class_identity_demand import observe_implicit
+    instances = [kind for kind in key_alternatives(key_shape(outer.keys)) if isinstance(kind, InstanceType)]
+    observe_implicit(model, plan, node, ('groupby_key_identity', outer.index), instances, 'groupby key identity comparison')
     return ToolCall(factory(outer.kind), outer)
 
 

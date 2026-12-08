@@ -207,6 +207,8 @@ for key,value in D.items():
             for mode in ("i64","i128","bigint"):
                 with self.subTest(source=source,mode=mode):
                     result=transpile(source,TranspileOptions(integer=mode,filename="unproved.py"))
+                    from native_boundaries import positioned_or_converted
+                    if positioned_or_converted(self,source,result):continue
                     self.assertFalse(result.success)
                     self.assertIsNone(result.rust_source)
                     self.assertEqual(result.diagnostics[0].code,"E006")

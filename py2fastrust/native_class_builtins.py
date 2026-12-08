@@ -26,7 +26,7 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
         return analyze_constructor(model,plan,node,arguments,keywords,environment,cell)
     if name=="bytes":
         from .native_bytes_constructor import analyze as analyze_bytes
-        return analyze_bytes(model,plan,node,arguments,keywords,cell)
+        return analyze_bytes(model,plan,node,arguments,keywords,cell,environment)
     if name=='slice':
         raise ClassUnsupported(node,'constructing a Python slice object is not implemented; the canonical slice type currently supports native isinstance guards only',proof='native Python slice object carrier')
     if name=='open':
@@ -92,6 +92,10 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
         from .native_classes import shape
         if all(key not in {'sep','end'}or shape(value)in {None,'str','none'}for key,value in keywords):
             for argument in arguments:analyze_display(model,plan,node,argument,environment)
+        named=dict(keywords)
+        if 'file' in named:
+            from .native_print_writers import analyze as analyze_writer
+            analyze_writer(model,plan,node,named['file'],'flush' in named,environment)
         return cell("none")
     if name == "input" and not arguments and not keywords:
         return cell("str")
@@ -102,6 +106,14 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
         if name=='str'and arguments:
             from .native_source_display import analyze as analyze_display
             analyze_display(model,plan,node,arguments[0],environment)
+        if name=='float':
+            # float() of an integer is never NaN; the latest (final) pass decides for each call site.
+            from .native_classes import shape
+            from .native_types import alternatives
+            kinds=alternatives(shape(arguments[0]))if arguments else ()
+            proofs=getattr(model,'native_integral_floats',None)
+            if proofs is None:proofs=model.native_integral_floats={}
+            proofs[id(node)]=bool(arguments)and bool(kinds)and all(kind in {'int','bool','int_bool','wide'}for kind in kinds)
         return cell({"int":"int","str":"str","bool":"bool","float":"float"}[name])
     if name == "len" and len(arguments) == 1 and not keywords:
         from .native_source_lengths import analyze_length
@@ -130,6 +142,10 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
     if name == "filter" and len(arguments)==2 and not keywords:
         result=model.iterators.filter(plan,node,arguments[0],arguments[1],environment)
         return cell(result.root().tag)
+    if name in {"map","zip"}and keywords and all(key=="strict"for key,_ in keywords):
+        # map/zip evaluate strict with PyObject_IsTrue at construction (source __bool__/__len__).
+        from .native_source_lengths import analyze_truth
+        for _,value in keywords:analyze_truth(model,plan,node,value,environment)
     if name == "map" and len(arguments)>=2 and all(key=="strict"for key,_ in keywords):
         result=model.iterators.map(plan,node,arguments[0],arguments[1:],environment)
         return cell(result.root().tag)
@@ -444,6 +460,12 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
                 name=_type_name(emitter,value,node)
                 return _error(emitter,node,wanted,f'format!("TypeError: {key} must be None or a string, not {{}}",{name})')
         stream=keywords["file"].kind if "file"in keywords else "none"
+        from .native_print_writers import writer_kind
+        if writer_kind(stream):
+            from .native_print_writers import emit as emit_writer
+            given=lambda key:keywords[key]if key in keywords and keywords[key].kind!='none'else None
+            code=emit_writer(self,node,keywords["file"],arguments,given("sep"),given("end"),keywords.get("flush"))
+            return self.encoded("{"+code+"()}","none",wanted,node)
         if stream not in {"none","stdout","stderr"}:
             raise ClassUnsupported(node,"this print file needs the supplied writer object's write/flush protocol; typed arbitrary output writers are not implemented",proof="print file writer protocol")
         pieces=[]
@@ -493,7 +515,8 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
         elif domain(value.kind)=="tuple":length=str(len(value.kind.fields))
         elif domain(value.kind)=="globals_dict":length=f"class_globals_length(&{value.code})"
         elif domain(value.kind)=="range":
-            raise ClassUnsupported(node,"len(range) needs a checked structural range-length calculation; that length helper is not implemented on this typed frame path",proof="range structural length and OverflowError")
+            from .native_range_protocols import length as range_length
+            length=range_length(self,node,value)
         else:
             name=_type_name(emitter,value,node)
             return _error(emitter,node,wanted,f'format!("TypeError: object of type \'{{}}\' has no len()",{name})')

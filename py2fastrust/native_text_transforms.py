@@ -14,6 +14,8 @@ PADDING = {'ljust': 0, 'rjust': 1, 'center': 2, 'zfill': 3}
 CASES = {'swapcase': 0, 'capitalize': 1, 'title': 2, 'casefold': 3}
 AFFIXES = {'removeprefix': True, 'removesuffix': False}
 NAMES = frozenset(PADDING) | frozenset(CASES) | frozenset(AFFIXES)
+# bytes padding and affixes (Objects/bytes_methods.c, Objects/bytesobject.c); bytes case methods live elsewhere.
+BYTES_NAMES = frozenset(PADDING) | frozenset(AFFIXES)
 ARITY = {'ljust': (1, 2), 'rjust': (1, 2), 'center': (1, 2), 'zfill': (1, 1),
          'swapcase': (0, 0), 'capitalize': (0, 0), 'title': (0, 0), 'casefold': (0, 0), 'removeprefix': (1, 1), 'removesuffix': (1, 1)}
 INTEGRAL = frozenset({'int', 'bool', 'int_bool'})
@@ -29,18 +31,21 @@ def requires_frames(unit, analysis):
                 if isinstance(identity, MethodValue) and identity.name in NAMES:
                     if builtin_text_receiver_kinds(unit, scope, nodes.get(ordinal), identity, allowed=frozenset({'str'})):
                         return True
+                if isinstance(identity, MethodValue) and identity.name in BYTES_NAMES:
+                    if builtin_text_receiver_kinds(unit, scope, nodes.get(ordinal), identity, allowed=frozenset({'bytes'})):
+                        return True
     return False
 
 
-def _arity_error(name, arguments, keywords):
+def _arity_error(name, arguments, keywords, owner='str'):
     low, high = ARITY[name]
     if keywords:
-        return f'TypeError: str.{name}() takes no keyword arguments'
+        return f'TypeError: {owner}.{name}() takes no keyword arguments'
     count = len(arguments)
     if low <= count <= high:
         return None
     if low == high:
-        return f'TypeError: str.{name}() takes exactly one argument ({count} given)' if low == 1 else f'TypeError: str.{name}() takes no arguments ({count} given)'
+        return f'TypeError: {owner}.{name}() takes exactly one argument ({count} given)' if low == 1 else f'TypeError: {owner}.{name}() takes no arguments ({count} given)'
     if count < low:
         return f'TypeError: {name} expected at least {low} argument, got {count}'
     return f'TypeError: {name} expected at most {high} arguments, got {count}'
@@ -50,6 +55,8 @@ def analyze(model, plan, node, receiver, arguments, keywords):
     from .native_classes import ClassUnsupported, shape
     from .native_types import alternatives
     name = node.func.attr
+    if name in BYTES_NAMES and shape(receiver) == 'bytes':
+        return _analyze_bytes(model, plan, node, name, arguments, keywords)
     if name not in NAMES or shape(receiver) != 'str':
         return None
     if name in CASES and model.string_mode != 'ascii':
@@ -73,11 +80,56 @@ def analyze(model, plan, node, receiver, arguments, keywords):
     return model.cell(plan, node, 'str')
 
 
+def _analyze_bytes(model, plan, node, name, arguments, keywords):
+    from .native_classes import ClassUnsupported, shape
+    from .native_types import alternatives
+    if _arity_error(name, arguments, keywords, 'bytes') is None:
+        for index, argument in enumerate(arguments):
+            kinds = alternatives(shape(argument))
+            if kinds is None or any(kind is None for kind in kinds):
+                return model.cell(plan, node) if not model.final else None
+            expected = INTEGRAL if name in PADDING and index == 0 else frozenset({'bytes'})
+            if not set(kinds) <= expected:
+                raise ClassUnsupported(node, f'this bytes.{name}() argument needs its index or buffer conversion protocol; builtin integers and bytes values are implemented',
+                                       types=(('argument', shape(argument)),), proof='bytes transform argument conversion')
+    sites = getattr(model, 'text_transform_sites', None)
+    if sites is None:
+        sites = model.text_transform_sites = {}
+    sites[(plan.index, id(node))] = name
+    return model.cell(plan, node, 'bytes')
+
+
+def _emit_bytes(emitter, node, name, receiver, arguments, keywords, wanted):
+    from .native_classes import Expression
+    from .native_class_builtins import _error
+    from .native import _string
+    failure = _arity_error(name, arguments, list(keywords), 'bytes')
+    if failure is not None:
+        return _error(emitter, node, wanted, _string(failure) + '.to_owned()')
+    data = '&(' + receiver.code + ')[..]'
+    if name in PADDING:
+        used = getattr(emitter.model, 'text_transforms_used', None)
+        if used is None:
+            used = emitter.model.text_transforms_used = set()
+        used.add('bytes_pad')
+        width = emitter.number(arguments[0])
+        wide = '(' + width + ').to_i128()' if emitter.model.integer == 'bigint' else 'Some((' + width + ') as i128)'
+        fill = 'b"0"' if name == 'zfill' else 'b" "' if len(arguments) == 1 else '&(' + arguments[1].code + ')[..]'
+        code = emitter.at(f'native_bytes_pad({data},{wide},{fill},{PADDING[name]},{_string(name)})', node)
+    else:
+        affix = '&(' + arguments[0].code + ')[..]'
+        method = 'strip_prefix' if AFFIXES[name] else 'strip_suffix'
+        code = f'{{let native_affix_data={data};native_affix_data.{method}({affix}).unwrap_or(native_affix_data).to_vec()}}'
+    return Expression(emitter.coerce(Expression(code, 'bytes'), wanted, node), wanted)
+
+
 def emit(emitter, node, receiver, arguments, keywords, wanted):
     from .native_classes import Expression
     from .native_class_builtins import _error
     from .native import _string
     name = getattr(emitter.model, 'text_transform_sites', {}).get((emitter.plan.index, id(node)))
+    if name is not None and receiver.kind == 'bytes':
+        return _emit_bytes(emitter, node, name, receiver, arguments, keywords, wanted)
     if name is None or receiver.kind != 'str':
         return None
     failure = _arity_error(name, arguments, list(keywords))
@@ -110,9 +162,10 @@ def emit(emitter, node, receiver, arguments, keywords, wanted):
 
 PAD = r'''
 fn native_text_pad(text:&str,width:Option<i128>,fill:&str,mode:u8,unicode:bool)->Result<String,String>{
+    // Argument Clinic converts the width before the fill character.
+    let width=width.and_then(|width|isize::try_from(width).ok()).ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())?;
     let mut fills=fill.chars();
     let fill=match(fills.next(),fills.next()){(Some(fill),None)=>fill,_=>return Err("TypeError: The fill character must be exactly one character long".to_owned())};
-    let width=width.and_then(|width|isize::try_from(width).ok()).ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())?;
     let length=if unicode{text.chars().count()}else{text.len()};
     if width<=length as isize{return Ok(text.to_owned());}
     let width=width as usize;let marg=width-length;
@@ -127,6 +180,28 @@ fn native_text_pad(text:&str,width:Option<i128>,fill:&str,mode:u8,unicode:bool)-
         return Ok(result);
     }
     result.extend(std::iter::repeat(fill).take(left));result.push_str(text);result.extend(std::iter::repeat(fill).take(marg-left));
+    Ok(result)
+}
+'''
+
+BYTES_PAD = r'''
+fn native_bytes_pad(data:&[u8],width:Option<i128>,fill:&[u8],mode:u8,name:&str)->Result<Vec<u8>,String>{
+    let width=width.and_then(|width|isize::try_from(width).ok()).ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())?;
+    if fill.len()!=1{return Err(format!("TypeError: {name}(): argument 2 must be a byte string of length 1, not a bytes object of length {}",fill.len()));}
+    let fill=fill[0];
+    if width<=data.len() as isize{return Ok(data.to_vec());}
+    let width=width as usize;let marg=width-data.len();
+    let left=match mode{0=>0,1|3=>marg,_=>marg/2+(marg&width&1)};
+    let mut result=Vec::new();
+    result.try_reserve(width).map_err(|_|"MemoryError".to_owned())?;
+    if mode==3{
+        let signed=data.first().is_some_and(|byte|*byte==b'+'||*byte==b'-');
+        if signed{result.push(data[0]);}
+        result.extend(std::iter::repeat(b'0').take(marg));
+        result.extend_from_slice(if signed{&data[1..]}else{data});
+        return Ok(result);
+    }
+    result.extend(std::iter::repeat(fill).take(left));result.extend_from_slice(data);result.extend(std::iter::repeat(fill).take(marg-left));
     Ok(result)
 }
 '''
@@ -150,4 +225,4 @@ fn native_text_ascii_case(text:&str,mode:u8)->String{
 
 def runtime(model):
     used = getattr(model, 'text_transforms_used', ())
-    return ('' if 'pad' not in used else PAD) + ('' if 'case' not in used else CASE)
+    return ('' if 'pad' not in used else PAD) + ('' if 'case' not in used else CASE) + ('' if 'bytes_pad' not in used else BYTES_PAD)

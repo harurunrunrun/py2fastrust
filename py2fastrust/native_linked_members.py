@@ -18,6 +18,15 @@ class MathAdapter:
         if identity.name=='isclose':
             from .native_math_isclose import analyze as analyze_isclose
             return analyze_isclose(model,plan,node,positional,keywords,environment,factory)
+        if identity.name in {'ceil','floor','trunc'}and len(positional)==1 and not keywords:
+            from .native_classes import shape
+            from .native_numeric_slots import applies,analyze_values_for
+            if applies(model,identity.name,shape(positional[0])):
+                return MemberCall(analyze_values_for(model,plan,node,identity.name,positional[0],[],environment,factory=factory))
+        from .native_math_float_parts import NAMES as float_part_names
+        if identity.name in float_part_names:
+            from .native_math_float_parts import analyze as analyze_float_parts
+            return analyze_float_parts(model,plan,node,identity.name,positional,keywords,factory)
         if identity.name=='sumprod':
             from .native_math_sumprod import analyze as analyze_sumprod
             return analyze_sumprod(model,plan,node,positional,keywords,environment,factory)
@@ -33,6 +42,15 @@ class MathAdapter:
         if identity.name=='isclose':
             from .native_math_isclose import emit as emit_isclose
             return emit_isclose(emitter,node,positional,dict(keywords))
+        from .native_numeric_slots import _sites as numeric_slot_sites
+        if (emitter.plan.index,id(node))in numeric_slot_sites(emitter.model):
+            from .native_classes import shape
+            from .native_numeric_slots import emit_values_for
+            return emit_values_for(emitter,node,positional[0],[],shape(record.result))
+        from .native_math_float_parts import NAMES as float_part_names
+        if identity.name in float_part_names:
+            from .native_math_float_parts import emit as emit_float_parts
+            return emit_float_parts(emitter,node,identity.name,record,positional)
         if identity.name=='sumprod':
             from .native_math_sumprod import emit as emit_sumprod
             return emit_sumprod(emitter,node,record,positional)
@@ -67,7 +85,9 @@ def _analyze_prod(model,plan,node,positional,keywords,environment,factory):
             from .native_types import EmptyType
             if not isinstance(shape(value),EmptyType):
                 raise ClassUnsupported(node,'math.prod over these values needs the generic __mul__ protocol; integer and boolean items and starts are implemented',types=(('value',shape(value)),),proof='math.prod multiplication protocol')
-    return ProdCall(factory('int'),iterator)
+    # An empty iterable returns start itself, so a bool start keeps its type until a multiplication.
+    boolean=any(kind in {'bool','int_bool'}for kind in alternatives(shape(start)))
+    return ProdCall(factory('int_bool'if boolean else'int'),iterator)
 
 
 def _emit_prod(emitter,node,record,positional,keywords):
@@ -84,7 +104,16 @@ def _emit_prod(emitter,node,record,positional,keywords):
     else:
         product=emitter.numeric.binary(ast.Mult(),emitter.scalar(Expression(total+'.clone()','int')),emitter.scalar(Expression(member,pulled.kind)),node)
         action=total+'='+emitter.coerce(product,'int',node)+';'
+    keeps_start=start.kind in {'bool','int_bool'}
+    if keeps_start:
+        original,touched=emitter.fresh(),emitter.fresh()
+        code='let '+original+'=('+start.code+').clone();let mut '+touched+'=false;'+code.replace('='+emitter.coerce(start,'int',node)+';','='+emitter.coerce(Expression(original+'.clone()',start.kind),'int',node)+';',1)
+        action=touched+'=true;'+action
     code+='loop{let Some('+member+')=('+pulled.code+')else{break;};'+action+'}'
+    if keeps_start:
+        initial=emitter.coerce(Expression(original,start.kind),'int_bool',node)
+        result=emitter.coerce(Expression(total,'int'),'int_bool',node)
+        return Expression('{'+code+'if '+touched+'{'+result+'}else{'+initial+'}}','int_bool')
     return Expression('{'+code+total+'}','int')
 
 

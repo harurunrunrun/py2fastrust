@@ -43,6 +43,8 @@ class RecursionLimitHeaderTests(unittest.TestCase):
                        'import sys\nn=10**6\nsys.setrecursionlimit(n)\nprint(1)\n'):
             with self.subTest(source=source):
                 result = transpile(source, TranspileOptions(filename='limit.py'))
+                from native_boundaries import positioned_or_converted
+                if positioned_or_converted(self,source,result):continue
                 self.assertFalse(result.success)
                 text = '\n'.join(map(str, result.diagnostics))
                 self.assertIn('setrecursionlimit', text)

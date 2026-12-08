@@ -73,12 +73,8 @@ match letters:
         print(others)
 ''', '')
 
-    def test_union_subjects_stay_positioned(self):
-        source = 'def f(flag):\n    value = [1, 2] if flag else 3\n    match value:\n        case [a, b]:\n            return a + b\n    return 0\nprint(f(True), f(False))\n'
-        result = transpile(source, TranspileOptions(filename='match.py', license='none'))
-        self.assertFalse(result.success)
-        self.assertEqual(result.diagnostics[0].code, 'E006')
-        self.assertEqual(result.diagnostics[0].line, 4)
+    def test_union_subjects_match_per_alternative(self):
+        compare(self, 'def f(flag):\n    value = [1, 2] if flag else 3\n    match value:\n        case [a, b]:\n            return a + b\n    return 0\nprint(f(True), f(False))\n', '')
 
 
 if __name__ == '__main__':

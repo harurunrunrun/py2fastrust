@@ -729,7 +729,7 @@ class Model:
                     raise ClassUnsupported(member,'conditional class-body publication needs optional class-slot binding and fallback semantics; that class publication control flow is not implemented',proof='conditional class namespace publication')
                 raise ClassUnsupported(member)
             from .native_class_operators import SUPPORTED_SLOTS
-            if member.name.startswith("__")and member.name.endswith("__")and member.name not in {"__init__","__enter__","__exit__","__call__","__copy__"}|SUPPORTED_SLOTS:
+            if member.name.startswith("__")and member.name.endswith("__")and member.name not in {"__init__","__enter__","__exit__","__call__","__copy__","__bytes__","__next__","__int__","__float__","__complex__","__abs__","__round__","__ceil__","__floor__","__trunc__"}|SUPPORTED_SLOTS:
                 protocol="truth-value"if member.name in {"__bool__","__len__"}else"special-method"
                 raise ClassUnsupported(member,f"class {node.name!r} defines {member.name}; native {protocol} protocol dispatch for this override is not implemented",operation=f"special method {node.name+'.'+member.name!r}",proof=f"Python {member.name} protocol dispatch")
             name=self.unit.name_for(member)if self.unit is not None else mangle(member.name,node.name)
@@ -1067,6 +1067,12 @@ class Model:
                 return self.cell(plan, node, "float" if value.tag == "float" else "int")
             if value.tag is None and not self.final:
                 return self.cell(plan, node)
+            choices=alternatives(shape(value))if value.tag=="union"else()
+            if choices and isinstance(node.op,(ast.UAdd,ast.USub))and all(choice in {"int","bool","int_bool","float"}for choice in choices):
+                # Unary +/- on an int-or-float union applies per alternative.
+                result=self.cell(plan,node)
+                for choice in choices:self.contribute(result,Cell("float"if choice=="float"else"int"),node)
+                return result
             raise ClassUnsupported(node)
         if isinstance(node, ast.Compare):
             left=self.expression(plan,node.left,environment)
@@ -1169,6 +1175,12 @@ class Model:
         from .native_percent_format import analyze as percent_format
         formatted=percent_format(self,plan,node,operator,left,right,identity)
         if formatted is not None:return formatted
+        from .native_dict_merge import analyze as dict_merge
+        merged=dict_merge(self,plan,node,operator,left,right,identity)
+        if merged is not None:return merged
+        from .native_deque_operators import analyze as deque_operator
+        dequed=deque_operator(self,plan,node,operator,left,right,identity)
+        if dequed is not None:return dequed
         from .native_list_inplace_iterables import analyze as list_inplace
         inplace=list_inplace(self,plan,node,operator,left,right,environment,identity)
         if inplace is not None:return inplace
@@ -1288,11 +1300,20 @@ class Model:
         from .native_int_bytes import analyze as analyze_int_bytes
         converted=analyze_int_bytes(self,plan,node,environment)
         if converted is not None:return converted
+        from .native_numeric_slots import analyze_call as analyze_numeric_slot
+        converted=analyze_numeric_slot(self,plan,node,environment)
+        if converted is not None:return converted
         from .native_complex_values import analyze_call as analyze_complex_call
         converted=analyze_complex_call(self,plan,node,environment)
         if converted is not None:return converted
         from .native_builtin_hash import analyze as analyze_builtin_hash
         converted=analyze_builtin_hash(self,plan,node,environment)
+        if converted is not None:return converted
+        from .native_builtin_callable import analyze as analyze_builtin_callable
+        converted=analyze_builtin_callable(self,plan,node,environment)
+        if converted is not None:return converted
+        from .native_range_protocols import analyze_call as analyze_range_call
+        converted=analyze_range_call(self,plan,node,environment)
         if converted is not None:return converted
         from .native_float_ratio import analyze_call as analyze_float_ratio
         converted=analyze_float_ratio(self,plan,node,environment)
@@ -1516,6 +1537,9 @@ class Model:
         if typed is not None:return typed
         from .native_complex_values import analyze_attribute as complex_attribute
         part=complex_attribute(self,plan,node,receiver)
+        if part is not None:return part
+        from .native_range_protocols import analyze_attribute as range_attribute
+        part=range_attribute(self,plan,node,receiver)
         if part is not None:return part
         from .native_slice_objects import analyze_attribute as slice_attribute
         part=slice_attribute(self,plan,node,receiver)
@@ -1857,13 +1881,14 @@ class Model:
                         and not source_item_store(self,plan,node.target,value,environment)):
                     self.target(plan,node.target,value,environment)
             elif isinstance(node,ast.Delete):
+                from .native_arrays import ArrayType
                 for target in node.targets:
                     if isinstance(target,ast.Subscript):
                         owner=self.expression(plan,target.value,environment)
                         if getattr(shape(owner),'_native_bytearray',False):
                             raise ClassUnsupported(target,'bytearray element/slice deletion is not implemented by the native mutable-byte adapter',proof='native bytearray deletion protocol')
-                        if getattr(shape(owner),'_native_array',False):
-                            raise ClassUnsupported(target,'array element/slice deletion is not implemented by the native numeric-buffer adapter',proof='native array deletion protocol')
+                        if getattr(shape(owner),'_native_array',False)and not isinstance(shape(owner),ArrayType):
+                            raise ClassUnsupported(target,'array element/slice deletion over differing typecode alternatives needs a per-branch deletion adapter',proof='native array deletion protocol')
                 from .native_annotations import metadata_target
                 from .native_class_deletion import analyze
                 for target in node.targets:
@@ -2280,6 +2305,9 @@ class Emitter:
                         f'format!("[{{}}]",{parts}.join(", "))}}')
             return f'format!("[{{}}]",({value.code}).borrow().iter().map(|{item}|{rendered}).collect::<Vec<_>>().join(", "))'
         tag = domain(value.kind)
+        if tag=='range':
+            from .native_range_protocols import show as show_range
+            return show_range(self,value)
         if tag=='complex':return f"native_complex_text(&({value.code}))"
         if tag == "str" and representation:
             self.model.string_repr_required = True
@@ -2438,6 +2466,9 @@ class Emitter:
             if abrupt is not None:return abrupt
             from .native_complex_values import emit_attribute as complex_attribute
             part=complex_attribute(self,node)
+            if part is not None:return self.encoded(part.code,part.kind,wanted,node)
+            from .native_range_protocols import emit_attribute as range_attribute
+            part=range_attribute(self,node)
             if part is not None:return self.encoded(part.code,part.kind,wanted,node)
             from .native_slice_objects import emit_attribute as slice_attribute
             part=slice_attribute(self,node)
@@ -2615,6 +2646,10 @@ class Emitter:
         raise ClassUnsupported(node)
 
     def unary_builtin(self,operator,value,node,wanted):
+        if(union_kind(value.kind)and isinstance(operator,(ast.UAdd,ast.USub))
+           and all(choice in {"int","bool","int_bool","float"}for choice in alternatives(value.kind))):
+            return Expression(project(value.kind,value.code,lambda kind,code:
+                self.unary_builtin(operator,Expression(f"({code}).clone()",kind),node,wanted).code),wanted)
         from .native_complex_literals import unary as complex_unary
         primitive=complex_unary(self,operator,value,node,wanted)
         if primitive is not None:return primitive
@@ -2661,6 +2696,12 @@ class Emitter:
         from .native_percent_format import emit as percent_format
         formatted=percent_format(self,operator,left,right,node,wanted)
         if formatted is not None:return formatted
+        from .native_dict_merge import emit as dict_merge
+        merged=dict_merge(self,operator,left,right,node,wanted)
+        if merged is not None:return merged
+        from .native_deque_operators import emit as deque_operator
+        dequed=deque_operator(self,operator,left,right,node,wanted)
+        if dequed is not None:return dequed
         from .native_list_inplace_iterables import emit as list_inplace
         inplace=list_inplace(self,operator,left,right,node,wanted,identity)
         if inplace is not None:return inplace
@@ -2768,6 +2809,15 @@ class Emitter:
         from .native_variadic import comparison as tuple_sequence_comparison
         sequence_result=tuple_sequence_comparison(self,operator,left,right,node)
         if sequence_result is not None:return sequence_result
+        from .native_deque_operators import comparison as deque_comparison
+        dequed=deque_comparison(self,operator,left,right,node)
+        if dequed is not None:return dequed
+        from .native_range_protocols import comparison as range_comparison
+        ranged=range_comparison(self,operator,left,right,node)
+        if ranged is not None:return ranged
+        from .native_arrays import comparison as array_comparison
+        arrayed=array_comparison(self,operator,left,right,node)
+        if arrayed is not None:return arrayed
         from .native_bytearray import comparison as bytearray_comparison
         bytearray=bytearray_comparison(self,operator,left,right,node)
         if bytearray is not None:return bytearray
@@ -2779,6 +2829,19 @@ class Emitter:
             from .native_complex_powers import ordering
             error=ordering(self,operator,left,right,node)
             if error is not None:return error
+            if isinstance(operator,(ast.Eq,ast.NotEq)):
+                # complex_richcompare: components for complex operands, an exact real comparison with a
+                # zero imaginary part for int/float, and inequality for other types.
+                if a==b=="complex":
+                    code=f"{{let x=({left.code}).clone();let y=({right.code}).clone();x.real==y.real&&x.imag==y.imag}}"
+                else:
+                    number,other=(left,right)if a=="complex"else(right,left)
+                    held=self.fresh()
+                    if domain(other.kind)in {"int","bool","int_bool","float"}:
+                        real=self.comparison(ast.Eq(),Expression(held+".real","float"),Expression(f"({other.code}).clone()",other.kind),node)
+                        code=f"{{let {held}=({number.code}).clone();{held}.imag==0.0&&{real}}}"
+                    else:code="false"
+                return "!("+code+")"if isinstance(operator,ast.NotEq)else code
             raise ClassUnsupported(node,"complex comparison operators require native numeric comparison support",types=(("left",left.kind),("right",right.kind)),proof="complex comparison observer")
         if isinstance(operator,(ast.Is,ast.IsNot)):
             if a==b=='array':
@@ -3068,11 +3131,20 @@ class Emitter:
         from .native_int_bytes import emit as emit_int_bytes
         converted=emit_int_bytes(self,node)
         if converted is not None:return converted
+        from .native_numeric_slots import emit_call as emit_numeric_slot
+        converted=emit_numeric_slot(self,node)
+        if converted is not None:return converted
         from .native_complex_values import emit_call as emit_complex_call
         converted=emit_complex_call(self,node)
         if converted is not None:return converted
         from .native_builtin_hash import emit as emit_builtin_hash
         converted=emit_builtin_hash(self,node)
+        if converted is not None:return converted
+        from .native_builtin_callable import emit as emit_builtin_callable
+        converted=emit_builtin_callable(self,node)
+        if converted is not None:return converted
+        from .native_range_protocols import emit_call as emit_range_call
+        converted=emit_range_call(self,node)
         if converted is not None:return converted
         from .native_float_ratio import emit_call as emit_float_ratio
         converted=emit_float_ratio(self,node)
@@ -3662,7 +3734,9 @@ class Emitter:
             else:
                 from .native_tail_constructor_result import capture
                 with capture(self,node.value)as tail:value=self.expression(node.value)
-                if tail is not None and tail.code is not None:return 'return '+tail.code+';'
+                if tail is not None and tail.code is not None:
+                    from .native_statement_lifetimes import unbraced_expression
+                    return 'return '+unbraced_expression(tail.code)+';'
             from .native_statement_lifetimes import unbraced_expression
             return f"return Ok({unbraced_expression(self.coerce(value,shape(self.plan.result),node))});"
         if isinstance(node,ast.If):
@@ -3880,14 +3954,14 @@ def _text_helpers(runtime):
 def _structural_helpers(integer):
     if integer=="bigint":
         index="let index=index.to_i128()?;"
-        count="if count.is_negative(){return Ok(0);}let count=count.to_i128().ok_or_else(||\"OverflowError: cannot fit 'int' into an index-sized integer\".to_string())?;"
+        count="let count=count.to_i128().ok_or_else(||\"OverflowError: cannot fit 'int' into an index-sized integer\".to_string())?;if count<isize::MIN as i128{return Err(\"OverflowError: cannot fit 'int' into an index-sized integer\".into());}if count<0{return Ok(0);}"
         recursion="let value=value.to_i128().ok_or_else(||\"OverflowError: Python int too large to convert to C int\".to_string())?;"
         from_usize="Int::from_i128(value as i128)"
         offset="index.to_i128().and_then(|index|usize::try_from(index).ok())"
         fits="index.to_i128().map_or(false,|index|index>=isize::MIN as i128&&index<=isize::MAX as i128)"
     else:
         index="let index=*index;"
-        count="let count=*count as i128;if count<0{return Ok(0);}"
+        count="let count=*count as i128;if count<isize::MIN as i128{return Err(\"OverflowError: cannot fit 'int' into an index-sized integer\".into());}if count<0{return Ok(0);}"
         recursion="let value=*value as i128;"
         from_usize="value as NativeInt"
         offset="usize::try_from(*index).ok()"
@@ -4245,6 +4319,10 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     pieces.append(float_ratio_runtime(model))
     from .native_math_isclose import runtime as math_isclose_runtime
     pieces.append(math_isclose_runtime(model))
+    from .native_math_float_parts import runtime as math_float_parts_runtime
+    pieces.append(math_float_parts_runtime(model))
+    from .native_range_protocols import runtime as range_protocols_runtime
+    pieces.append(range_protocols_runtime(model))
     from .native_text_encoding import runtime as text_encoding_runtime
     pieces.append(text_encoding_runtime(model))
     from .native_text_expandtabs import runtime as expandtabs_runtime

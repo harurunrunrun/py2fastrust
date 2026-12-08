@@ -230,6 +230,46 @@ class Views:
         text='('+right.code+').source.clone()'
         return project(source,text,leaf)if union_kind(source)else leaf(source,text)
 
+    def comparison(self,emitter,operator,left,right,node):
+        """dictview_richcompare between two views: keys/items are set-like, values views compare by identity."""
+        from .native_classes import Expression,shape
+        from .native_unions import project,union_kind
+        from .native_class_builtins import _error
+        if not(view_kind(left.kind)and view_kind(right.kind)):return None
+        symbols={ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast.GtE:'>='}
+        if type(operator)not in symbols:return None
+        a,b=emitter.fresh(),emitter.fresh()
+        A,B=Expression(a,left.kind),Expression(b,right.kind)
+        modes=(left.kind.record.mode,right.kind.record.mode)
+        setup='let '+a+'=('+left.code+').clone();let '+b+'=('+right.code+').clone();'
+        if 'values'in modes:
+            # dict_values has no rich comparison: object identity for ==/!=, TypeError for ordering.
+            if isinstance(operator,(ast.Eq,ast.NotEq)):
+                code='Rc::ptr_eq(&'+a+',&'+b+')'if left.kind==right.kind else'false'
+                code='{'+setup+code+'}'
+                return '!('+code+')'if isinstance(operator,ast.NotEq)else code
+            message='"TypeError: \'%s\' not supported between instances of \'dict_%s\' and \'dict_%s\'".to_owned()'%(symbols[type(operator)],modes[0],modes[1])
+            return '{'+setup+_error(emitter,node,'bool',message).code+'}'
+
+        def contained(small,large):
+            source=shape(small.kind.record.source);mode=small.kind.record.mode
+            def branch(kind,text):
+                key,item,held,collected,element,label=(emitter.fresh()for _ in range(6))
+                part=self.project(emitter,kind,mode,key,item)
+                test=self.contains(emitter,node,Expression(element,part.kind),large)
+                return ('{let '+held+'='+text+';let '+collected+':Vec<_>='+held+'.borrow().entries.iter().map(|('+key+','+item+')|'+part.code+').collect();'
+                        "'"+label+':{for '+element+' in '+collected+'{if !('+test+"){break '"+label+' false;}}true}}')
+            text='('+small.code+').source.clone()'
+            return project(source,text,branch)if union_kind(source)else branch(source,text)
+        size=lambda side:'('+self.length(emitter,side)+')'
+        if isinstance(operator,(ast.Eq,ast.NotEq)):code=size(A)+'=='+size(B)+'&&'+contained(A,B)
+        elif isinstance(operator,ast.Lt):code=size(A)+'<'+size(B)+'&&'+contained(A,B)
+        elif isinstance(operator,ast.LtE):code=size(A)+'<='+size(B)+'&&'+contained(A,B)
+        elif isinstance(operator,ast.Gt):code=size(A)+'>'+size(B)+'&&'+contained(B,A)
+        else:code=size(A)+'>='+size(B)+'&&'+contained(B,A)
+        code='{'+setup+code+'}'
+        return '!('+code+')'if isinstance(operator,ast.NotEq)else code
+
     def cursor_payload(self,emitter,kind):
         from .native_classes import shape
         from .native_class_mappings import mapping_kind,canonical_type

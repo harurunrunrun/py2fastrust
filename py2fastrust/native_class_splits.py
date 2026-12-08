@@ -18,6 +18,10 @@ def _sites(model):
 
 
 def bind(name,arguments,keywords,defaults):
+    total=len(arguments)+len(keywords)
+    if total>2:
+        # _PyArg_UnpackKeywords checks the total count before keyword names.
+        return None,f'TypeError: {name}() takes at most 2 {"keyword " if not arguments else ""}arguments ({total} given)'
     try:return SIGNATURE.bind(arguments,keywords,defaults).by_name,None
     except CallBindingError as error:
         message=str(error)
@@ -103,6 +107,12 @@ def emit(emitter,node,receiver,arguments,keywords,wanted,*,collector=None,result
     separator=bound['sep'];reverse=site.name=='rsplit'
     def owner_branch(kind,text):
         def separator_branch(sep_kind,sep):
+            from .native_class_text_search import buffer_needle
+            raw=buffer_needle(sep_kind,sep)if kind=='bytes'else None
+            if raw is not None:
+                # bytes.split takes any buffer separator: split on its raw bytes.
+                held=emitter.fresh()
+                return '{let '+held+':Vec<u8>='+raw+';'+separator_branch('bytes',held)+'}'
             if sep_kind not in {kind,'none'}:
                 if kind=='bytes'and domain(sep_kind)=='object':
                     raise ClassUnsupported(node,'this bytes separator needs a user buffer protocol; split supports only captured builtin bytes or None',types=(('separator',sep_kind),),proof='split builtin separator representation')

@@ -353,7 +353,9 @@ class NativeIteratorForTests(NativeIteratorReductionTests):
                     self.compile(source,mode,release)
 
     def test_unproved_tuple_target_and_nested_list_aliases(self):
-        self.assertIsNone(try_generate_native("for (x,) in [1]:pass","case.py","i64"))
+        # The class-frame fallback converts it; the unpacking TypeError must match CPython.
+        from native_boundaries import converted_or_positioned
+        converted_or_positioned(self,"for (x,) in [1]:pass\n")
         self.differential("for x in zip([1]):print(x)",modes=("i64","i128","bigint"))
         self.differential("a=[[1]]\nfor row in a:row.append(2)",modes=("i64","i128","bigint"))
 

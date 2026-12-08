@@ -35,6 +35,7 @@ def analyze_call(model, plan, node, environment):
         receiver = model.expression(plan, function.value, environment)
         tag = domain(shape(receiver))
         if tag is None and not model.final:return model.cell(plan, node)
+        if tag == 'bytes' and function.attr == 'translate':return _analyze_bytes(model, plan, node, environment)
         if tag != 'str':return None
     if node.keywords or any(isinstance(argument, ast.Starred) for argument in node.args):
         raise ClassUnsupported(node, 'str.' + function.attr + ' takes positional arguments only; this call shape needs the TypeError path', proof='text translation signature')
@@ -92,10 +93,11 @@ def emit_call(emitter, node):
         setup += before
         if method == 'maketrans':setup += 'let _=' + receiver.code + ';'
     arguments = []
-    for argument in node.args:
+    for argument in list(node.args) + [keyword.value for keyword in node.keywords]:
         before, value = emitter.capture(emitter.expression(argument))
         setup += before
         arguments.append(value)
+    if method == 'bytes_translate':return Expression('{' + setup + _translate_bytes(emitter, node, receiver, arguments, record) + '}', 'bytes')
     if method == 'translate':return Expression('{' + setup + _translate(emitter, node, receiver, arguments[0]) + '}', 'str')
     wanted = emitter.kind(node)
     record.emitted = True
@@ -157,3 +159,36 @@ def _translate(emitter, node, receiver, table):
     return ('let ' + text + '=(' + receiver.code + ').clone();let ' + owner + '=(' + table.code + ').clone();let mut ' + out + '=String::with_capacity(' + text + '.as_str().len());'
             'for ' + character + ' in ' + text + '.as_str().chars(){let ' + found + '=match ' + query + '{Some(' + canonical_name + ')=>' + owner + '.borrow().get(&' + canonical_name + ').cloned(),None=>None};'
             'match ' + found + '{None=>' + out + '.push(' + character + '),Some(' + value + ')=>{' + body + '}}}let ' + text + '=NativeText::from(' + out + ');' + text)
+
+
+def _analyze_bytes(model, plan, node, environment):
+    """bytes.translate(table[, delete]) with a None or bytes table (Objects/bytesobject.c)."""
+    from .native_classes import ClassUnsupported, shape
+    arguments = list(node.args)
+    names = [keyword.arg for keyword in node.keywords]
+    if any(isinstance(argument, ast.Starred) for argument in arguments) or None in names or not set(names) <= {'delete'} or not 1 <= len(arguments) + len(names) <= 2 or not arguments:
+        raise ClassUnsupported(node, 'bytes.translate takes a table and an optional delete argument; other call shapes need the TypeError path', proof='bytes translation signature')
+    values = arguments + [keyword.value for keyword in node.keywords]
+    kinds = [shape(model.expression(plan, value, environment)) for value in values]
+    if any(kind is None for kind in kinds):
+        if not model.final:return model.cell(plan, node)
+    if kinds[0] not in ('none', 'bytes') or (len(kinds) == 2 and kinds[1] != 'bytes'):
+        raise ClassUnsupported(node, 'bytes.translate is implemented for a None or bytes table and bytes deletions; other buffers need their conversion protocol', types=tuple(('argument ' + str(index + 1), kind) for index, kind in enumerate(kinds)), proof='bytes translation arguments')
+    _sites(model)[(plan.index, id(node))] = ('bytes_translate', tuple(kinds), True)
+    return model.cell(plan, node, 'bytes')
+
+
+def _translate_bytes(emitter, node, receiver, arguments, kinds):
+    data, out, table, delete, byte = (emitter.fresh() for _ in range(5))
+    code = 'let ' + data + '=(' + receiver.code + ').clone();'
+    if kinds[0] == 'bytes':
+        failure = emitter.at('Err::<(),String>("ValueError: translation table must be 256 characters long".to_owned())', node)
+        code += 'let ' + table + '=(' + arguments[0].code + ').clone();if ' + table + '.len()!=256{' + failure + ';}'
+    else:
+        code += 'let _=' + arguments[0].code + ';'
+    code += 'let mut ' + delete + '=[false;256];'
+    if len(arguments) == 2:
+        code += 'for ' + byte + ' in (' + arguments[1].code + ').iter(){' + delete + '[*' + byte + ' as usize]=true;}'
+    mapped = (table + '[*' + byte + ' as usize]') if kinds[0] == 'bytes' else '*' + byte
+    code += ('let ' + out + ':Vec<u8>=' + data + '.iter().filter(|' + byte + '|!' + delete + '[**' + byte + ' as usize]).map(|' + byte + '|' + mapped + ').collect();' + out)
+    return code

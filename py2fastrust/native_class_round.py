@@ -164,7 +164,7 @@ def emit(emitter, node, arguments, keywords, wanted):
                     if emitter.model.integer == 'bigint' else f'({count}) as i128')
             # Under float identity the rounded value is a new float object.
             return emitter.encoded(wrap(emitter, f'class_round_float({raw},{wide})', node), 'float', wanted, node)
-        if domain(number.kind) not in INTEGRAL:
+        if domain(number.kind) not in INTEGRAL and domain(number.kind) != 'float':
             return _error(emitter, node, wanted,
                 'format!("TypeError: type {} doesn\'t define __round__ method",' + _type_name(emitter, number, node) + ')')
         if domain(digits.kind) not in INTEGRAL | {'none'}:

@@ -79,6 +79,13 @@ def byte_needle(emitter,node,value):
     return emitter.at(integer+'.filter(|'+variable+'|*'+variable+'>=0&&*'+variable+'<=255).map(|'+variable+'|'+variable+' as u8).ok_or_else(||"ValueError: byte must be in range(0, 256)".to_owned())',node)
 
 
+def buffer_needle(kind,text):
+    """Raw bytes of a bytearray or array.array needle (bytes methods accept any buffer)."""
+    if getattr(kind,'_native_bytearray',False):return '('+text+').0.borrow().clone()'
+    if getattr(kind,'_native_array',False):return '('+text+').0.borrow().iter().flat_map(|item|item.to_ne_bytes()).collect::<Vec<u8>>()'
+    return None
+
+
 def emit(emitter,node,receiver,arguments,keywords,wanted):
     from .native_classes import Expression,ClassUnsupported,domain
     from .native_class_builtins import _error,_type_name
@@ -122,13 +129,18 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
                     for index,element in reversed(list(enumerate(pattern_kind.fields))):
                         current=checked_pattern(element,'('+pattern_text+').'+str(index)+'.clone()',True)
                         result='if '+current+'{true}else{'+result+'}'
-                    return '{'+result+'}'
+                    # An if-chain is already an expression: block tails and match arms need no braces.
+                    return result
                 if not inside_tuple and tag=='tuple_sequence':
                     item,result=emitter.fresh(),emitter.fresh()
                     predicate=checked_pattern(pattern_kind.element,item+'.clone()',True)
                     return '{let mut '+result+'=false;for '+item+' in ('+pattern_text+').iter(){if '+predicate+'{'+result+'=true;break;}}'+result+'}'
                 if pattern_kind==kind:
                     return finish(kind,text,'&('+pattern_text+')',start,stop)
+                raw=buffer_needle(pattern_kind,pattern_text)if kind=='bytes'else None
+                if raw is not None:
+                    held=emitter.fresh()
+                    return '{let '+held+':Vec<u8>='+raw+';'+finish(kind,text,'&'+held,start,stop)+'}'
                 if kind=='bytes'and tag=='object':
                     raise ClassUnsupported(node,'this byte prefix/suffix pattern needs a user buffer protocol; the native adapter accepts builtin bytes or tuples of builtin bytes',types=(('pattern',pattern_kind),),proof='prefix/suffix builtin buffer representation')
                 typename=_type_name(emitter,Expression(pattern_text,pattern_kind),node)
@@ -147,6 +159,10 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
                 before,start,stop=bounds()
                 return '{'+before+finish(kind,text,'&('+pattern_text+')',start,stop)+'}'
             if pattern_kind=='bytes':return finish(kind,text,'&('+pattern_text+')',start,stop)
+            raw=buffer_needle(pattern_kind,pattern_text)
+            if raw is not None:
+                held=emitter.fresh()
+                return '{let '+held+':Vec<u8>='+raw+';'+finish(kind,text,'&'+held,start,stop)+'}'
             if pattern_kind in {'int','bool','int_bool'}:
                 byte=emitter.fresh();checked=byte_needle(emitter,node,Expression(pattern_text,pattern_kind))
                 return '{let '+byte+'=['+checked+'];'+finish(kind,text,'&'+byte,start,stop)+'}'

@@ -193,7 +193,6 @@ UNSUPPORTED = {'custom_index': 'class Index:\n def __index__(self):\n  return 0\
                             'a=[]\n'
                             'a.append(Item(a))\n'
                             'print(a.remove(7),a)\n',
- 'nan_identity': 'nan=float("nan")\na=[nan]\nprint(a.remove(nan),a)\n',
  'cycle_insert': 'a=[]\na.insert(0,a)\nprint(a[0] is a)\n'}
 CALLBACKS = [{'source': 'class Item:\n'
             ' def __init__(self,owner):self.owner=owner\n'

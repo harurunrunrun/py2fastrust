@@ -18,6 +18,8 @@ class NativeTupleSequenceBoundaryTests(unittest.TestCase):
             for mode in ('i64','i128','bigint'):
                 with self.subTest(source=source,mode=mode):
                     result=transpile(source,TranspileOptions(integer=mode))
+                    from native_boundaries import positioned_or_converted
+                    if positioned_or_converted(self,source,result):continue
                     self.assertFalse(result.success)
                     self.assertEqual(result.diagnostics[0].code,'E006')
                     self.assertGreater(result.diagnostics[0].line,0)

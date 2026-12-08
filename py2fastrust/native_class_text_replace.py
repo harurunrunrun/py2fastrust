@@ -41,8 +41,9 @@ def analyze(model,plan,node,receiver,arguments,keywords):
 def bind(kind,arguments,keywords,default):
     if kind=='bytes'and keywords:return None,'TypeError: bytes.replace() takes no keyword arguments'
     total=len(arguments)+len(keywords)
+    # _PyArg_UnpackKeywords: the total count first, then the required positionals.
+    if total>3:return None,f'TypeError: replace() takes at most 3 {"keyword " if not arguments else ""}arguments ({total} given)'
     if len(arguments)<2:return None,f'TypeError: replace() takes at least 2 positional arguments ({len(arguments)} given)'
-    if total>3:return None,f'TypeError: replace() takes at most 3 arguments ({total} given)'
     for name,value in keywords:
         if name!='count':return None,f"TypeError: replace() got an unexpected keyword argument '{name}'"
     return SIGNATURE.bind(arguments,keywords,{'count':default}).by_name,None
@@ -80,10 +81,20 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
                     message='format!("TypeError: replace() argument '+str(position)+' must be str, not {}",'+typename+')'
                 else:message='format!("TypeError: a bytes-like object is required, not \'{}\'",'+_type_name(emitter,value,node)+')'
                 return _error(emitter,node,wanted,message).code
+            from .native_class_text_search import buffer_needle
+            prefix=''
+            # bytes.replace takes any buffer for both operands (raw bytes of bytearray/array).
+            raw=buffer_needle(old_kind,old)if kind=='bytes'else None
+            if raw is not None:
+                held=emitter.fresh();prefix='let '+held+':Vec<u8>='+raw+';';old=held;old_kind='bytes'
             if old_kind!=kind:return invalid(Expression(old,old_kind),1)
             def new_branch(new_kind,new):
+                setup=prefix
+                raw=buffer_needle(new_kind,new)if kind=='bytes'else None
+                if raw is not None:
+                    held=emitter.fresh();setup+='let '+held+':Vec<u8>='+raw+';';new=held;new_kind='bytes'
                 if new_kind!=kind:return invalid(Expression(new,new_kind),2)
-                limit=emitter.fresh();before='let '+limit+'='+count(emitter,node,bound['count'])+';'
+                limit=emitter.fresh();before=setup+'let '+limit+'='+count(emitter,node,bound['count'])+';'
                 function='native_frame_text_replace'if kind=='str'else'native_frame_bytes_replace'
                 code=emitter.at(function+'(&('+text+'),&('+old+'),&('+new+'),'+limit+')',node)
                 if kind=='str':code='NativeText::from('+code+')'

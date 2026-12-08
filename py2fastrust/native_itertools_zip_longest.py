@@ -12,7 +12,8 @@ def bind(positional, keywords):
     fill = None
     for name, value in keywords:
         if name != 'fillvalue':
-            return None, f"TypeError: zip_longest() got an unexpected keyword argument '{name}'"
+            # zip_longest_new reports an unknown keyword without naming it.
+            return None, "TypeError: zip_longest() got an unexpected keyword argument"
         fill = value
     return (list(positional), fill), None
 

@@ -34,6 +34,8 @@ def positional(g,plan,environment):
     maximum=plan.kind is ConsumerKind.MAX_ARGUMENTS
     for name in names[1:]:
         test=comparison(g,_Expression(name,kind),_Expression(best,kind),maximum,plan.node)
+        # A block-shaped comparison needs parentheses, not braces, as an if condition.
+        if test.startswith('{')and test.endswith('}'):test='('+test+')'
         setup.append(f"if {test} {{{best}={name};}}")
     constant=None
     if all(value.constant is not None for value in values):

@@ -156,7 +156,8 @@ def _sort_code(g,owner,element,node,environment,reverse,key,*,forbidden_owners=(
     else:
         argument = "\0sort_" + g.temporary()
         inside = environment.copy()
-        inside[argument] = _Binding(f"(*{item})",element)
+        # A shared row is an Rc handle: the key call may take it by value, so pass a cheap clone.
+        inside[argument] = _Binding(f"(*{item}).clone()" if isinstance(element,SharedListType) else f"(*{item})",element)
         call = ast.copy_location(ast.Call(func=key,args=[ast.Name(id=argument,ctx=ast.Load())],keywords=[]),node)
         ast.fix_missing_locations(call)
         value = g.expression(call,inside)

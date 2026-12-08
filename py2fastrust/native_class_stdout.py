@@ -66,7 +66,8 @@ def emit(emitter, node, identity, arguments, keywords, wanted):
         if isinstance(kind, EmptyType):
             return 'native_empty::<' + emitter.rust_type(wanted) + '>(' + code + ')'
         if kind != 'str':
-            name = ('"_io.TextIOWrapper"' if kind in {'stdout', 'stderr'} else
+            # _PyArg_BadArgument names None as "None", other values by type name.
+            name = ('"None"' if kind == 'none' else '"_io.TextIOWrapper"' if kind in {'stdout', 'stderr'} else
                     '"builtin_function_or_method"' if kind in CALLABLES else
                     _type_name(emitter, Expression(code, kind), node))
             return emitter.at('Err::<' + emitter.rust_type(wanted)

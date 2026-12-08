@@ -99,6 +99,8 @@ class NativeExpressionResultTests(unittest.TestCase):
         for source in ('flag=int(input())\nitems={1:2}\nchosen=items if flag else {}\nprint(chosen)\n',):
             for mode in ('i64','i128','bigint'):
                 result=transpile(source,TranspileOptions(integer=mode))
+                from native_boundaries import positioned_or_converted
+                if positioned_or_converted(self,source,result):break
                 self.assertFalse(result.success)
                 self.assertEqual(result.diagnostics[0].code,'E006')
                 self.assertIn('actual-value result ownership',result.diagnostics[0].message)

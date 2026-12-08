@@ -61,3 +61,11 @@ def converted_or_positioned(test, source, inputs=("",)):
                                          (reference.returncode, _addresses(reference.stdout)), actual.stderr)
                         test.assertEqual(normalized_stderr(actual.stderr), normalized_stderr(reference.stderr))
     return all(converted)
+
+
+def positioned_or_converted(test, source, result, inputs=("",)):
+    """For a guard loop: True (after checking it against CPython) when ``source`` now converts."""
+    if not result.success:
+        return False
+    converted_or_positioned(test, source, inputs)
+    return True

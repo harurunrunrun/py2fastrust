@@ -144,10 +144,14 @@ def _region(emitter,code,result_type):
     return f'(async{{{body}}}).await'
 
 
-def _protected(emitter,statements,result_type,bind=None):
+def _protected(emitter,statements,result_type,bind=None,active=None):
     boundaries=getattr(emitter,'context_flow_boundaries',None)
     if boundaries is None:boundaries=emitter.context_flow_boundaries=[]
     boundaries.append(len(emitter.loops))
+    # The except clause's caught error: a bare raise inside re-raises it.
+    exceptions=getattr(emitter,'active_exceptions',None)
+    if exceptions is None:exceptions=emitter.active_exceptions=[]
+    if active is not None:exceptions.append(active)
     try:
         code=''
         if bind is not None:
@@ -157,7 +161,9 @@ def _protected(emitter,statements,result_type,bind=None):
             text=('NativeText::from(match '+error+'.message.find(": "){Some(index)=>'+error+'.message[index+2..].to_owned(),None=>String::new()})')
             code=emitter.assign_name(handler,Expression(text,'str'))
         code+=emitter.statements(statements)
-    finally:boundaries.pop()
+    finally:
+        boundaries.pop()
+        if active is not None:exceptions.pop()
     return _region(emitter,code,result_type)
 
 
@@ -181,8 +187,8 @@ def emit(emitter,node):
     branches=[]
     for handler in handlers:
         region=_protected(emitter,handler.node.body,result_type,
-                          bind=None if handler.node.name is None else(handler.node,previous))
-        branches.append(f'if {_match(error,handler.names)}{{let {previous}={error};match {region}{{Err(mut {raised})=>{{{attach}(&mut {raised},{previous});Err({raised})}},{value}=>{value}}}}}')
+                          bind=None if handler.node.name is None else(handler.node,previous),active=previous)
+        branches.append(f'if {_match(error,handler.names)}{{let {previous}={error};match {region}{{Err(mut {raised})=>{{if !class_exception_same_error(&{raised},&{previous}){{{attach}(&mut {raised},{previous});}}Err({raised})}},{value}=>{value}}}}}')
     dispatch='else '.join(branches+[f'{{Err({error})}}'])if branches else f'Err({error})'
     lines.append(f'let {outcome}:{flow}=match {outcome}{{Ok(ClassWithFlow::Normal)=>{orelse},Ok({value})=>Ok({value}),Err({error})=>{dispatch}}};')
     if node.finalbody:

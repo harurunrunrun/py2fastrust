@@ -201,6 +201,8 @@ class StoredRangeProofTests(unittest.TestCase):
             for integer in ("i64","i128","bigint"):
                 with self.subTest(integer=integer),patch("py2fastrust.codegen.generate",side_effect=AssertionError("VM entered")):
                     result=transpile(source,TranspileOptions(integer=integer,filename="boundary.py"))
+                from native_boundaries import positioned_or_converted
+                if positioned_or_converted(self,source,result):continue
                 self.assertFalse(result.success)
                 error=result.diagnostics[0]
                 self.assertEqual(error.code,"E006");self.assertEqual(error.filename,"boundary.py")

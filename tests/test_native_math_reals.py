@@ -30,25 +30,35 @@ class MathRealCapabilityTests(unittest.TestCase):
         for integer in ('i64','i128'):
             self.assertFalse(select_frames(build_program(source,'main.py').main,integer=integer).required)
 
-    def check_custom_protocol(self,name,protocol):
-        result=2.0 if name=='sqrt'else 2
-        source='import math\nclass Number:\n def '+protocol+'(self):return '+repr(result)+'\nprint(math.'+name+'(Number()))\n'
+    def test_custom_sqrt_protocol_is_explicit(self):
+        source = "import math\nclass Number:\n def __float__(self):return 2.0\nprint(math.sqrt(Number()))\n"
         for integer in ('i64','i128','bigint'):
             converted=transpile(source,TranspileOptions(integer=integer))
             self.assertFalse(converted.success)
             self.assertEqual(converted.diagnostics[0].code,'E006')
             self.assertGreater(converted.diagnostics[0].line,0)
-            self.assertIn(protocol,converted.diagnostics[0].message)
-
-    def test_custom_sqrt_protocol_is_explicit(self):self.check_custom_protocol('sqrt','__float__')
-    def test_custom_floor_protocol_is_explicit(self):self.check_custom_protocol('floor','__floor__')
-    def test_custom_ceil_protocol_is_explicit(self):self.check_custom_protocol('ceil','__ceil__')
-    def test_custom_trunc_protocol_is_explicit(self):self.check_custom_protocol('trunc','__trunc__')
+            self.assertIn('__float__',converted.diagnostics[0].message)
 
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class MathRealExecutionTests(unittest.TestCase):
     exercise=text_helpers.SplitExecutionTests.exercise
+
+    def test_custom_rounding_protocols(self):
+        self.exercise("""import math
+class Number:
+    def __floor__(self):
+        print("floor")
+        return 2
+    def __ceil__(self):
+        print("ceil")
+        return 3
+    def __trunc__(self):
+        print("trunc")
+        return 4
+value = Number()
+print(math.floor(value), math.ceil(value), math.trunc(value))
+""")
 
     def test_unpruned_integer_math_support_uses_reached_kernels(self):
         source="import math\ndef divisor(value):return math.gcd(value,6)\nprint(divisor(8))\n"

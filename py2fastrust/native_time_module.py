@@ -6,7 +6,9 @@ count is a whole number of seconds, otherwise ``ns / 1e9``. ``monotonic()`` and
 ``perf_counter()`` read the monotonic clock; Python leaves their reference
 point undefined, so the native clock measures from a process-wide origin and
 only differences are meaningful, as in CPython. The ``*_ns`` variants return
-the same readings as integers. ``sleep(secs)`` converts its argument with the
+the same readings as integers. ``process_time()`` reads the process CPU-time
+clock with clock_gettime(CLOCK_PROCESS_CPUTIME_ID), as py_process_time does on
+Linux and macOS. ``sleep(secs)`` converts its argument with the
 ``_PyTime_FromSecondsObject`` rules (round away from zero, 64-bit nanosecond
 range) before checking the sign, then suspends the thread.
 
@@ -19,7 +21,8 @@ converter, like the rest of its builtin-module facts.
 from dataclasses import dataclass
 import sys
 
-CLOCKS = {'time': 'class_time_realtime_ns()', 'monotonic': 'class_time_monotonic_ns()', 'perf_counter': 'class_time_monotonic_ns()'}
+CLOCKS = {'time': 'class_time_realtime_ns()', 'monotonic': 'class_time_monotonic_ns()', 'perf_counter': 'class_time_monotonic_ns()',
+          'process_time': 'class_time_process_ns()'}
 NAMES = frozenset(CLOCKS) | frozenset(name + '_ns' for name in CLOCKS) | {'sleep'}
 
 
@@ -112,6 +115,17 @@ fn class_time_realtime_ns()->i128 {
         Ok(elapsed)=>elapsed.as_nanos() as i128,
         Err(error)=>-(error.duration().as_nanos() as i128),
     }
+}
+
+#[cfg(any(target_os="linux",target_os="macos"))]
+fn class_time_process_ns()->i128 {
+    #[repr(C)] struct ClassTimespec{seconds:i64,nanoseconds:i64}
+    unsafe extern "C" { fn clock_gettime(clock:i32,value:*mut ClassTimespec)->i32; }
+    const CLOCK:i32=if cfg!(target_os="macos"){12}else{2};
+    let mut value=ClassTimespec{seconds:0,nanoseconds:0};
+    let status=unsafe{clock_gettime(CLOCK,&mut value)};
+    assert_eq!(status,0,"clock_gettime(CLOCK_PROCESS_CPUTIME_ID) failed");
+    value.seconds as i128*1_000_000_000+value.nanoseconds as i128
 }
 
 fn class_time_monotonic_ns()->i128 {

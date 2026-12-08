@@ -702,6 +702,8 @@ class Mappings:
 
     def comparison(self,emitter,operator,left,right,node):
         from .native_classes import Expression,shape,ClassUnsupported
+        viewed=self.views.comparison(emitter,operator,left,right,node)
+        if viewed is not None:return viewed
         if getattr(right.kind,'_native_mapping_view',False)and isinstance(operator,(ast.In,ast.NotIn)):
             code=self.views.contains(emitter,node,left,right)
             return '!('+code+')'if isinstance(operator,ast.NotIn)else code
@@ -732,8 +734,39 @@ class Mappings:
         if mapping_kind(left.kind)and isinstance(operator,(ast.Is,ast.IsNot)):
             code='Rc::ptr_eq(&'+left.code+','+'&'+right.code+')'if left.kind==right.kind else'false'
             return '!('+code+')'if isinstance(operator,ast.IsNot)else code
+        from .native_counter_algebra import comparison as counter_comparison
+        counted=counter_comparison(emitter,operator,left,right,node)
+        if counted is not None:return counted
+        equal=self._dict_equal(emitter,operator,left,right,node)
+        if equal is not None:return equal
         from .native_set_algebra import comparison as set_comparison
         return set_comparison(emitter,operator,left,right,node)
+
+    def _dict_equal(self,emitter,operator,left,right,node):
+        """dict_richcompare ==/!= (dict_equal): equal sizes, then every left key found with an equal value."""
+        from .native_classes import Expression,shape,domain,ClassUnsupported
+        from .native_float_identity import search_equal
+        from .native_types import alternatives
+        if not isinstance(operator,(ast.Eq,ast.NotEq)):return None
+        if not all(mapping_kind(side.kind)and side.kind.record.category=='dict'for side in(left,right)):return None
+        for side in(left,right):
+            value=shape(side.kind.record.value)
+            if value is not None and any(domain(choice)=='object'for choice in alternatives(value)):
+                raise ClassUnsupported(node,'comparing dictionaries of source instances needs __eq__ dispatch with the dict mutation check; builtin values are implemented',proof='dict equality protocol')
+        a,b,items,key,item,found,canonical_name,label=(emitter.fresh()for _ in range(8))
+        key_kind=shape(left.kind.record.key);value_kind=shape(left.kind.record.value)
+        query=query_canonical(emitter,Expression(key,key_kind),shape(right.kind.record.key))
+        test=search_equal(emitter,Expression(item+'.clone()',value_kind),Expression(found+'.clone()',shape(right.kind.record.value)),node)
+        code=('{let '+a+'=('+left.code+').clone();let '+b+'=('+right.code+').clone();'
+              # The same dict compares every value with itself: identity makes each comparison true.
+              +('if Rc::ptr_eq(&'+a+',&'+b+'){true}else 'if left.kind==right.kind else'')+
+              'if '+a+'.borrow().len()!='+b+'.borrow().len(){false}else{'
+              'let '+items+':Vec<_>='+a+'.borrow().entries.iter().map(|('+key+','+item+')|('+key+'.clone(),'+item+'.clone())).collect();'
+              "'"+label+':{for ('+key+','+item+') in '+items+'.iter(){'
+              'let '+found+'=match '+query+'{Some('+canonical_name+')=>'+b+'.borrow().get(&'+canonical_name+').cloned(),None=>None};'
+              'let Some('+found+')='+found+" else{break '"+label+' false;};'
+              'if !('+test+"){break '"+label+' false;}}true}}}')
+        return '!('+code+')'if isinstance(operator,ast.NotEq)else code
 
     def runtime(self,emitter):
         from .native_classes import shape

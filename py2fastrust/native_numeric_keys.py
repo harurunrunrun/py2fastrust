@@ -98,6 +98,11 @@ def literal_non_nan(node):
     return isinstance(node,ast.UnaryOp)and isinstance(node.op,(ast.UAdd,ast.USub))and isinstance(node.operand,ast.Constant)and type(node.operand.value)in {int,float}and literal_non_nan(node.operand)
 
 
+def integral_float(model,node):
+    """A builtin float() call whose argument is an integer: never NaN."""
+    return isinstance(node,ast.Call)and getattr(model,'native_integral_floats',{}).get(id(node),False)
+
+
 def sequence_non_nan(node):
     return isinstance(node,(ast.List,ast.Tuple))and all(literal_non_nan(child)for child in node.elts)
 
@@ -125,7 +130,7 @@ def non_nan_record(model,record,active=frozenset()):
             if site!=id(node)or node.keywords:continue
             choices=alternatives(shape(receiver))
             if name=='add'and any(mapping_kind(kind)and kind.record is record for kind in choices):
-                return len(node.args)==1 and literal_non_nan(node.args[0])
+                return len(node.args)==1 and (literal_non_nan(node.args[0])or integral_float(model,node.args[0]))
             if name=='copy'and node is record.node and record.operation=='copy':
                 return bool(choices)and all(mapping_kind(kind)and non_nan_record(model,kind.record,active)for kind in choices)
         for(_,site),call in model.mappings.set_methods.sites.items():

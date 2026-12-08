@@ -57,7 +57,8 @@ def _layout(model, pattern, kind):
     from .native_types import ListType, TupleSequenceType, TupleType, alternatives
     if kind is None:return None
     if len(alternatives(kind)) > 1:
-        raise _unsupported(pattern, 'sequence patterns on a value of union type; this sequence')
+        # Union subjects are matched per alternative (see _visit and emit).
+        raise _unsupported(pattern, 'sequence patterns on a nested value of union type; this sequence')
     star = next((index for index, item in enumerate(pattern.patterns) if isinstance(item, ast.MatchStar)), None)
     fixed = len(pattern.patterns) - (star is not None)
     if isinstance(kind, TupleType):
@@ -74,6 +75,9 @@ def _layout(model, pattern, kind):
         return list(kind.fields[:star]) + list(kind.fields[count - after:]), rest_kind
     if isinstance(kind, (ListType, TupleSequenceType)):
         return [kind.element] * fixed, ListType(kind.element)
+    from .native_classes import domain
+    if domain(kind) == 'range':
+        return ['int'] * fixed, ListType('int')
     if kind in _NEVER_SEQUENCE or isinstance(kind, InstanceType) or getattr(kind, '_native_class_mapping', False):
         return None
     raise _unsupported(pattern, 'sequence patterns on this value type; this sequence')
@@ -93,6 +97,9 @@ def _visit(model, plan, pattern, kind, subject, attempt, captures, top):
     elif isinstance(pattern, ast.MatchOr):
         for alternative in pattern.patterns:
             _visit(model, plan, alternative, kind, subject, attempt, captures, top)
+    elif isinstance(pattern, ast.MatchSequence) and top and len(_alternatives(kind)) > 1:
+        for choice in _alternatives(kind):
+            _visit(model, plan, pattern, choice, subject, attempt, captures, False)
     elif isinstance(pattern, ast.MatchSequence):
         layout = _layout(model, pattern, kind)
         if layout is None:
@@ -108,6 +115,11 @@ def _visit(model, plan, pattern, kind, subject, attempt, captures, top):
                 continue
             _visit(model, plan, item, kinds[position], subject, attempt, captures, False)
             position += 1
+
+
+def _alternatives(kind):
+    from .native_types import alternatives
+    return alternatives(kind) if kind is not None else ()
 
 
 def analyze(model, plan, node, environment):
@@ -154,6 +166,21 @@ def _items(emitter, pattern, value):
             values = ['(' + value.code + ').' + str(index) + '.clone()' for index in range(star, count - after)]
             return 'class_list(vec![' + ','.join(values) + '])'
         return 'true', item, rest
+    from .native_classes import domain
+    if domain(kind) == 'range':
+        from .native_range_protocols import require
+        require(emitter.model)
+        length = emitter.at('class_range_len(&(' + value.code + '))', pattern)
+        held = emitter.fresh()
+        size = '{let ' + held + '=' + length + ';' + held + '}'
+        test = 'true' if star is not None and fixed == 0 else size + ('==' if star is None else '>=') + str(fixed)
+        def item(position):
+            index = str(position) if star is None or position < star else size + '-' + str(fixed - position)
+            return Expression('class_range_item(&(' + value.code + '),' + index + ')', 'int')
+        def rest():
+            index = emitter.fresh()
+            return ('class_list((' + str(star) + '..' + size + '-' + str(fixed - star) + ').map(|' + index + '|class_range_item(&(' + value.code + '),' + index + ')).collect())')
+        return test, item, rest
     if isinstance(kind, ListType):
         if not emitter.rust_type(kind).startswith('ClassList<'):
             raise _unsupported(pattern, 'sequence patterns on this specialized list storage; this sequence')
@@ -161,7 +188,8 @@ def _items(emitter, pattern, value):
     else:
         borrow = '.as_slice()'
     length = '(' + value.code + ')' + borrow + '.len()'
-    test = length + ('==' if star is None else '>=') + str(fixed)
+    # A star-only pattern matches every length (no always-true usize comparison).
+    test = 'true' if star is not None and fixed == 0 else length + ('==' if star is None else '>=') + str(fixed)
     def item(position):
         if star is None or position < star:
             index = str(position)
@@ -213,10 +241,20 @@ def _match(emitter, pattern, value, binds):
 
 def emit(emitter, node):
     from .native_classes import Expression
+    from .native_unions import project, union_kind
     before, subject = emitter.capture(emitter.expression(node.subject))
     holder, matched = emitter.fresh(), emitter.fresh()
     code = before + 'let ' + holder + '=' + subject.code + ';let mut ' + matched + '=false;'
-    value = Expression(holder, subject.kind)
+    if union_kind(subject.kind) and any(isinstance(case.pattern, ast.MatchSequence) for case in node.cases):
+        # Each alternative runs the whole case chain against its own typed value.
+        def chain(kind, text):
+            return '{' + _chain(emitter, node, Expression('(' + text + ').clone()', kind), matched) + '}'
+        return '{' + code + project(subject.kind, holder, chain) + ';}'
+    return '{' + code + _chain(emitter, node, Expression(holder, subject.kind), matched) + '}'
+
+
+def _chain(emitter, node, value, matched):
+    code = ''
     for case in node.cases:
         binds = []
         test = _match(emitter, case.pattern, value, binds)
@@ -224,4 +262,4 @@ def emit(emitter, node):
         body = emitter.statements(case.body)
         code += ('if !' + matched + '{if ' + test + '{' + ''.join(binds) + 'if ' + guard + '{'
                  + matched + '=true;' + body + '}}}')
-    return '{' + code + '}'
+    return code

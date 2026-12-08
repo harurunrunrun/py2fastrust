@@ -27,7 +27,10 @@ def analyze(model,plan,node,environment):
     bits=0 if model.integer=='bigint'else 128 if model.integer=='i128'else 64
     if node.msg is not None and literal_truth(node.test,bits)is not True:
         # This path raises; its binding effects never reach the normal edge.
-        model.expression(plan,node.msg,Environment(environment))
+        message=model.expression(plan,node.msg,Environment(environment))
+        # AssertionError(msg) is shown with str(): register source __str__/__repr__ demands.
+        from .native_source_display import analyze as analyze_display
+        analyze_display(model,plan,node.msg,message,environment)
 
 
 def _message_supported(kind):
@@ -40,6 +43,14 @@ def _message_supported(kind):
     if getattr(kind,'_key_container',False):
         return _message_supported(kind.key)and(not hasattr(kind,'value')or _message_supported(kind.value))
     return kind in {'int','bool','int_bool','str','bytes','float','none','list_int','dict_int','set_int','deque_int','matrix_int'}
+
+
+def _object_message(kind):
+    """Source instances (and unions with them) are shown through the frame display protocol."""
+    from .native_classes import domain
+    from .native_types import alternatives
+    kinds=alternatives(kind)or(kind,)
+    return any(domain(choice)=='object'for choice in kinds)and all(domain(choice)=='object'or _message_supported(choice)for choice in kinds)
 
 
 def lower(g,node,environment=None):
@@ -56,7 +67,7 @@ def lower(g,node,environment=None):
     if node.msg is None:failure='String::from("AssertionError")'
     else:
         value=g.expression(node.msg)if framed else g.expression(node.msg,environment.copy())
-        if not _message_supported(value.kind):
+        if not _message_supported(value.kind)and not(framed and _object_message(value.kind)):
             raise _Unsupported('this assertion message requires Python object/function string conversion or recursive container protocols; those exception-message protocols are not implemented',node=node.msg,operation='assertion message conversion',types=(('message',value.kind),),proof='Python AssertionError message string protocol')
         captured=g.fresh()if framed else g.temporary()
         text=g.fresh()if framed else g.temporary()

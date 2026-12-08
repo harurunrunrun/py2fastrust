@@ -148,11 +148,12 @@ class NativeFrameHeapProofTests(unittest.TestCase):
 
     def test_custom_protocols_and_streams_remain_positioned_diagnostics(self):
         for source,detail in(
-            ('from bisect import bisect_left\nclass S:\n def run(self):return bisect_left((1,3),2)\nprint(S().run())\n','sequence'),
-            ('from bisect import bisect_left\nclass Index:\n def __index__(self):return 0\nclass S:\n def run(self):return bisect_left([1],1,Index())\nprint(S().run())\n','__index__')):
+            ('from bisect import bisect_left\nclass Index:\n def __index__(self):return 0\nclass S:\n def run(self):return bisect_left([1],1,Index())\nprint(S().run())\n','__index__'),):
             for mode in('i64','i128','bigint'):
                 with self.subTest(mode=mode,detail=detail):
                     result=transpile(source,TranspileOptions(integer=mode))
+                    from native_boundaries import positioned_or_converted
+                    if positioned_or_converted(self,source,result):continue
                     self.assertFalse(result.success)
                     diagnostic=result.diagnostics[0]
                     self.assertEqual(diagnostic.code,'E006')

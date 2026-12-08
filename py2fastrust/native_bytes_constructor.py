@@ -15,8 +15,27 @@ def _integer_items(kind):
     return isinstance(kind,TupleType)and all(field in integral for field in kind.fields)
 
 
-def analyze(model,plan,node,arguments,keywords,factory):
+def _slot_sites(model):
+    if not hasattr(model,'bytes_slot_sites'):model.bytes_slot_sites={}
+    return model.bytes_slot_sites
+
+
+def _analyze_slot(model,plan,node,value,kind,environment):
+    """bytes(obj) calls type(obj).__bytes__(obj) (PyBytes_FromObject via _PyObject_LookupSpecial)."""
+    from .native_classes import Environment
+    from .native_instance_calls import slot_member
+    from .native_aot_callables import analyze_values
+    from .call_semantics import Argument,CallArguments
+    member=slot_member(model,kind,'__bytes__',node)
+    inside=Environment(environment)
+    callback=analyze_values(model.callable_cells,plan,node,member.function_cell,CallArguments((Argument(node),),()),[model.cell_for_kind(kind)],[],inside,identity=('bytes_slot',kind))
+    model.replace_environment(environment,inside)
+    _slot_sites(model)[(plan.index,id(node),kind)]=(member,callback)
+
+
+def analyze(model,plan,node,arguments,keywords,factory,environment=None):
     from .native_classes import ClassUnsupported,shape
+    from .native_instance_calls import defines_slot
     if len(arguments)>1 or keywords:
         raise ClassUnsupported(node,'bytes() text encoding/errors or keyword source binding is not implemented by the native bytes constructor; empty construction and one integral count/bytes source are implemented',proof='native bytes constructor signature/conversion')
     if arguments:
@@ -25,6 +44,8 @@ def analyze(model,plan,node,arguments,keywords,factory):
             if getattr(kind,'_native_bytearray',False):continue
             if isinstance(kind,EmptyType)or kind is None or kind in {'int','bool','int_bool','bytes','float','none','str'}:continue
             if _integer_items(kind):continue
+            if environment is not None and defines_slot(model,kind,'__bytes__'):
+                _analyze_slot(model,plan,node,arguments[0],kind,environment);continue
             raise ClassUnsupported(node,'bytes() from this value needs its iterable, __bytes__ or __index__ conversion protocol; those object/iterable forms are not implemented by the native bytes constructor',types=(('source',kind),),proof='native bytes source conversion')
     model.native_bytes_constructor_required=True
     return factory('bytes')
@@ -41,6 +62,8 @@ def emit(emitter,node,arguments):
     if isinstance(value.kind,EmptyType):return 'native_empty::<Vec<u8>>('+value.code+')'
     if getattr(value.kind,'_native_bytearray',False):return '{let result=('+value.code+').0.borrow().clone();result}'
     if value.kind=='bytes':return '('+value.code+').clone()'
+    slot=_slot_sites(emitter.model).get((emitter.plan.index,id(node),value.kind))
+    if slot is not None:return _emit_slot(emitter,node,value,slot)
     if value.kind in {'int','bool','int_bool'}:return emitter.at('class_bytes_count(&('+emitter.number(value)+'))',node)
     if _integer_items(value.kind):
         from .native_types import ListType,TupleType,EmptyType
@@ -56,6 +79,30 @@ def emit(emitter,node,arguments):
         return '{let '+result+'='+emitter.at('class_bytes_items('+source+'.iter().map(|'+item+'|'+number+').collect::<Vec<NativeInt>>().iter())',node)+';'+result+'}'
     message='"TypeError: string argument without an encoding".to_owned()'if value.kind=='str'else'format!("TypeError: cannot convert \'{}\' object to bytes",'+_type_name(emitter,value,node)+')'
     return emitter.at('Err::<Vec<u8>,String>('+message+')',node)
+
+
+def _emit_slot(emitter,node,value,slot):
+    from .native_classes import Expression,shape
+    from .native_module_linking import ClassReferenceType
+    from .native_class_binding_contexts import CapturedClassContext
+    from .native_aot_callables import emit_values
+    from .native_unions import project,union_kind
+    from .native_class_builtins import _type_name
+    member,callback=slot
+    owner,reference=emitter.fresh(),emitter.fresh()
+    setup='let '+owner+'=('+value.code+').clone();let '+reference+'={'+owner+'.borrow().class_definition.clone()};'
+    context=Expression(reference,ClassReferenceType(member.owner.index))
+    before,function=emitter.capture(emitter.model.class_namespaces.emit_get(emitter,node,context,member))
+    outcome=emit_values(emitter,node,callback,function,[Expression(owner+'.clone()',value.kind)],[],shape(callback.result),
+                        captured_class_context=CapturedClassContext(member,context))
+    held=emitter.fresh()
+    def checked(kind,code):
+        if kind=='bytes':return '('+code+').clone()'
+        name=_type_name(emitter,Expression('('+code+').clone()',kind),node)
+        return emitter.at('Err::<Vec<u8>,String>(format!("TypeError: __bytes__ returned non-bytes (type {})",'+name+'))',node)
+    result=Expression(held,outcome.kind)
+    converted=project(result.kind,result.code,checked)if union_kind(result.kind)else checked(result.kind,result.code)
+    return '{'+setup+before+'let '+held+'='+outcome.code+';'+converted+'}'
 
 
 def runtime(model):

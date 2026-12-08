@@ -223,6 +223,8 @@ def emit_binary(emitter,operator,left,right,node,wanted,*,inplace=False):
         kind=left.kind
         if right.kind!=kind:
             if inplace and not isinstance(right.kind,ArrayType):message='format!("TypeError: can only extend array with array (not \\\"{}\\\")",'+_type_name(emitter,right,node)+')'
+            # array_inplace_concat extends through array_do_extend, which checks the typecode.
+            elif inplace:message='"TypeError: can only extend with array of same kind".to_owned()'
             else:message='"TypeError: bad argument type for built-in operation".to_owned()'
             return error(emitter,node,wanted,message)
         method='extend_raw'if inplace else'concat'
@@ -332,7 +334,8 @@ class ArrayMethod:
     source:object=None
 
 
-METHODS=frozenset({'append','extend','frombytes','fromlist','tobytes','tolist','pop','reverse','clear','byteswap'})
+METHODS=frozenset({'append','extend','frombytes','fromlist','tobytes','tolist','pop','reverse','clear','byteswap','count','index','remove','insert','buffer_info'})
+SEARCH_VALUES=frozenset({'int','bool','int_bool','float'})
 
 
 def method_binding(name,count,keywords):
@@ -342,8 +345,13 @@ def method_binding(name,count,keywords):
         if count!=1:return 'TypeError: extend() takes exactly 1 positional argument ('+str(count)+' given)'
         return None
     if keywords:return 'TypeError: array.'+name+'() takes no keyword arguments'
-    if name in {'append','frombytes','fromlist'}:
+    if name in {'append','frombytes','fromlist','count','remove'}:
         if count!=1:return 'TypeError: array.'+name+'() takes exactly one argument ('+str(count)+' given)'
+    elif name=='index':
+        if count<1:return 'TypeError: index expected at least 1 argument, got '+str(count)
+        if count>3:return 'TypeError: index expected at most 3 arguments, got '+str(count)
+    elif name=='insert':
+        if count!=2:return 'TypeError: insert expected 2 arguments, got '+str(count)
     elif name=='pop':
         if count>1:return 'TypeError: pop expected at most 1 argument, got '+str(count)
     elif count:return 'TypeError: array.'+name+'() takes no arguments ('+str(count)+' given)'
@@ -361,7 +369,18 @@ def analyze_method(model,plan,node,owner,arguments,keywords,environment):
     if any(isinstance(value,ast.Starred)for value in node.args)or any(key is None for key,_ in keywords):
         raise ClassUnsupported(node,'array method '+repr(name)+' with expanded starred/keyword arguments needs a retained typed method-binding adapter; that call form is not implemented',proof='expanded native array method arguments')
     error=method_binding(name,len(arguments),keywords)
-    result=EMPTY if error else ListType(kind.element)if name=='tolist'else'bytes'if name=='tobytes'else kind.element if name=='pop'else'none'
+    from .native_types import TupleType,alternatives
+    result=(EMPTY if error else ListType(kind.element)if name=='tolist'else'bytes'if name=='tobytes'else kind.element if name=='pop'
+            else'int'if name in {'count','index'}else TupleType(('int','int'))if name=='buffer_info'else'none')
+    if not error and name in {'count','index','remove'}:
+        # Searches compare decoded items with == (array_array_count/index/remove); numeric operands are implemented.
+        for value in arguments[:1]:
+            if any(choice not in SEARCH_VALUES for choice in alternatives(shape(value))or()):
+                raise ClassUnsupported(node,'array.'+name+'() is implemented for int, bool and float operands; other operands need their == protocol',types=(('value',shape(value)),),proof='array search equality protocol')
+    if not error and name in {'index','insert'}:
+        for value in (arguments[1:]if name=='index'else arguments[:1]):
+            if any(choice not in {'int','bool','int_bool'}for choice in alternatives(shape(value))or()):
+                raise ClassUnsupported(node,'array.'+name+'() index arguments need their __index__ protocol or TypeError path; builtin integers are implemented',types=(('index',shape(value)),),proof='array index argument conversion')
     record=ArrayMethod(kind,name,model.cell_for_kind(result),error)
     if not error and name in {'extend','fromlist'}:
         value=arguments[0]
@@ -378,6 +397,10 @@ def analyze_method(model,plan,node,owner,arguments,keywords,environment):
         from .native_callback_effects import register
         register(model,lambda caller,call:any(key==(caller.index,id(call))and site.source is not None for key,site in model.native_array_methods.items()))
     model.native_array_methods[plan.index,id(node)]=record
+    if name=='tolist'and not error:
+        # A fresh list allocation owned by this call site (slices and other list operations need its origin).
+        record.result=model.cell(plan,node,'list',(model.cell_for_kind(kind.element),))
+        return record.result
     return model.remember(plan,node,record.result)
 
 
@@ -425,6 +448,56 @@ def emit_method(emitter,node):
     elif name=='tolist':
         raw=emitter.fresh();code=owner.code+'.0.borrow().iter().copied().map(|'+raw+'|'+decode(emitter,kind,raw)+').collect()'
         result=Expression('class_list('+code+')',ListType(kind.element))
+    elif name in {'count','index','remove'}:
+        from .native_unions import project,union_kind
+        data,raw,position,found,label=(emitter.fresh()for _ in range(5))
+        target=arguments[0]
+        def equal(choice,code):
+            return emitter.comparison(ast.Eq(),Expression(decode(emitter,kind,raw),kind.element),Expression('('+code+').clone()',choice),node)
+        test=project(target.kind,target.code,equal)if union_kind(target.kind)else equal(target.kind,target.code)
+        if name=='count':
+            code=('{let '+data+'='+owner.code+'.0.borrow();let mut '+found+'=0_usize;for '+raw+' in '+data+'.iter().copied(){if '+test+'{'+found+'+=1;}}class_from_usize('+found+')}')
+            result=Expression(code,'int')
+        else:
+            start,stop='0_usize','usize::MAX'
+            bounds=''
+            if name=='index'and len(arguments)>1:
+                # array_array_index_impl: slice-style clamped bounds, negative values counted from the end.
+                for bound,value in zip(('native_index_start','native_index_stop'),arguments[1:]):
+                    number=emitter.number(value)
+                    if emitter.model.integer=='bigint':
+                        wide='{let held='+number+';held.to_i128().unwrap_or(if held.is_negative(){i128::MIN}else{i128::MAX})}'
+                    else:wide='(('+number+') as i128)'
+                    bounds+='let '+bound+':i128=('+wide+').clamp(isize::MIN as i128,isize::MAX as i128);'
+                length=owner.code+'.0.borrow().len() as i128'
+                bounds+='let native_index_start=if native_index_start<0{(native_index_start+'+length+').max(0)}else{native_index_start};'
+                start='(native_index_start as usize)'
+                if len(arguments)>2:
+                    bounds+='let native_index_stop=if native_index_stop<0{native_index_stop+'+length+'}else{native_index_stop};'
+                    stop='(native_index_stop.max(0) as usize)'
+            missing=emitter.at('Err::<usize,String>("ValueError: array.'+name+'(x): x not in array".to_owned())',node)
+            search=("{"+bounds+"let "+data+"="+owner.code+".0.borrow();'"+label+":{let mut "+position+"="+start+";while "+position+"<"+stop+"&&"+position+"<"+data+".len(){let "+raw+"="+data+"["+position+"];if "
+                    +test+"{break '"+label+" Some("+position+");}"+position+"+=1;}None}}")
+            located='match '+search+'{Some(value)=>value,None=>'+missing+'}'
+            if name=='index':result=Expression('class_from_usize('+located+')','int')
+            else:result=Expression('{let '+position+'='+located+';'+owner.code+'.0.borrow_mut().remove('+position+');}','none')
+    elif name=='insert':
+        index,value=arguments
+        number=emitter.number(index)
+        wide='('+number+').to_i128()'if emitter.model.integer=='bigint'else'Some(('+number+') as i128)'
+        where,packed,data=emitter.fresh(),emitter.fresh(),emitter.fresh()
+        converted=emitter.at('('+wide+').filter(|value|isize::try_from(*value).is_ok()).ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())',node)
+        code=('let '+where+'='+converted+';let '+packed+'='+pack(emitter,node,kind,value)+';{let mut '+data+'='+owner.code+'.0.borrow_mut();let length='+data+'.len() as i128;'
+              'let '+where+'=if '+where+'<0{('+where+'+length).max(0)}else{'+where+'.min(length)};'
+              +emitter.at(data+'.try_reserve(1).map_err(|_|"MemoryError".to_owned())',node)+';'+data+'.insert('+where+' as usize,'+packed+');}')
+        result=Expression('{'+code+'}','none')
+    elif name=='buffer_info':
+        data=emitter.fresh()
+        address='Int::from_i128(address as i128)'if emitter.model.integer=='bigint'else'(address as NativeInt)'
+        length='Int::from_i128('+data+'.len() as i128)'if emitter.model.integer=='bigint'else'('+data+'.len() as NativeInt)'
+        code=('{let '+data+'='+owner.code+'.0.borrow();let address=if '+data+'.is_empty(){0_usize}else{'+data+'.as_ptr() as usize};('+address+','+length+')}')
+        from .native_types import TupleType
+        result=Expression(code,TupleType(('int','int')))
     elif name in {'clear','reverse','byteswap'}:
         if name=='byteswap':code='class_array_'+str(ord(kind.code))+'_swap(&'+owner.code+');'
         else:code=owner.code+'.0.borrow_mut().'+name+'();'
@@ -438,3 +511,36 @@ def emit_method(emitter,node):
             result=Expression(decode(emitter,kind,code),kind.element)
     before,result=emitter.capture(result)
     return Expression('{'+setup+before+emitter.coerce(result,wanted,node)+'}',wanted)
+
+
+def comparison(emitter,operator,left,right,node):
+    """array_richcompare: items compared as Python numbers up to the first difference, then sizes."""
+    from .native_classes import Expression
+    from .native_class_builtins import _error
+    symbols={ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast.GtE:'>='}
+    if type(operator)not in symbols:return None
+    arrays=[isinstance(value.kind,ArrayType)for value in(left,right)]
+    if not any(arrays):return None
+    if not all(arrays):
+        if any(getattr(value.kind,'_native_bytearray',False)or getattr(value.kind,'_native_array',False)and not isinstance(value.kind,ArrayType)for value in(left,right)):return None
+        # array returns NotImplemented to other operands: == and != fall back to identity.
+        if isinstance(operator,(ast.Eq,ast.NotEq)):return str(isinstance(operator,ast.NotEq)).lower()
+        from .native_class_builtins import _type_name
+        names=[('"array.array"'if isinstance(value.kind,ArrayType)else _type_name(emitter,value,node))for value in(left,right)]
+        message='format!("TypeError: \'%s\' not supported between instances of \'{}\' and \'{}\'",%s,%s)'%(symbols[type(operator)],names[0],names[1])
+        return _error(emitter,node,'bool',message).code
+    a,b,x,y,k,la,lb=(emitter.fresh()for _ in range(7))
+    first=Expression(decode(emitter,left.kind,x+'['+k+']'),left.kind.element)
+    second=Expression(decode(emitter,right.kind,y+'['+k+']'),right.kind.element)
+    equal=emitter.comparison(ast.Eq(),first,second,node)
+    if isinstance(operator,(ast.Eq,ast.NotEq)):differ=str(isinstance(operator,ast.NotEq)).lower()
+    else:differ=emitter.comparison(type(operator)(),first,second,node)
+    code=('{let '+a+'=('+left.code+').clone();let '+b+'=('+right.code+').clone();let '+x+'='+a+'.0.borrow();let '+y+'='+b+'.0.borrow();'
+          'let ('+la+','+lb+')=('+x+'.len(),'+y+'.len());')
+    sizes='('+la+symbols[type(operator)]+lb+')'
+    if isinstance(operator,(ast.Eq,ast.NotEq)):
+        code+='if '+la+'!='+lb+'{'+str(isinstance(operator,ast.NotEq)).lower()+'}else{'
+    else:code+='{'
+    code+=('let mut '+k+'=0_usize;while '+k+'<'+la+'&&'+k+'<'+lb+'{if !('+equal+'){break;}'+k+'+=1;}'
+           'if '+k+'>='+la+'||'+k+'>='+lb+'{'+sizes+'}else{'+differ+'}}}')
+    return code

@@ -5,7 +5,30 @@ from .call_semantics import Argument,CallArguments
 from .native_types import EmptyType,alternatives
 
 
+def _cpython_binding_error(count,names):
+    """accumulate's argument-binding text from the converting CPython (it depends only on the call shape)."""
+    import itertools
+    try:
+        itertools.accumulate(*([()]+[None]*(count-1)if count else[]),**{name:None for name in names})
+    except TypeError as error:
+        return 'TypeError: '+str(error)
+    return None
+
+
 def bind(positional,keywords):
+    keywords=list(keywords)
+    names=[name for name,_ in keywords]
+    if len(set(names))==len(names):
+        # Only consult CPython when our own binder rejects the shape.
+        result=_bind(positional,keywords)
+        if result[1] is not None:
+            oracle=_cpython_binding_error(len(positional),names)
+            if oracle is not None:return None,oracle
+        return result
+    return _bind(positional,keywords)
+
+
+def _bind(positional,keywords):
     if len(positional)>2:
         return None,f'TypeError: accumulate() takes at most 2 positional arguments ({len(positional)} given)'
     values=dict(zip(('iterable','func'),positional))

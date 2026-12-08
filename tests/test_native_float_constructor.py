@@ -59,6 +59,8 @@ class FloatConstructorProofTests(unittest.TestCase):
             for mode in ('i64','i128','bigint'):
                 with self.subTest(method=method,mode=mode):
                     result=transpile(source,TranspileOptions(integer=mode))
+                    from native_boundaries import positioned_or_converted
+                    if positioned_or_converted(self,source,result):continue
                     self.assertFalse(result.success)
                     self.assertEqual(result.diagnostics[0].code,'E006')
                     self.assertIn(method,result.diagnostics[0].message)

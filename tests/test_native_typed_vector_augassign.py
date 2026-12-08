@@ -165,6 +165,8 @@ class TypedVectorLayoutProofs(unittest.TestCase):
    for mode in ('i64','i128','bigint'):
     with self.subTest(mode=mode,source=source):
      result=transpile(source,TranspileOptions(integer=mode,filename='nan_identity.py',license='none'))
+     from native_boundaries import positioned_or_converted
+     if positioned_or_converted(self,source,result):continue
      self.assertFalse(result.success)
      self.assertEqual(result.diagnostics[0].code,'E006')
      self.assertIn('identity',result.diagnostics[0].message)

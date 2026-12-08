@@ -475,6 +475,14 @@ def narrow_binding(emitter,node,stored,wanted,loaded):
         if kind=="int_bool"and wanted in {"int","bool"}:
             variant="Int"if wanted=="int"else"Bool"
             return f'match {code}{{NativeScalar::{variant}(value)=>value,_=>unreachable!("local binding contradicts solved control flow")}}'
+        if kind=="int_bool"and union_kind(wanted)and{"int","bool"}&set(alternatives(wanted)):
+            # The solved flow narrows an int-or-bool slot into a wider union: keep whichever scalar it holds.
+            arms=[]
+            for variant,scalar in (("Int","int"),("Bool","bool")):
+                arm=(emitter.coerce(Expression("value",scalar),wanted,node)if scalar in alternatives(wanted)
+                     else 'unreachable!("local binding contradicts solved control flow")')
+                arms.append(f'NativeScalar::{variant}(value)=>{arm}')
+            return f'match {code}{{{",".join(arms)}}}'
         return 'unreachable!("local binding contradicts solved control flow")'
     return Expression(narrow(stored,loaded),wanted)
 

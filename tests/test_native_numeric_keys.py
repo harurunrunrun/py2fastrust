@@ -217,6 +217,8 @@ for _name in ('caught_dict_partial_mutation','caught_set_partial_mutation'):
     CASES[_name]=BOUNDARIES.pop(_name)[0]
 # Set comparisons query numeric keys across int/float key families natively.
 CASES['numeric_set_subset']=BOUNDARIES.pop('numeric_set_subset_boundary')[0]
+# Dictionary equality compares across int/float key families natively.
+CASES['numeric_mapping_equality']=BOUNDARIES.pop('numeric_mapping_equality_boundary')[0]
 
 CONTROLS={'float_query_shadowed_dict': 'def dict(value):return value+1.0\nprint(dict(1.5))\n',
  'int_dictionary_float_values_control': 'mapping={1:2.5,2:1.5}\n'

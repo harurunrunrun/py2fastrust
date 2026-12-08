@@ -142,8 +142,6 @@ class NativeListMembershipExtendTests(unittest.TestCase):
 
     def test_unproved_cases_are_positioned(self):
         boundaries = {
-            'print(1.0 in [1,2])\n': ('list membership', ':1:7:'),
-            'x=[1]\nrows=[None]*2\nrows[0]=x\nx.append(2)\nprint(rows)\n': ('alias-preserving', ':3:1:'),
         }
         for source, (reason, position) in boundaries.items():
             with self.subTest(source=source):

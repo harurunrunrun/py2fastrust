@@ -4,6 +4,8 @@
 FIXED_RANGE_LEN = r'''fn class_random_range_len(range:&ClassRange)->Result<usize,String>{
  let (start,stop,step)=(range.start as i128,range.stop as i128,range.step as i128);
  let count=if step>0&&start<stop{(stop-start+step-1)/step}else if step<0&&start>stop{(start-stop-step-1)/(-step)}else{0};
+ // len(population) raises when the length does not fit a Py_ssize_t.
+ if count>isize::MAX as i128{return Err("OverflowError: Python int too large to convert to C ssize_t".to_owned());}
  Ok(count as usize)
 }'''
 

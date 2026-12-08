@@ -192,6 +192,8 @@ class ZeroTripLoopFlowTests(unittest.TestCase):
         for integer in ("i64", "i128", "bigint"):
             with self.subTest(integer=integer):
                 result = transpile(UNSUPPORTED_UNPACK, TranspileOptions(integer=integer))
+                from native_boundaries import positioned_or_converted
+                if positioned_or_converted(self,UNSUPPORTED_UNPACK,result):return
                 self.assertFalse(result.success)
                 self.assertTrue(any(d.code == "E006" for d in result.diagnostics))
 

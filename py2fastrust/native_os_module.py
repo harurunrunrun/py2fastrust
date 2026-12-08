@@ -47,9 +47,10 @@ class OsAdapter:
                                    + (' 0' if name == 'read' else 's 1 and 2') + '; other descriptors need the general file-descriptor table',
                                    proof='standard file descriptor')
         second = alternatives(shape(positional[1]))
-        allowed = {'int', 'bool', 'int_bool'} if name == 'read' else {'bytes'}
+        allowed = {'int', 'bool', 'int_bool'} if name == 'read' else {'bytes', 'bytearray'}
+        from .native_classes import domain
         for kind in second:
-            if kind is None or isinstance(kind, EmptyType) or kind in allowed:
+            if kind is None or isinstance(kind, EmptyType) or domain(kind) in allowed:
                 continue
             raise ClassUnsupported(node, f'os.{name}() is implemented for '
                                    + ('integer lengths' if name == 'read' else 'bytes data') + '; other argument types need their conversion protocols',
@@ -71,7 +72,14 @@ class OsAdapter:
                       else 'Some((' + number + ') as i128)')
             return Expression(emitter.at('class_os_read(&class_scope,' + length + ')', node), wanted)
         descriptor = node.args[0].value
-        written = emitter.at(f'class_os_write(&class_scope,{descriptor},&({value.code})[..])', node)
+        from .native_classes import domain
+        from .native_unions import project, union_kind
+
+        def write(kind, code):
+            # A bytearray buffer is exported for the duration of the write (os_write_impl takes a Py_buffer).
+            data = f'&({code}).0.borrow()[..]' if domain(kind) == 'bytearray' else f'&({code})[..]'
+            return emitter.at(f'class_os_write(&class_scope,{descriptor},{data})', node)
+        written = project(value.kind, value.code, write) if union_kind(value.kind) else write(value.kind, value.code)
         if emitter.model.integer == 'bigint':
             written = 'Int::exact_small(' + written + ' as i128)'
         else:

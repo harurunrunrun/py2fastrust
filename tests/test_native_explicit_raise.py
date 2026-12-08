@@ -442,7 +442,6 @@ CASES = [('raise_builtin_class_0',
   'dadea5b670a13382e72b9027b2c273258a4a305b02e7a47224b92aedf3434191')]
 
 UNSUPPORTED = {'bare_raise_without_active_exception_0': 'print("before")\nraise\n',
- 'explicit_cause_boundary_0': 'raise ValueError("outer")from TypeError("inner")\n',
  'exception_args_observation_0': 'error=ValueError("x",3)\nprint(error.args)\nraise error\n',
  'custom_exception_subclass_boundary_0': 'class Error(ValueError):\n def code(self):return 1\nraise Error("custom")\n',
  'review_exception_argument_cycle': 'items=[]\n'
@@ -450,7 +449,6 @@ UNSUPPORTED = {'bare_raise_without_active_exception_0': 'print("before")\nraise\
                                     'items.append(error)\n'
                                     'print(error)\n',
  'review_exception_args_observation': 'error=ValueError([1])\nprint(error.args)\n',
- 'review_explicit_cause_not_yet_supported': 'raise RuntimeError("outer")from ValueError("inner")\n',
  'review_traceback_frame_keeps_local_identity': 'class Box:\n'
                                                 ' def '
                                                 '__init__(self):self.field_0=0;self.field_1=1;self.field_2=2;self.field_3=3;self.field_4=4;self.field_5=5;self.field_6=6;self.field_7=7;self.field_8=8;self.field_9=9;self.field_10=10\n'

@@ -212,9 +212,9 @@ class ArrayGuards(unittest.TestCase):
  def test_unimplemented_array_apis_are_explicit(self):
   cases=(("from array import array\nprint(array('u','abc'))\n",'Unicode'),
          ("from array import array\ncode=input()\nprint(array(code))\n",'typecode'),
-         ("from array import array\nrow=array('I')\nprint(row.buffer_info())\n",'buffer_info'),
+         ("from array import array\nrow=array('I')\nprint(row.tounicode())\n",'tounicode'),
          ("from array import array\nrow=array('I',[1])\nrow[:]=array('I',[2])\n",'slice assignment'),
-         ("from array import array\nrow=array('I',[1])\ndel row[0]\n",'deletion'),
+         ("from array import array\nrows=[array('I',[1]),array('H',[1])]\nfor row in rows:del row[0]\n",'deletion'),
          ("from array import array\nrows=[array('I'),array('H')]\nfor row in rows:print(array('I')+row)\n",'alternatives'))
   for source,fragment in cases:
    with self.subTest(source=source):

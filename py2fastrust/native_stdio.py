@@ -70,8 +70,19 @@ fn native_io_parse_text(value:&str)->Result<Int,String> {
 }
 fn native_io_number(value:Int)->NativeInt {__NATIVE_NUMBER__}
 fn native_bytes_decode(value:&[u8])->Result<String,String> {
-    std::str::from_utf8(value).map(str::to_owned).map_err(|_|"UnicodeDecodeError: bytes are not valid UTF-8".to_string())
+    std::str::from_utf8(value).map(str::to_owned).map_err(|error|native_utf8_error_text(value,error))
 }
+fn native_utf8_error_text(data:&[u8],error:std::str::Utf8Error)->String{
+    // PyUnicode_DecodeUTF8 error ranges and reasons for the strict handler.
+    let start=error.valid_up_to();
+    let (end,reason)=match error.error_len(){
+        None=>(data.len(),"unexpected end of data"),
+        Some(length)=>{let first=data[start];if first<0xC2||first>0xF4{(start+1,"invalid start byte")}else{(start+length,"invalid continuation byte")}}
+    };
+    if end-start==1{format!("UnicodeDecodeError: 'utf-8' codec can't decode byte 0x{:02x} in position {}: {}",data[start],start,reason)}
+    else{format!("UnicodeDecodeError: 'utf-8' codec can't decode bytes in position {}-{}: {}",start,end-1,reason)}
+}
+
 fn native_bytes_strip(value:&[u8],left:bool,right:bool)->Vec<u8> {
     let mut start=0;let mut stop=value.len();
     if left {while start<stop&&native_bytes_space(value[start]){start+=1;}}

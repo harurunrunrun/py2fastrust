@@ -20,11 +20,31 @@ class Field:
 @dataclass(frozen=True)
 class FormatSite:
     parts:tuple
+    mapping:bool=False
+
+
+class _AnyName:
+    """format_map looks every named field up in its mapping at format time."""
+    def __contains__(self,name):return True
+
+
+def _named_only(parts):
+    """format_map rejects positional fields when it reaches them (ValueError)."""
+    result=[]
+    for part in parts:
+        if isinstance(part,Field):
+            if isinstance(part.name,int):
+                result.append(Failure('ValueError: Format string contains positional fields'));return tuple(result)
+            nested=_named_only(part.specification)
+            result.append(Field(part.name,part.conversion,nested))
+            if any(isinstance(child,Failure)for child in nested):return tuple(result)
+        else:result.append(part)
+    return tuple(result)
 
 
 def requires_frames(unit,analysis):
     return any(isinstance(node,ast.Call)and isinstance(node.func,ast.Attribute)
-               and node.func.attr=='format'for node in ast.walk(unit.tree))
+               and node.func.attr in ('format','format_map')for node in ast.walk(unit.tree))
 
 
 def parse(template,count,keywords,*,numbering=None,depth=2):
@@ -76,8 +96,39 @@ class UnsupportedField(ValueError):
     pass
 
 
+def _analyze_map(model,plan,node,arguments,environment):
+    from .native_classes import ClassUnsupported,shape
+    from .native_class_mappings import mapping_kind
+    if not isinstance(node.func.value,ast.Constant)or not isinstance(node.func.value.value,str):
+        raise ClassUnsupported(node,'str.format_map with a nonliteral template needs runtime field parsing; literal templates are implemented',proof='literal string format template')
+    if node.keywords or len(node.args)!=1 or len(arguments)!=1 or isinstance(node.args[0],ast.Starred):
+        raise ClassUnsupported(node,'str.format_map takes exactly one mapping argument; other call shapes need the TypeError path',proof='string format_map argument binding')
+    kind=shape(arguments[0])
+    if kind is None:return model.cell(plan,node)if not model.final else None
+    if not(mapping_kind(kind)and kind.record.category=='dict'and kind.record.flavor in {'dict','Counter'}and shape(kind.record.key)=='str'):
+        raise ClassUnsupported(node,'str.format_map is implemented for dictionaries with str keys; other mappings need their __getitem__ protocol',types=(('mapping',kind),),proof='string format_map mapping protocol')
+    try:parts=_named_only(parse(node.func.value.value,1<<30,_AnyName()))
+    except UnsupportedField as error:
+        raise ClassUnsupported(node,'str.format_map field '+repr(str(error))+' needs typed attribute or subscript traversal',proof='string format field traversal')from None
+    if not hasattr(model,'text_format_sites'):model.text_format_sites={}
+    model.text_format_sites[(plan.index,id(node))]=FormatSite(parts,True)
+    if environment is not None:
+        from .native_source_display import analyze as analyze_display
+        value=kind.record.value
+        def observers(parts):
+            for part in parts:
+                if isinstance(part,Failure):break
+                if not isinstance(part,Field):continue
+                if part.conversion is not None:analyze_display(model,plan,node,value,environment,part.conversion in {'r','a'})
+                observers(part.specification)
+                if part.conversion is None:analyze_display(model,plan,node,value,environment)
+        observers(parts)
+    return model.cell(plan,node,'str')
+
+
 def analyze(model,plan,node,receiver,arguments,keywords,environment=None):
     from .native_classes import ClassUnsupported,shape
+    if node.func.attr=='format_map'and shape(receiver)=='str':return _analyze_map(model,plan,node,arguments,environment)
     if node.func.attr!='format'or shape(receiver)!='str':return None
     if not isinstance(node.func.value,ast.Constant)or not isinstance(node.func.value.value,str):
         raise ClassUnsupported(node,'str.format with a nonliteral template needs runtime field parsing and typed attribute/index traversal; this adapter currently lowers original literal templates',proof='literal string format template')
@@ -116,6 +167,15 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
     from .native_formatting import conversion,format_value
     site=getattr(emitter.model,'text_format_sites',{}).get((emitter.plan.index,id(node)))
     if site is None:return None
+    if site.mapping:
+        # Each named field is looked up in the mapping when it is formatted (KeyError or __missing__).
+        from .native_classes import shape
+        owner=arguments[0];value_kind=shape(owner.kind.record.value)
+        class Lookups(dict):
+            def __missing__(self,name):
+                key=Expression('NativeText::from('+_string(name)+'.to_owned())','str')
+                return emitter.model.mappings.emit_get(emitter,node,Expression('('+owner.code+').clone()',owner.kind),key,value_kind)
+        keywords=Lookups()
     def build(parts):
         result=emitter.fresh();code=[f'let mut {result}=String::new();']
         for part in parts:

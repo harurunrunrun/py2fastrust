@@ -247,6 +247,15 @@ def emit(generator, node, identity, captured_arg_Expressions, kw_map, wanted=Non
             if identity.name == 'perm' and index == 1 and value.kind == 'none':
                 names.append(None)
                 continue
+            if identity.name == 'perm' and index == 1 and union_kind(value.kind) and 'none' in alternatives(value.kind):
+                # perm(n, k) with k possibly None: None means k = n (math_perm_impl).
+                name = _temporary(generator)
+                carrier = 'NativeInt'
+                optional = project(value.kind, value.code, lambda kind, code: 'None' if kind == 'none' else
+                                   'Some(' + _index(generator, _Expression('(' + code + ').clone()', kind), node) + ')')
+                lines.append(f'let {name}:Option<{carrier}>={optional};')
+                names.append(('optional', name))
+                continue
             name = _temporary(generator)
             lines.append(f'let {name}={_index(generator, value, node)};')
             names.append(name)
@@ -259,8 +268,11 @@ def emit(generator, node, identity, captured_arg_Expressions, kw_map, wanted=Non
                 arguments.append('&' + names[1] if not _bits(generator) else names[1])
             elif name == 'perm':
                 optional = names[1] if len(names) > 1 else None
-                arguments.append('None' if optional is None else
-                                 'Some(' + ('&' if not _bits(generator) else '') + optional + ')')
+                if isinstance(optional, tuple):
+                    arguments.append(optional[1] + ('.as_ref()' if not _bits(generator) else ''))
+                else:
+                    arguments.append('None' if optional is None else
+                                     'Some(' + ('&' if not _bits(generator) else '') + optional + ')')
             code = generator.at(f'native_math_{name}({",".join(arguments)})', node)
         code = '{' + ''.join(lines) + code + '}'
     result=_Expression(code,raw_kind)
@@ -525,6 +537,18 @@ fn native_math_binary(left:f64,right:f64,operation:u8)->Result<f64,String>{
             Ok(result)
         }
         _=>{
+            // math_pow_impl handles IEEE specials itself before calling pow().
+            if !left.is_finite()||!right.is_finite(){
+                return Ok(if left.is_nan(){if right==0.0{1.0}else{left}}
+                    else if right.is_nan(){if left==1.0{1.0}else{right}}
+                    else if left.is_infinite(){
+                        let odd=right.is_finite()&&(right.abs()%2.0)==1.0;
+                        if right>0.0{if odd{left}else{left.abs()}}else if right==0.0{1.0}else if odd{0.0f64.copysign(left)}else{0.0}
+                    }else if left.abs()==1.0{1.0}
+                    else if right>0.0&&left.abs()>1.0{right}
+                    else if right<0.0&&left.abs()<1.0{-right}
+                    else{0.0});
+            }
             let result=left.powf(right);
             if left.is_finite()&&right.is_finite()&&!result.is_finite(){
                 if result.is_nan()||left==0.0{return Err("ValueError: math domain error".to_owned());}

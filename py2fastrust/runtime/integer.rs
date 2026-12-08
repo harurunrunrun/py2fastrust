@@ -362,21 +362,32 @@ impl Int {
                 .ok_or("ValueError: Too many decimal digits in format string")?;
             index += 1;
         }
+        let both_groups = |first: char, next: Option<&char>| {
+            next.is_some_and(|next| ",_".contains(*next) && *next != first)
+        };
         let mut grouping = None;
         if index < chars.len() && ",_".contains(chars[index]) {
             grouping = Some(chars[index]);
             index += 1;
+            if both_groups(chars[index - 1], chars.get(index)) {
+                return Err("ValueError: Cannot specify both ',' and '_'.".into());
+            }
         }
         let mut precision = false;
+        let mut fractional_grouping = None;
         if index < chars.len() && chars[index] == '.' {
-            precision = true;
             index += 1;
             let start = index;
             while index < chars.len() && Self::format_digit(chars[index]).is_some() {
                 index += 1;
             }
+            precision = index > start;
             if index < chars.len() && ",_".contains(chars[index]) {
+                fractional_grouping = Some(chars[index]);
                 index += 1;
+                if both_groups(chars[index - 1], chars.get(index)) {
+                    return Err("ValueError: Cannot specify both ',' and '_'.".into());
+                }
             } else if index == start {
                 return Err("ValueError: Format specifier missing precision".into());
             }
@@ -388,13 +399,23 @@ impl Int {
         } else {
             return Err("ValueError: Invalid format specifier for object of type 'int'".into());
         };
+        // Generic grouping validation precedes every type-specific check (formatter_unicode.c).
+        if let Some(separator) = grouping {
+            if !("deEfFgG%".contains(kind) || (separator == '_' && "boxX".contains(kind))) {
+                return Err(format!("ValueError: Cannot specify '{}' with '{}'.", separator, kind));
+            }
+        }
+        if let Some(separator) = fractional_grouping.filter(|_| kind == 'n') {
+            return Err(format!("ValueError: Cannot specify '{}' with 'n'.", separator));
+        }
         if "eEfFgG%".contains(kind) {
             return Ok(None);
         }
         if !"bcdoxXn".contains(kind) {
+            // unknown_presentation_type: printable ASCII as is, other codes as \x<hex>.
             return Err(format!(
                 "ValueError: Unknown format code '{}' for object of type 'int'",
-                kind
+                (if (33..128).contains(&(kind as u32)){kind.to_string()}else{format!("\\x{:x}",kind as u32)})
             ));
         }
         if zero_coercion {

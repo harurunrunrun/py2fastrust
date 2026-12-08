@@ -102,7 +102,11 @@ def emit(emitter, node, reader, arguments, keywords, wanted):
                 return 'None'
             if tag not in {'int', 'bool', 'int_bool'}:
                 name = _type_name(emitter, Expression(code, kind), node)
-                failure = 'format!("TypeError: \'{}\' object cannot be interpreted as an integer",' + name + ')'
+                # TextIOWrapper.readline uses PyNumber_AsSsize_t; the other readers use
+                # _Py_convert_optional_to_ssize_t.
+                template = ("'{}' object cannot be interpreted as an integer" if line and not binary else
+                            "argument should be integer or None, not '{}'")
+                failure = 'format!("TypeError: ' + template.replace("'", "\\'") + '",' + name + ')'
                 return emitter.at('Err::<Option<usize>,String>(' + failure + ')', node)
             number = emitter.number(Expression(code, kind))
             wide = '(' + number + ').to_i128()' if emitter.model.integer == 'bigint' else 'Some((' + number + ') as i128)'

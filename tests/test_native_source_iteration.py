@@ -171,7 +171,7 @@ for _name in tuple(vars(iterator_tests.IteratorExecutionTests)):
 class SourceIterationGuards(unittest.TestCase):
  def test_invalid_or_incomplete_iterator_protocols_are_explicit(self):
   cases=(('class Row:\n def __iter__(self):return [1,2]\nprint(list(Row()))\n','registered native iterator'),
-   ('class Row:\n def __iter__(self):return self\n def __next__(self):return 1\nprint(list(Row()))\n','__next__'),
+   ('class Row:\n def __iter__(self):return self\n @staticmethod\n def __next__():return 1\nprint(list(Row()))\n','__next__'),
    ('class Row:\n @staticmethod\n def __iter__():return iter([1])\nprint(list(Row()))\n','descriptor'))
   for source,fragment in cases:
    result=transpile(source,TranspileOptions(license='none'))

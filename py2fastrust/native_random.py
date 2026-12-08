@@ -623,6 +623,18 @@ def sample_value(emitter,node,values,wanted,stream):
     from .native_classes import Expression,ClassUnsupported,domain
     from .native_unions import project,union_kind
     count=emitter.fresh()
+    if values['k'].kind=='float':
+        # Random.sample: n=len(population); 0 <= k <= n is checked before [None]*k rejects a float.
+        k=emitter.fresh()
+        def length(kind,code):
+            if domain(kind)=='range':return emitter.at('class_random_range_len(&('+code+'))',node)
+            if isinstance(kind,ListType):return '('+code+').borrow().len()'
+            return '('+code+').as_slice().len()'
+        population=values['population']
+        size=project(population.kind,population.code,length)if union_kind(population.kind)else length(population.kind,population.code)
+        message=('if 0.0<='+k+'&&'+k+'<=('+size+') as f64{"TypeError: can\'t multiply sequence by non-int of type \'float\'".to_owned()}'
+                 'else{"ValueError: Sample larger than population or is negative".to_owned()}')
+        return '{let '+k+':f64='+emitter.scalar(values['k']).code+';'+emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+message+')',node)+'}'
     setup='let '+count+'='+index_value(emitter,node,values['k'])+';'
     def sampled(kind,code):
         if domain(kind)=='range':

@@ -474,6 +474,10 @@ class BigIntGenerator(BigIntText, BigIntLists, _Generator):
                 raise _Unsupported
             value = self.expression(node.value,environment)
             from .native_types import reference_cloneable
+            if not reference_cloneable(value.kind) and not value.owned and len(node.targets) == 1:
+                # A source binding that is dead after this assignment can move (same proof as fixed width).
+                from .native_dead_moves import moved_value
+                value = moved_value(self, node, environment, value) or value
             if not reference_cloneable(value.kind) and (not value.owned or len(node.targets) != 1):
                 raise _Unsupported("these names would share one mutable container, but the selected storage requires a proved unique owner; alias-preserving shared mutable storage is not implemented for this assignment",node=node,types=(("value",value.kind),),proof="mutable alias identity and lifetime")
             name = self.temporary()

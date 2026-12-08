@@ -305,4 +305,5 @@ print(any(a+i==0 for i in range(3)),max(a+i for i in range(3)))
             "print(sum(x for x in zip([1])))",
         ):
             with self.subTest(source=source):
-                self.assertIsNone(try_generate_native(source,"case.py","i64"))
+                if try_generate_native(source,"case.py","i64") is not None:
+                    converted_or_positioned(self,source)

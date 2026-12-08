@@ -59,6 +59,7 @@ class BisectAdapter:
                 if kind is not None and domain(kind)not in sealed:
                     raise ClassUnsupported(node,'this bisection bound needs its user __index__ method; that index conversion adapter is not implemented',types=((parameter,kind),),proof='bisection integer index protocol')
         for kind in alternatives(shape(bound['a'])):
+            if kind is not None and not mutating and _sequence_view(model,kind)is not None:continue
             if kind is not None and domain(kind)not in {'list','int','bool','int_bool','float','none','function'}:
                 raise ClassUnsupported(node,'this bisection member adapter requires builtin list storage; other sequence subscription/insert protocols need their own adapter',types=(('sequence',kind),),proof='bisection sequence storage')
         if mutating:
@@ -117,6 +118,8 @@ class BisectAdapter:
                 item_error='format!(\"TypeError: \'{}\' object does not support indexing\",'+typename+')'
                 message='if '+bounds[0]+'.unwrap_or(0)<0{\"ValueError: lo must be non-negative\".to_owned()}else if '+bounds[1]+'.is_none()||'+bounds[1]+'==Some(-1){'+length_error+'}else{'+item_error+'}'
                 return _error(emitter,node,wanted,message).code
+            if not mutating and _sequence_view(emitter.model,owner.kind)is not None:
+                return _emit_sequence(emitter,node,owner,bound['x'],bounds,right)
             from .native_bisect_instances import emit as emit_instances
             instances=emit_instances(emitter,node,identity,owner,bound['x'],bounds,wanted)
             if instances is not None:return instances
@@ -136,6 +139,46 @@ class BisectAdapter:
         key=bound['key']
         code=project(key.kind,key.code,lambda kind,text:selected(Expression('('+text+').clone()',kind)))if union_kind(key.kind)else selected(key)
         return Expression('{'+before+code+'}',wanted)
+
+
+def _sequence_view(model,kind):
+    """Element kind of a non-list sequence that bisect searches through __getitem__/__len__."""
+    from .native_types import TupleType,TupleSequenceType
+    if getattr(kind,'_native_named_tuple',False):return None
+    if isinstance(kind,TupleSequenceType):return kind.element
+    if isinstance(kind,TupleType)and kind.fields and all(field==kind.fields[0]for field in kind.fields):return kind.fields[0]
+    if kind=='bytes':return 'int'
+    if kind=='str'and model.string_mode=='ascii':return 'str'
+    return None
+
+
+def _emit_sequence(emitter,node,owner,item,bounds,right):
+    """bisect over tuples, bytes and (ASCII) str: items read by index and compared with <."""
+    import ast
+    from .native_classes import Expression
+    from .native_types import TupleType,TupleSequenceType
+    kind=owner.kind;element=_sequence_view(emitter.model,kind)
+    held,a,b=emitter.fresh(),emitter.fresh(),emitter.fresh()
+    if isinstance(kind,TupleSequenceType):
+        setup='let '+held+'=('+owner.code+').clone();';view=held+'.as_slice()';value=Expression('(*'+a+').clone()',element)
+        rust=emitter.rust_type(element)
+    elif isinstance(kind,TupleType):
+        fields=','.join('('+owner.code+').'+str(index)+'.clone()'for index in range(len(kind.fields)))
+        setup='let '+held+'=['+fields+'];';view='&'+held+'[..]';value=Expression('(*'+a+').clone()',element);rust=emitter.rust_type(element)
+    elif kind=='bytes':
+        setup='let '+held+'=('+owner.code+').clone();';view='&'+held+'[..]';rust='u8'
+        number='Int::from_i128(*'+a+' as i128)'if emitter.model.integer=='bigint'else'(*'+a+' as NativeInt)'
+        value=Expression(number,'int')
+    else:
+        setup='let '+held+'=('+owner.code+').clone();';view=held+'.as_str().as_bytes()';rust='u8'
+        value=Expression('NativeText::from((*'+a+' as char).to_string())','str')
+    x=Expression('(*'+b+').clone()',item.kind)
+    test=(emitter.comparison(ast.Lt(),x,value,node)if right else emitter.comparison(ast.Lt(),value,x,node))
+    if right:test='!('+test+')'
+    advance='|'+a+':&'+rust+','+b+':&'+emitter.rust_type(item.kind)+'|->Result<bool,String>{Ok('+test+')}'
+    emitter.model.native_frame_bisect=True
+    code=emitter.at('native_bisect_search_checked('+view+',&('+item.code+'),'+','.join(bounds)+','+advance+')',node)
+    return '{'+setup+'class_from_usize('+code+')}'
 
 
 def _emit_keyed(*arguments):

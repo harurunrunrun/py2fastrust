@@ -848,6 +848,11 @@ class _Generator:
         except CallBindingError:
             raise _Unsupported from None
         result=self.invoke_user_values(node,function,bound,environment,reference_node=node.func)
+        # A fresh owned argument lent as `&mut` must be a mutable binding.
+        for index,line in enumerate(lines):
+            if line.startswith("let ")and not line.startswith("let mut "):
+                name=line[4:].split(" ",1)[0]
+                if f"&mut {name}," in result.code or f"&mut {name})" in result.code:lines[index]="let mut "+line[4:]
         if not any(line.strip() for line in lines):
             # Bound inside the block so its temporaries still end here; a bare
             # `{ call }` argument draws rustc's unused_braces lint.
@@ -2506,9 +2511,20 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
         return try_generate_classes(source, filename, integer, trusted_imports=trusted_imports,
                                     prune_output=prune_output, diagnostic_out=diagnostic_out, unit=unit,
                                     string_mode=string_mode,frame_selection=frame_selection)
+    def frames_after_direct_failure(direct_diagnostics):
+        # A program the direct lowering rejects is retried on the general class-frame path;
+        # when that also fails, the direct diagnostic is the reported one.
+        from dataclasses import replace as replace_selection
+        from .native_classes import try_generate_classes
+        selection=replace_selection(frame_selection,required=True,reasons=("direct lowering fallback",))
+        generated=try_generate_classes(source, filename, integer, trusted_imports=trusted_imports,
+                                       prune_output=prune_output, diagnostic_out=[], unit=unit,
+                                       string_mode=string_mode,frame_selection=selection)
+        if generated is None and diagnostic_out is not None:diagnostic_out.extend(direct_diagnostics)
+        return generated
     if integer == "bigint":
         from .native_bigint import try_generate_bigint
-        attempt = [] if fallback is not None else diagnostic_out
+        attempt = []
         generated = try_generate_bigint(source, filename, prune_output=prune_output,
                                         diagnostic_out=attempt,trusted_imports=trusted_imports,unit=unit,
                                         string_mode=string_mode,type_analysis=frame_selection.analysis)
@@ -2517,6 +2533,7 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
             return try_generate_classes(source, filename, integer, trusted_imports=trusted_imports,
                                         prune_output=prune_output, diagnostic_out=diagnostic_out, unit=unit,
                                         string_mode=string_mode,frame_selection=fallback)
+        if generated is None:return frames_after_direct_failure(attempt)
         return generated
     if integer not in {"i64", "i128"}:
         if diagnostic_out is not None:
@@ -2595,9 +2612,10 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
             return try_generate_classes(source, filename, integer, trusted_imports=trusted_imports,
                                         prune_output=prune_output, diagnostic_out=diagnostic_out, unit=unit,
                                         string_mode=string_mode,frame_selection=fallback)
-        if diagnostic_out is not None:
-            diagnostic_out.append(_direct_diagnostic(source, filename, error, unit=unit))
-        return None
+        if isinstance(error, SyntaxError):
+            if diagnostic_out is not None:diagnostic_out.append(_direct_diagnostic(source, filename, error, unit=unit))
+            return None
+        return frames_after_direct_failure([_direct_diagnostic(source, filename, error, unit=unit)])
     runtime = files("py2fastrust").joinpath("runtime")
     notice = runtime.joinpath("NOTICE.txt").read_text(encoding="utf-8")
     result = [

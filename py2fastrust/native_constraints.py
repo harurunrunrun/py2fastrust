@@ -931,6 +931,8 @@ class Solver:
             if name in {"strip","lstrip","rstrip","join","upper","lower"} and kinds&{"str","bytes"}:return value("bytes" if "bytes" in kinds else "str")
             from .native_text_transforms import NAMES as transform_names
             if name in transform_names and kinds=={"str"}:return value("str")
+            from .native_text_transforms import BYTES_NAMES as bytes_transform_names
+            if name in bytes_transform_names and kinds=={"bytes"}:return value("bytes")
             from .native_text_partition import constraint as partition_constraint
             partitioned=partition_constraint(self,term,context,name,kinds,value,TupleValue)
             if partitioned is not None:return partitioned

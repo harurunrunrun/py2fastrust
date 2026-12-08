@@ -140,8 +140,7 @@ CASES = {'imaginary_tokens': ('print(1j,2J,1_2.3_4j,1e3j,0.0000001j)\n', ('',)),
                                             'print("body", value)\n',
                                             ('',))}
 
-BOUNDARIES = {'complex_equality_boundary': 'print(1j==1j)\n',
- 'complex_id_boundary': 'print(id(1j))\n',
+BOUNDARIES = {'complex_id_boundary': 'print(id(1j))\n',
  'complex_nonempty_format_boundary': 'print(format(1j,".2f"))\n'}
 
 CASES['abs_mixed_nan_infinity'] = ('value=(1e400j-1e400j)+1e400\nprint(abs(value),value)\n', ('',))

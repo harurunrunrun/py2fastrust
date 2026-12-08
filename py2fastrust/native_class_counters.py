@@ -165,7 +165,8 @@ class Counters:
                     code+='if '+empty+'{'+emitter.at(owner.code+'.borrow_mut().prepare_keywords('+str(len(keywords))+')',node)+';}'
                 for key,amount in keywords:
                     code+=self._add(emitter,node,owner,Expression('NativeText::from('+_string(key)+')','str'),amount,subtract=site.name=='subtract',replace_if_empty=empty if site.name=='update'else None)
-            return '{'+code+'()}'
+            # With nothing to add the block is just the unit value (a bare {()} block warns).
+            return '{'+code+'()}'if code else'()'
         record=owner.kind.record
         if site.name=='total':
             import ast

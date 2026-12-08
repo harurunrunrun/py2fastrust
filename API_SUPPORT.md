@@ -356,7 +356,7 @@ precision, and the supported standard presentation codes. Dynamic format specs,
 debug fields, `!s`/`!r`/`!a`, and field/spec evaluation order use the original
 Python AST. Plain fields emit only the needed display helpers. Source-defined
 format/display methods, complex values, dynamic string format templates and
-`str.format_map` still require their own direct protocols.
+`str.format_map` with a nonliteral template still require their own direct protocols.
 
 Canonical `ord`, `bin`, `oct`, and `hex` calls have direct native lowering,
 including saved aliases, callback arguments and class fields. `ord` accepts

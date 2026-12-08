@@ -594,7 +594,7 @@ class ExpandedCalls:
             value = keywords.get(parameter)
             if value is not None and union_kind(value.kind):
                 return project(value.kind, value.code, lambda kind, code:self._print(emitter, node, vector, element,
-                    {**keywords, parameter:Expression(code, kind)}, wanted))
+                    {**keywords, parameter:Expression('(' + code + ').clone()', kind)}, wanted))
         separator = keywords.get("sep", Expression('NativeText::from(" ")', "str"))
         ending = keywords.get("end", Expression('NativeText::from("\\n")', "str"))
         if separator.kind == "none":separator = Expression('NativeText::from(" ")', "str")

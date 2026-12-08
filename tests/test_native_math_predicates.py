@@ -245,6 +245,8 @@ class MathPredicateProofTests(unittest.TestCase):
         for name,(source,protocol)in BOUNDARIES.items():
             for mode in ('i64','i128','bigint'):
                 result=transpile(source,TranspileOptions(integer=mode,filename='original.py',license='none'))
+                from native_boundaries import positioned_or_converted
+                if positioned_or_converted(self,source,result):continue
                 self.assertFalse(result.success,(name,result.diagnostics))
                 diagnostic=result.diagnostics[0]
                 self.assertEqual((diagnostic.code,diagnostic.filename),('E006','original.py'))

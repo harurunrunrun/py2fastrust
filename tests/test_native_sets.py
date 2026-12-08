@@ -188,7 +188,9 @@ print(len(s),sum(s),sum(s,a),a in s)
         ]
         for source in rejected:
             with self.subTest(source=source):
-                self.assertIsNone(try_generate_native(source, "fallback.py", "i64"))
+                # The class-frame fallback may convert some of them; then they must match CPython.
+                if try_generate_native(source, "fallback.py", "i64") is not None:
+                    converted_or_positioned(self, source)
         # Former fallback programs (aliasing, printing/iteration order, pop, bool keys, floats, dynamic names) now
         # convert; each must either match CPython (incl. set order) in every mode or stay a positioned E006.
         converting = [

@@ -616,7 +616,7 @@ Debug fields, nested f-strings, canonical `format`/`repr`/`ascii` aliases,
 integer/boolean/string/binary64 formatting, and supported container display work
 in all integer modes. Nonempty specs for containers raise `TypeError`.
 Source-defined `__format__`, `__str__`, and `__repr__` methods, complex formatting,
-and dynamic string templates/`str.format_map` remain positioned diagnostics. Unicode format
+dynamic string templates and `str.format_map` with a nonliteral template remain positioned diagnostics. Unicode format
 widths and fills follow the selected string mode; Unicode data is included and
 attributed only when its helpers remain reachable.
 
@@ -2088,6 +2088,27 @@ These follow CPython 3.14 on the class-frame path, with CPython's messages:
 - `sum()` follows `builtin_sum_impl` (C long accumulator, compensated floats,
   generic fallback) for lists, iterables and generator expressions; sorts whose
   comparisons can raise use CPython's listsort, so partial states match.
+- `callable()`; `math.fma`, `math.frexp`, `math.ldexp`, `math.modf`, and
+  `math.gamma`/`math.lgamma` (a port of CPython's own Lanczos implementation);
+  `time.process_time`/`process_time_ns`; `itertools.cycle`.
+- Formatting: 3.14 fractional grouping (`'{:,._f}'`), grouping/type conflicts
+  checked before type-specific errors, `bool` named in integer format errors,
+  `%e`/`%f`/`%g` on integers, `bytes % values` with ASCII templates and
+  numeric directives, and literal `str.format_map` over dicts and Counters.
+- Containers: PEP 584 `dict | dict` and `|=` (a defaultdict operand supplies
+  the factory), `Counter` rich comparisons with missing counts as zero, dict
+  view comparisons (set-like keys/items, identity for values), deque `+`,
+  `*` and in-place `*=`, `array.array` deletion, `count`, `index`, `remove`,
+  `insert`, `buffer_info` and rich comparisons, list slices whose bounds may be
+  `None`, and bytes `center`/`ljust`/`rjust`/`zfill`/`removeprefix`/
+  `removesuffix`/`translate(None, delete)`. `os.write` accepts bytearrays.
+- Backend selection: a program the direct scalar lowering rejects is retried
+  on the general class-frame path; the direct diagnostic is reported only when
+  both fail.
+- Control flow: a bare `raise` inside an `except` clause re-raises the caught
+  exception; `raise X from Y` and `from None` set the cause and suppress the
+  context; assertion messages may be source instances; `print(file=obj)`
+  calls the object's `write` (and `flush`) methods.
 
 ## Retained internal runtime implementation
 
