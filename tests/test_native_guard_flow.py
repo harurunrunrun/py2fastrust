@@ -12,6 +12,21 @@ class GuardFlowExecutionTests(unittest.TestCase):
     compile=helpers.NativeUnionOrderingTests.compile
     exercise=helpers.NativeUnionOrderingTests.exercise
 
+    def test_module_slot_list_or_scalar(self):
+        self.exercise('''record = [2] if int(input()) else 4
+if isinstance(record, list):
+    record.append(9)
+print(record)
+''', ('0\n', '1\n'))
+
+    def test_module_slot_preserves_setdefault_alias(self):
+        self.exercise('''ledger = {1: 4}
+record = ledger.setdefault(int(input()), [2])
+if isinstance(record, list):
+    record.append(9)
+print(ledger)
+''', ('0\n', '1\n'))
+
     def test_normalize_string_or_list(self):
         self.exercise('def normalize(s):\n if isinstance(s,str):s=[ord(c) for c in s]\n return s.copy()\nprint(normalize("cab"),normalize([3,1,2]))\n',("",))
 

@@ -172,9 +172,14 @@ def branches(model,plan,test,environment):
     subject=call.args[0]
     binding=model.namespace.owners.get(model.unit.ordinal(subject))if model.unit is not None else None
     owner=model.lexical.scope(plan)
-    if binding is None or binding.owner!=owner or model.module_owner(owner):return None
+    if binding is None or binding.owner!=owner:return None
     captured=model.lexical.environments.get(owner)
     name=model.resolved_name(plan,subject)
+    if model.module_owner(owner):
+        # Module bindings managed as local slots have no external mutation
+        # path. Exposed module cells need their own write-effect proof.
+        if (not model.is_module_plan(plan)or name in model.namespace.active
+                or getattr(model.unit,'exec_units',None)or not descendant_readonly(model,owner,name)):return None
     if captured is not None and name in captured.fields and not descendant_readonly(model,owner,name):return None
     if name not in environment or name not in environment.definite:return None
     value=environment[name]

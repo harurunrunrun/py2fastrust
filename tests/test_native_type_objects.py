@@ -206,7 +206,10 @@ kind=type(1)
 
 
 class TypeObjectBoundaryTests(unittest.TestCase):
-    def test_shared_module_guard_refinement_keeps_its_existing_boundary(self):
+    @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
+    def test_guard_refines_an_unshared_module_binding(self):
+        from tests.native_boundaries import converted_or_positioned
+
         source='''integer=type(1)
 value=7 if int(input()) else 'abc'
 if isinstance(value,integer):
@@ -214,10 +217,7 @@ if isinstance(value,integer):
 else:
     print(value.upper())
 '''
-        result=transpile(source,TranspileOptions(filename='shared.py'))
-        self.assertFalse(result.success)
-        self.assertIn('bit_length',result.diagnostics[0].message)
-        self.assertIn('int | str',result.diagnostics[0].message)
+        self.assertTrue(converted_or_positioned(self, source, ('0\n', '1\n')))
 
     def test_three_argument_dynamic_class_creation_is_specific(self):
         result=transpile("type('New',(),{})\n",TranspileOptions(filename='class.py'))

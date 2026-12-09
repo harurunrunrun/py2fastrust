@@ -1071,7 +1071,7 @@ reentrant `next()` through a statically bounded callback cycle. They raise
 CPython's `ValueError` at the reentrant call and keep the outer cursor running
 when its callback handles the exception.
 
-Canonical `isinstance` guards refine finite local alternatives for builtin
+Canonical `isinstance` guards refine finite local and module-body alternatives for builtin
 types and plain source-class identities. Saved canonical predicates/types and
 literal tuples of type names are supported; same-spelling user functions do
 not receive builtin assumptions. Guard argument/callee evaluation remains in
@@ -1079,7 +1079,8 @@ source order. Analysis waits for unresolved producers before entering guarded
 arms, and unreachable arms do not contribute false call/return/storage types.
 Read-only captured bindings retain point types in their owning function while
 their closure storage keeps the complete shared ABI. Descendant rebinding,
-arbitrary classinfo expressions and global subjects retain conservative facts.
+arbitrary classinfo expressions and externally visible module cells retain
+conservative facts. List methods selected after narrowing retain alias identity.
 Loop joins still retain a possible zero-trip entry, so some post-loop operations
 remain explicit capability diagnostics. Builtin `bytes` is also available as a
 type-predicate object; its constructor protocol is a separate capability.

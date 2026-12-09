@@ -2089,6 +2089,9 @@ These follow CPython 3.14 on the class-frame path, with CPython's messages:
 - Reentering a once-created retained generator cursor with `next()` raises
   `ValueError: generator already executing` when the native call cycle is
   statically bounded by that cursor's running guard.
+- A canonical `isinstance` guard narrows a finite module-body slot when its
+  binding has no external writers. Mutating a narrowed list retains the
+  original list handle, including a value returned by `dict.setdefault()`.
 - Dictionary item assignment and `set.add` with a proved builtin list key
   evaluate their operands and raise the unhashable-list `TypeError` before
   changing the container.
@@ -2676,7 +2679,7 @@ the size check. Nested targets then store in Python order. The fresh remainder
 list uses its allocation's solved element representation, so later mutations
 can widen its element kind without copying or retagging the source iterable.
 
-Canonical `isinstance` guards refine finite local alternatives for builtin
+Canonical `isinstance` guards refine finite local and module-body alternatives for builtin
 types and plain source-class identities. Saved canonical predicates/types and
 literal tuples of type names are supported; same-spelling user functions do
 not receive builtin assumptions. Guard argument/callee evaluation remains in
@@ -2684,7 +2687,8 @@ source order. Analysis waits for unresolved producers before entering guarded
 arms, and unreachable arms do not contribute false call/return/storage types.
 Read-only captured bindings retain point types in their owning function while
 their closure storage keeps the complete shared ABI. Descendant rebinding,
-arbitrary classinfo expressions and global subjects retain conservative facts.
+arbitrary classinfo expressions and externally visible module cells retain
+conservative facts.
 Loop joins still retain a possible zero-trip entry, so some post-loop operations
 remain explicit capability diagnostics. Builtin `bytes` is also available as a
 type-predicate object; its constructor protocol is a separate capability.
