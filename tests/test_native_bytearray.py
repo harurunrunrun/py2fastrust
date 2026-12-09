@@ -200,10 +200,8 @@ class BytearrayBoundaryTests(unittest.TestCase):
    ("from array import array\nbytearray(array('I',[1]))",'buffer'),
    ("from array import array\na=bytearray()\na[:]=array('I',[1])",'buffer'),
    ("from array import array\narray('I',bytearray([1,0,0,0]))",'buffer'),
-   ("a=bytearray(b'ab')\na[:]+=b'c'",'augmented'),
-   ("a=bytearray()\na.extend([1,2])",'length-hint'),
-   ("a=bytearray()\na.pop()",'pop'),
-   ("a=bytearray()\ndel a[:]",'deletion')]
+   ("a=bytearray(b'ab')\na[:]+=b'c'",'augmented')]
+  # extend from integer iterables, pop and deletion convert now (test_native_bytearray_mutations).
   for source,word in programs:
    with self.subTest(source=source):
     result=transpile(source,TranspileOptions(license='none'))

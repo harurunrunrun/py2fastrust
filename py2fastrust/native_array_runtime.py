@@ -11,7 +11,8 @@ def runtime(model):
         kind=ArrayType(code);raw=kind.raw;prefix='class_array_'+str(ord(code))
         integer='value.to_i128()'if model.integer=='bigint'else'Some(*value as i128)'
         negative='value.is_negative()'if model.integer=='bigint'else'*value<0'
-        if code not in 'fd':
+        if code=='w':result.append(UNICODE)
+        elif code not in 'fd':
             unsigned=code in 'ILQ'
             extract=('int too big to convert'if code in 'qQ'else'Python int too large to convert to C unsigned long'if unsigned else'Python int too large to convert to C long')
             pack=''
@@ -41,6 +42,20 @@ def runtime(model):
         result.append('fn '+prefix+'_concat(left:&'+kind.rust+',right:&'+kind.rust+')->Result<'+kind.rust+',String>{let result='+prefix+'_copy(left)?;'+prefix+'_extend_raw(&result,right)?;Ok(result)}')
         result.append('fn '+prefix+'_repeat(source:&'+kind.rust+',count:&NativeInt,inplace:bool)->Result<'+kind.rust+',String>{let count=class_array_count(count)?;let base=source.0.borrow().len();let size=base.checked_mul(count).filter(|size|*size<=isize::MAX as usize/std::mem::size_of::<'+raw+'>()).ok_or_else(||"MemoryError".to_owned())?;if inplace{let mut data=source.0.borrow_mut();if count==0{data.clear();}else if base>0{data.try_reserve(size-base).map_err(|_|"MemoryError".to_owned())?;for _ in 1..count{data.extend_from_within(0..base);}}Ok(source.clone())}else{let mut result=Vec::new();result.try_reserve(size).map_err(|_|"MemoryError".to_owned())?;if base>0{let input=source.0.borrow();for _ in 0..count{result.extend_from_slice(&input);}}Ok('+kind.rust+'(Rc::new(RefCell::new(result))))}}')
         result.append('fn '+prefix+'_pop(source:&'+kind.rust+',index:&NativeInt)->Result<'+raw+',String>{let index='+index_integer+'.ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())?;if index<isize::MIN as i128||index>isize::MAX as i128{return Err("OverflowError: Python int too large to convert to C ssize_t".to_owned());}let mut data=source.0.borrow_mut();if data.is_empty(){return Err("IndexError: pop from empty array".to_owned());}let position=if index<0{data.len()as i128+index}else{index};if position<0||position>=data.len()as i128{return Err("IndexError: pop index out of range".to_owned());}Ok(data.remove(position as usize))}')
+        if code=='w':
+            # Reads go through the fallible class_array_119_text; a display without an error channel stops.
+            result.append('impl ClassDisplay for '+kind.rust+'{fn class_str(&self)->String{match class_array_119_text(self){Ok(text)=>text,Err(error)=>panic!("{}",error)}}}')
+            continue
         render=('native_float_text(*value as f64)'if code in 'fd'else'value.to_string()')
         result.append('impl ClassDisplay for '+kind.rust+'{fn class_str(&self)->String{let values=self.0.borrow();if values.is_empty(){return "array(\''+code+'\')".to_owned();}let items=values.iter().map(|value|'+render+').collect::<Vec<_>>().join(", ");format!("array(\''+code+'\', [{}])",items)}}')
     return '\n'.join(result)
+
+
+# Py_UCS4 storage of typecode 'w' (Modules/arraymodule.c w_getitem/w_setitem, tounicode, fromunicode).
+UNICODE = r"""fn class_array_119_char(value:u32)->Result<NativeText,String>{if value>0x10FFFF{return Err("ValueError: chr() arg not in range(0x110000)".to_owned());}match char::from_u32(value){Some(character)=>Ok(NativeText::from(character.to_string())),None=>Err("NotImplementedError: native text cannot hold a lone surrogate code point from a unicode array".to_owned())}}
+fn class_array_119_pack_text(value:&NativeText)->Result<u32,String>{let mut characters=value.as_str().chars();match (characters.next(),characters.next()){(Some(character),None)=>Ok(character as u32),_=>Err(format!("TypeError: array item must be a unicode character, not a string of length {}",value.as_str().chars().count()))}}
+fn class_array_119_extend_text(source:&ClassArray_w,text:&NativeText)->Result<(),String>{let mut data=source.0.borrow_mut();data.try_reserve(text.as_str().chars().count()).map_err(|_|"MemoryError".to_owned())?;data.extend(text.as_str().chars().map(|character|character as u32));Ok(())}
+fn class_array_119_from_text(text:&NativeText)->Result<ClassArray_w,String>{let result=ClassArray_w(Rc::new(RefCell::new(Vec::new())));class_array_119_extend_text(&result,text)?;Ok(result)}
+fn class_array_119_string(source:&ClassArray_w)->Result<String,String>{let data=source.0.borrow();let mut text=String::new();for (position,value) in data.iter().copied().enumerate(){if value>0x10FFFF{return Err(format!("UnicodeDecodeError: 'utf-32-le' codec can't decode bytes in position {}-{}: code point not in range(0x110000)",position*4,position*4+3));}match char::from_u32(value){Some(character)=>text.push(character),None=>return Err("NotImplementedError: native text cannot hold a lone surrogate code point from a unicode array".to_owned())}}Ok(text)}
+fn class_array_119_unicode(source:&ClassArray_w)->Result<NativeText,String>{Ok(NativeText::from(class_array_119_string(source)?))}
+fn class_array_119_text(source:&ClassArray_w)->Result<String,String>{if source.0.borrow().is_empty(){return Ok("array('w')".to_owned());}let text=NativeText::from(class_array_119_string(source)?);Ok(format!("array('w', {})",ClassDisplay::class_repr(&text)))}"""

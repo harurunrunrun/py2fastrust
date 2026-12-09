@@ -141,16 +141,16 @@ class NativeDivmodTests(unittest.TestCase):
         for name in ('float_pairs','float_zero'):
             with self.subTest(name=name):self.check(name)
 
-    def test_unimplemented_identity_and_bigint_float_protocols_are_positioned(self):
-        for name,modes in (('tuple_result_identity',('i64','i128','bigint')),('mixed_float',('bigint',))):
-            for mode in modes:
-                with self.subTest(name=name,mode=mode):
-                    result=transpile(CASES[name],TranspileOptions(arithmetic="python", integer=mode,filename='divmod_protocol.py'))
-                    self.assertFalse(result.success)
-                    self.assertEqual(result.diagnostics[0].code,'E006')
-                    self.assertGreater(result.diagnostics[0].line,0)
-                    self.assertEqual(result.diagnostics[0].filename,'divmod_protocol.py')
-                    self.assertIn("comparison 'is'"if name=='tuple_result_identity'else'BigInt',result.diagnostics[0].message)
+    def test_unimplemented_tuple_result_identity_is_positioned(self):
+        for mode in ('i64','i128','bigint'):
+            with self.subTest(mode=mode):
+                result=transpile(CASES['tuple_result_identity'],TranspileOptions(
+                    arithmetic="python", integer=mode,filename='divmod_protocol.py'))
+                self.assertFalse(result.success)
+                self.assertEqual(result.diagnostics[0].code,'E006')
+                self.assertGreater(result.diagnostics[0].line,0)
+                self.assertEqual(result.diagnostics[0].filename,'divmod_protocol.py')
+                self.assertIn("comparison 'is'",result.diagnostics[0].message)
 
 class NativeMixedDivmodTests(unittest.TestCase):
     setUpClass=classmethod(scalar_execution.NativeUnionOrderingTests.setUpClass.__func__)
@@ -171,7 +171,7 @@ class NativeMixedDivmodTests(unittest.TestCase):
                     actual=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10,env={'PATH':'/unavailable'})
                     self.assertEqual((actual.returncode,actual.stdout,actual.stderr),(0,expected,''))
 
-    def test_mixed_float_fixed_width_modes(self):
-        self.exercise(CASES['mixed_float'],('',),modes=('i64','i128'))
+    def test_mixed_float_in_every_integer_mode(self):
+        self.exercise(CASES['mixed_float'],('',),modes=('i64','i128','bigint'))
 
 if __name__=='__main__':unittest.main()

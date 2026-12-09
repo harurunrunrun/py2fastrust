@@ -6,7 +6,7 @@ and the adapter never traverses/evaluates argument ASTs a second time.
 import ast
 from .references import BuiltinIdentity
 
-SUPPORTED=frozenset({"type","exit","quit","classmethod","staticmethod","property","ord","chr","bin","oct","hex","format","repr","ascii","divmod","input","print","int","str","bytes","bytearray","bool","float","len","abs","id","globals","isinstance",
+SUPPORTED=frozenset({"type","exit","quit","classmethod","staticmethod","property","ord","chr","bin","oct","hex","format","repr","ascii","divmod","input","print","int","str","bytes","bytearray","bool","float","len","abs","id","globals","isinstance","issubclass",
                      "round","range","list","tuple","sum","min","max","map","zip","enumerate","filter","iter","reversed","next","any","all","pow","sorted","dict","set","frozenset","open"})
 
 
@@ -69,7 +69,7 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
         return analyze_tuple(model,plan,node,arguments,keywords,environment,cell)
     if name in {'dict','set','frozenset'}:
         return model.mappings.analyze_builtin(plan,node,name,arguments,keywords,environment,cell)
-    if name == 'isinstance' and len(arguments) == 2 and not keywords:
+    if name in {'isinstance','issubclass'} and len(arguments) == 2 and not keywords:
         return cell('bool')
     if name=='sorted':
         from .native_class_sorting import analyze_builtin
@@ -169,6 +169,12 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
         from .native_types import alternatives
         from .native_classes import shape,Environment
         result=cell()
+        from .native_source_iteration import analyze_next
+        direct=analyze_next(model.iterators,plan,node,arguments[0],environment)
+        if direct is not None:
+            model.contribute(result,direct,node)
+            if len(arguments)==2:model.contribute(result,arguments[1],node)
+            return result
         kinds=alternatives(shape(arguments[0]))
         valid=[kind for kind in kinds if iterator_kind(kind)or getattr(kind,'_native_class_generator',False)]
         if len(valid)==len(kinds):
@@ -191,7 +197,10 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
         source=arguments[0]
         if not iterator_kind(shape(source))and not getattr(shape(source),'_native_class_generator',False):
             source=Cell(model.iterators.source(plan,node,source,environment=environment))
-        model.iterators.demand(plan,node,source,environment)
+        item=model.iterators.demand(plan,node,source,environment)
+        # Each item's truth may call a source __bool__/__len__.
+        from .native_source_lengths import analyze_truth
+        analyze_truth(model,plan,node,item,environment,identity=('any_all',))
         return cell("bool")
     if name == "list" and len(arguments) <= 1 and not keywords:
         result = cell("list",(Cell(),))
@@ -214,10 +223,10 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
             item = self.iterators.demand(plan,node,source,environment)
         item = item.root()
         from .native_types import alternatives as _alternatives
-        floating_sum=None
-        if not isinstance(item.tag,EmptyType)and item.tag is not None:
-            from .native_float_sum import analyze as analyze_float_sum
-            floating_sum=analyze_float_sum(model,node,_alternatives(shape(item)),arguments[1]if len(arguments)==2 else Cell("int"),cell)
+        from .native_float_sum import analyze as analyze_float_sum
+        item_kind=shape(item)
+        item_kinds=() if item_kind is None or isinstance(item_kind,EmptyType) else _alternatives(item_kind)
+        floating_sum=analyze_float_sum(model,node,item_kinds,arguments[1]if len(arguments)==2 else Cell("int"),cell)
         if floating_sum is not None:return floating_sum
         if len(arguments)==2 and arguments[1].root().tag=="list":
             # PyNumber_Add(result, item) per element: each step builds a new list;
@@ -265,8 +274,8 @@ def emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=F
             from .native_integral_powers import retained_call_supported
             from .native_float_powers import retained_real_call
             power_allowed=retained_call_supported(arguments,keywords)or retained_real_call(arguments,keywords)
-        if identity.name=='round':
-            # round reads the float value and returns an int or a new float object.
+        if identity.name in {'round','divmod'}:
+            # round and divmod read the float values and return ints or new float objects.
             from .native_types import alternatives as choices
             power_allowed=bool(arguments)and all(kind in {'float','int','bool','int_bool'}for value in arguments for kind in choices(value.kind))
         if not power_allowed:
@@ -327,6 +336,9 @@ def emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=F
     if identity.name == 'isinstance':
         from .native_type_checks import emit as emit_type_check
         return emit_type_check(emitter,node,arguments)
+    if identity.name == 'issubclass':
+        from .native_type_checks import emit_subclass
+        return emit_subclass(emitter,node,arguments)
     if identity.name=='divmod':
         from .native_class_divmod import emit as emit_divmod
         return emit_divmod(emitter,node,arguments,keywords,wanted)
@@ -602,6 +614,9 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
         return self.model.iterators.construct(self,node,arguments[0],kind=wanted)
     elif name == "next":
         from .native_class_iterators import iterator_kind
+        from .native_source_iteration import emit_next
+        direct=emit_next(self.model.iterators,self,node,arguments,wanted)
+        if direct is not None:return direct
         if not iterator_kind(arguments[0].kind):
             actual=_type_name(self,arguments[0],node)
             return _error(self,node,wanted,f'format!("TypeError: \'{{}}\' object is not an iterator",{actual})')
@@ -615,7 +630,7 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
         source=arguments[0];setup=""
         if not iterator_kind(source.kind):
             setup,source=self.capture(self.model.iterators.construct(self,node,source))
-        pulled=self.model.iterators.pull(self,node,source);current=self.fresh();test=self.truth(Expression(current,pulled.kind),node)
+        pulled=self.model.iterators.pull(self,node,source);current=self.fresh();test=self.truth(Expression(current,pulled.kind),node,identity=('any_all',))
         if name=="all":test="!("+test+")"
         return Expression("{"+setup+"loop{"+f"let Some({current})=({pulled.code}) else{{break {str(name=='all').lower()};}};if {test}{{break {str(name=='any').lower()};}}"+"}}","bool")
     elif name == "list":
@@ -729,17 +744,22 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
                     value=self.binary(ast.Add(),Expression(accumulator+".clone()",wanted),Expression(member,kind),node,wanted,identity=("sum_sequence_add",))
                     action=f"{accumulator}={self.coerce(value,wanted,node)};"
                 ending=accumulator
-            elif name=="sum"and not isinstance(kind,EmptyType)and('float'in _alternatives(kind)or start.kind=='float'):
+            elif name=="sum"and not isinstance(kind,EmptyType)and({'float','complex'}&set(_alternatives(kind))or start.kind in {'float','complex'}):
                 from .native_float_sum import emit as emit_float_sum
                 setup,action,finish=emit_float_sum(self,node,start,kind,wanted,member,accumulator)
                 code+=setup
                 ending='{'+finish+accumulator+'}'
             elif name=="sum":
-                if isinstance(kind,EmptyType):action=f"match {member}{{}};"
+                ending=accumulator
+                if isinstance(kind,EmptyType):
+                    action=f"match {member}{{}};"
+                    if start.kind=='float':
+                        from .native_float_identity import wrap
+                        # CPython finishes an exact float start as a new float even with no items.
+                        ending=self.coerce(Expression(wrap(self,self.scalar(start).code,node),'float'),wanted,node)
                 else:
                     value=self.numeric.binary(ast.Add(),self.scalar(Expression(accumulator+".clone()",wanted)),self.scalar(Expression(member,kind)),node)
                     action=f"{accumulator}={self.coerce(value,wanted,node)};"
-                ending=accumulator
             else:
                 if isinstance(kind,EmptyType):action=f"match {member}{{}};"
                 else:

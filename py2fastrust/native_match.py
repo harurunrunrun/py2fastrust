@@ -54,7 +54,7 @@ _NEVER_SEQUENCE = frozenset({'int', 'bool', 'int_bool', 'float', 'none', 'str', 
 def _layout(model, pattern, kind):
     """(item kinds, star list kind or None) when ``pattern`` can match ``kind``; None when it never can."""
     from .native_classes import InstanceType
-    from .native_types import ListType, TupleSequenceType, TupleType, alternatives
+    from .native_types import EMPTY, ListType, TupleSequenceType, TupleType, alternatives, union_type
     if kind is None:return None
     if len(alternatives(kind)) > 1:
         # Union subjects are matched per alternative (see _visit and emit).
@@ -69,9 +69,7 @@ def _layout(model, pattern, kind):
         rest = kind.fields[star:count - after]
         rest_kind = None
         if pattern.patterns[star].name is not None:
-            if not rest or any(item != rest[0] for item in rest):
-                raise _unsupported(pattern.patterns[star], 'star captures of empty or mixed tuple slices; this')
-            rest_kind = ListType(rest[0])
+            rest_kind = ListType(union_type(*rest) if rest else EMPTY)
         return list(kind.fields[:star]) + list(kind.fields[count - after:]), rest_kind
     if isinstance(kind, (ListType, TupleSequenceType)):
         return [kind.element] * fixed, ListType(kind.element)
@@ -110,8 +108,11 @@ def _visit(model, plan, pattern, kind, subject, attempt, captures, top):
         for item in pattern.patterns:
             if isinstance(item, ast.MatchStar):
                 if item.name is not None:
+                    from .native_classes import Cell
                     captures[id(item)] = rest
-                    model.bind_name(plan, item, model.cell_for_kind(rest), attempt)
+                    capture = model.cell(plan, item, 'list', (Cell(),))
+                    model.contribute(capture.root().args[0], model.cell_for_kind(rest.element), item)
+                    model.bind_name(plan, item, capture, attempt)
                 continue
             _visit(model, plan, item, kinds[position], subject, attempt, captures, False)
             position += 1
@@ -162,8 +163,9 @@ def _items(emitter, pattern, value):
         def item(position):
             index = position if star is None or position < star else count - (fixed - position)
             return Expression('(' + value.code + ').' + str(index) + '.clone()', kind.fields[index])
-        def rest():
-            values = ['(' + value.code + ').' + str(index) + '.clone()' for index in range(star, count - after)]
+        def rest(element):
+            values = [emitter.coerce(Expression(f'({value.code}).{index}.clone()', kind.fields[index]), element, pattern)
+                      for index in range(star, count - after)]
             return 'class_list(vec![' + ','.join(values) + '])'
         return 'true', item, rest
     from .native_classes import domain
@@ -177,9 +179,11 @@ def _items(emitter, pattern, value):
         def item(position):
             index = str(position) if star is None or position < star else size + '-' + str(fixed - position)
             return Expression('class_range_item(&(' + value.code + '),' + index + ')', 'int')
-        def rest():
+        def rest(element):
             index = emitter.fresh()
-            return ('class_list((' + str(star) + '..' + size + '-' + str(fixed - star) + ').map(|' + index + '|class_range_item(&(' + value.code + '),' + index + ')).collect())')
+            raw = Expression('class_range_item(&(' + value.code + '),' + index + ')', 'int')
+            mapped = emitter.coerce(raw, element, pattern)
+            return ('class_list((' + str(star) + '..' + size + '-' + str(fixed - star) + ').map(|' + index + '|' + mapped + ').collect())')
         return test, item, rest
     if isinstance(kind, ListType):
         if not emitter.rust_type(kind).startswith('ClassList<'):
@@ -196,8 +200,13 @@ def _items(emitter, pattern, value):
         else:
             index = length + '-' + str(fixed - position)
         return Expression('(' + value.code + ')' + borrow + '[' + index + '].clone()', kind.element)
-    def rest():
-        return 'class_list((' + value.code + ')' + borrow + '[' + str(star) + '..' + length + '-' + str(fixed - star) + '].to_vec())'
+    def rest(element):
+        middle = '(' + value.code + ')' + borrow + '[' + str(star) + '..' + length + '-' + str(fixed - star) + ']'
+        if element == kind.element:
+            return 'class_list(' + middle + '.to_vec())'
+        member = emitter.fresh()
+        mapped = emitter.coerce(Expression(member, kind.element), element, pattern)
+        return 'class_list(' + middle + '.iter().cloned().map(|' + member + '|' + mapped + ').collect())'
     return test, item, rest
 
 
@@ -227,7 +236,8 @@ def _match(emitter, pattern, value, binds):
         for sub in pattern.patterns:
             if isinstance(sub, ast.MatchStar):
                 if sub.name is not None:
-                    binds.append(emitter.assign_name(sub, Expression(rest(), layout[1])))
+                    list_kind = emitter.kind(sub)
+                    binds.append(emitter.assign_name(sub, Expression(rest(list_kind.element), list_kind)))
                 continue
             # Item reads are guarded by the length test before them; captures
             # read the item again after the whole pattern matched.

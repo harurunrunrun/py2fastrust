@@ -108,6 +108,15 @@ class Counters:
             self.sites[(plan.index,id(node))]=CounterSite(receiver,name)
             return result
         if name not in {'update','subtract','total','most_common'}:return None
+        invalid=(name in {'update','subtract'}and len(arguments)>1 or name=='total'and(arguments or keywords)
+                 or name=='most_common'and(len(arguments)>1 or any(key!='n'for key,value in keywords)or arguments and keywords))
+        if invalid:
+            message=_binding_error(name,len(arguments),[key for key,value in keywords])
+            if message is not None:
+                from .native_types import EMPTY
+                site=CounterSite(receiver,name);site.error=message
+                self.sites[(plan.index,id(node))]=site
+                return self.model.cell(plan,node,EMPTY)
         if name in {'update','subtract'}:
             if len(arguments)>1:raise ClassUnsupported(node,'this Counter mutation accepts at most one positional iterable; the supplied method binding is not represented',proof='Counter mutation argument binding')
             site=CounterSite(receiver,name)
@@ -144,6 +153,9 @@ class Counters:
             if argument.name is None:arguments.append(value)
             else:keywords.append((argument.name,value))
         wanted=emitter.kind(node)
+        if getattr(site,'error',None):
+            from .native import _string
+            return Expression('{'+before+emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+_string(site.error)+'.to_owned())',node)+'}',wanted)
         if site.name=='elements':
             from .native_counter_elements import emit as emit_elements
             return Expression('{'+before+emit_elements(emitter,node,owner).code+'}',wanted)
@@ -300,3 +312,15 @@ fn class_counter_best<K:Clone,V:Clone,F:Fn(&V)->NativeInt>(entries:&NativeDictio
     for item in selected{result.push((item.key,item.value));}Ok(result)
 }
 '''
+
+
+def _binding_error(name,count,names):
+    """The converting CPython's binding TypeError for this Counter method call shape (Lib/collections), or None."""
+    import collections
+    try:
+        getattr(collections.Counter(),name)(*([None]*count),**{key:None for key in names})
+    except TypeError as error:
+        return 'TypeError: '+str(error)
+    except Exception:
+        return None
+    return None

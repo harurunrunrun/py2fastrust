@@ -101,3 +101,90 @@ def emit(emitter, node, arguments):
         return invalid()
 
     return Expression(check(classes), 'bool')
+
+
+BUILTIN_PARENTS = {'bool': 'int'}
+
+
+def _class_identity(emitter, kind):
+    """('builtin', name), ('source', owner) or ('exception', ExceptionClass) for a static class object, else None."""
+    from .native_type_objects import BuiltinClass
+    from .native_module_linking import ClassReferenceType
+    from .native_aot_callables import function_kind
+    if isinstance(kind, BuiltinClass):return 'builtin', kind.name
+    if isinstance(kind, ClassReferenceType):
+        owner = next((owner for owner in emitter.model.classes.values() if owner.index == kind.definition), None)
+        return None if owner is None else ('source', owner)
+    if getattr(kind, '_native_exception_class', False):return 'exception', kind
+    if function_kind(kind) and not kind.definitions and not kind.members and not kind.methods and len(kind.builtins) == 1:
+        name = kind.builtins[0].name
+        if name in TYPE_NAMES or name == 'object':return 'builtin', name
+    return None
+
+
+def _subclass(emitter, node, derived, base):
+    """recursive_issubclass over static class identities; None when this pair has no static answer."""
+    from .native_exception_values import exception_subclass
+    from .native_class_inheritance import mro_indices
+    if base == ('builtin', 'object'):return True
+    if derived[0] == 'builtin' and base[0] == 'builtin':
+        name = derived[1]
+        while name is not None:
+            if name == base[1]:return True
+            name = BUILTIN_PARENTS.get(name)
+        return False
+    if derived[0] == 'exception' and base[0] == 'exception':return exception_subclass(derived[1], base[1])
+    if derived[0] == 'source' and base[0] == 'source':
+        owner = derived[1]
+        if owner.node.keywords or len(owner.node.bases) > 1:return None
+        return base[1].index in mro_indices(owner)
+    if derived[0] == 'source' and owner_has_builtin_base(derived[1]):return None
+    return False
+
+
+def owner_has_builtin_base(owner):
+    return any(getattr(ancestor, 'base', None) is None and ancestor.node.bases for ancestor in _chain(owner))
+
+
+def _chain(owner):
+    while owner is not None:
+        yield owner
+        owner = getattr(owner, 'base', None)
+
+
+def emit_subclass(emitter, node, arguments):
+    """issubclass(cls, classinfo) for static builtin, exception and single-inheritance source classes."""
+    from .native import _string
+    from .native_classes import Expression, domain, ClassUnsupported
+    from .native_unions import project, union_kind
+    derived, classes = arguments
+
+    def failure(message):
+        return emitter.at('Err::<bool,String>(' + _string('TypeError: ' + message) + '.to_owned())', node)
+
+    def check(classes):
+        if union_kind(classes.kind):
+            return project(classes.kind, classes.code, lambda kind, code: check(Expression(code, kind)))
+        tag = domain(classes.kind)
+        if tag == 'tuple':
+            parts = [check(Expression(f'({classes.code}).{index}.clone()', kind)) for index, kind in enumerate(classes.kind.fields)]
+            # Each member is checked in order; the first match stops the scan.
+            code = 'false'
+            for part in reversed(parts):code = 'if ' + part + '{true}else{' + code + '}'
+            return '{' + code + '}'
+        base = _class_identity(emitter, classes.kind)
+
+        def single(candidate):
+            if union_kind(candidate.kind):
+                return project(candidate.kind, candidate.code, lambda kind, code: single(Expression(code, kind)))
+            identity = _class_identity(emitter, candidate.kind)
+            if identity is None:return failure('issubclass() arg 1 must be a class')
+            if base is None:return failure('issubclass() arg 2 must be a class, a tuple of classes, or a union')
+            answer = _subclass(emitter, node, identity, base)
+            if answer is None:
+                raise ClassUnsupported(node, 'issubclass() for this class pair needs multiple-inheritance or builtin-base MRO facts; static single-inheritance, exception and builtin classes are implemented',
+                                       types=(('cls', candidate.kind), ('classinfo', classes.kind)), proof='issubclass class hierarchy')
+            return str(answer).lower()
+        return single(derived)
+
+    return Expression('{let _=(&(' + derived.code + '),&(' + classes.code + '));' + check(classes) + '}', 'bool')

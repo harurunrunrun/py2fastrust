@@ -287,6 +287,11 @@ fn class_random_sample_indices(stream:&ClassRandomStream,n:usize,k:i128)->Result
   Ok(result)
  })
 }
+fn class_random_shuffle_immutable(stream:&ClassRandomStream,length:usize,name:&str)->Result<(),String>{
+ if length<2{return Ok(());}
+ class_random_with_stream(stream,|state|{let limit=Int::exact_small(length as i128);state.below(&limit)?;Ok(())})?;
+ Err(format!("TypeError: '{}' object does not support item assignment",name))
+}
 fn class_random_shuffle<T>(stream:&ClassRandomStream,values:&mut[T])->Result<(),String>{
  class_random_with_stream(stream,|state|{for index in(1..values.len()).rev(){let limit=Int::exact_small((index+1)as i128);let selected=state.below(&limit)?.to_usize().ok_or_else(||"RuntimeError: random index escaped its exact range".to_owned())?;values.swap(index,selected);}Ok(())})
 }

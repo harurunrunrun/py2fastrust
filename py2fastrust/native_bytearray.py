@@ -316,24 +316,55 @@ class Method:
  name:str
  result:object
  error:str|None=None
+ source:object=None
+ extend_error:bool=False
+
+
+def _index(emitter,node,value):
+ """A Py_ssize_t argument (argument clinic): an int, or the __index__ TypeError."""
+ from .native_classes import Expression
+ from .native_unions import union_kind,project
+ from .native_class_builtins import _type_name
+ if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:_index(emitter,node,Expression(code,kind)))
+ if value.kind in {'int','bool','int_bool'}:
+  number=emitter.number(value)
+  wide=('('+number+').to_i128()'if emitter.model.integer=='bigint'else'Some(('+number+') as i128)')
+  return emitter.at(wide+'.and_then(|value|isize::try_from(value).ok()).ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())',node)
+ return emitter.at('Err::<isize,String>(format!("TypeError: \'{}\' object cannot be interpreted as an integer",'+_type_name(emitter,value,node)+'))',node)
 
 
 def analyze_method(model,plan,node,owner,arguments,keywords,environment):
  from .native_classes import shape,ClassUnsupported
  if shape(owner)!=BYTEARRAY:return None
  name=node.func.attr
- if name not in {'append','extend','clear','copy','reverse'}:
-  raise ClassUnsupported(node,'bytearray method '+repr(name)+' is not implemented; native methods currently implement append, bytes-like extend, clear, copy and reverse',proof='native bytearray method '+name)
- expected=1 if name in {'append','extend'}else 0
+ if name=='replace':return None  # Lowered by the shared text replacement adapter.
+ if name not in {'append','extend','clear','copy','reverse','pop','insert','remove'}:
+  raise ClassUnsupported(node,'bytearray method '+repr(name)+' is not implemented; native methods currently implement append, extend, clear, copy, reverse, pop, insert and remove',proof='native bytearray method '+name)
  error=None
  if keywords:error='TypeError: bytearray.'+name+'() takes no keyword arguments'
- elif len(arguments)!=expected:error='TypeError: bytearray.'+name+'() takes '+('exactly one argument'if expected else'no arguments')+' ('+str(len(arguments))+' given)'
+ elif name=='pop':
+  if len(arguments)>1:error='TypeError: pop expected at most 1 argument, got '+str(len(arguments))
+ elif name=='insert':
+  if len(arguments)!=2:error='TypeError: insert expected 2 arguments, got '+str(len(arguments))
+ else:
+  expected=1 if name in {'append','extend','remove'}else 0
+  if len(arguments)!=expected:error='TypeError: bytearray.'+name+'() takes '+('exactly one argument'if expected else'no arguments')+' ('+str(len(arguments))+' given)'
+ record=Method(name,BYTEARRAY if name=='copy'else'int'if name=='pop'else'none',error)
  if not error and name=='extend'and shape(arguments[0])not in {BYTEARRAY,'bytes'}:
-  raise ClassUnsupported(node,'bytearray.extend() from a non-buffer iterable requires its source length-hint schedule before atomic byte validation; that iterable extend form is not implemented',proof='bytearray iterable extend source length hint')
- result=BYTEARRAY if name=='copy'else'none'
+  from .native_classes import domain,InstanceType
+  from .native_types import alternatives
+  kinds=alternatives(shape(arguments[0]))or()
+  if any(isinstance(kind,InstanceType)or domain(kind)=='object'for kind in kinds):
+   raise ClassUnsupported(node,'bytearray.extend() from a source iterable consults its length hint before iterating; that source length-hint protocol is not implemented for this extend form',proof='bytearray iterable extend source length hint')
+  if any(domain(kind)in {'int','bool','int_bool','float','none','complex'}for kind in kinds):
+   record.extend_error=True
+  else:
+   # bytearray_extend collects every byte into a temporary first, so a bad item leaves the receiver unchanged.
+   record.source=model.iterators.source(plan,node,arguments[0],('bytearray_extend',),environment=environment)
+   model.iterators.demand(plan,node,model.cell_for_kind(record.source),environment)
  if not hasattr(model,'native_bytearray_methods'):model.native_bytearray_methods={}
- model.native_bytearray_methods[plan.index,id(node)]=Method(name,result,error)
- return model.remember(plan,node,model.cell(plan,node,result))
+ model.native_bytearray_methods[plan.index,id(node)]=record
+ return model.remember(plan,node,model.cell(plan,node,record.result))
 
 
 def emit_method(emitter,node):
@@ -349,8 +380,37 @@ def emit_method(emitter,node):
  elif record.name=='append':
   raw=emitter.fresh();code='let '+raw+'='+pack(emitter,node,arguments[0])+';'+emitter.at('class_bytearray_append(&'+owner.code+','+raw+')',node)+';'
   result=Expression('{'+code+'}','none')
+ elif record.name=='extend'and record.extend_error:
+  from .native_class_builtins import _type_name
+  result=failure(emitter,node,'none','format!("TypeError: can\'t extend bytearray with {}",'+_type_name(emitter,arguments[0],node)+')')
+ elif record.name=='extend'and record.source is not None:
+  before,values=materialize(emitter,node,arguments[0],record.source)
+  result=Expression('{'+before+emitter.at('class_bytearray_concat(&'+owner.code+',&'+values+',true)',node)+';}','none')
  elif record.name=='extend':
   source=arguments[0];raw=emitter.fresh();code='let '+raw+'='+('('+source.code+').clone()'if source.kind=='bytes'else'('+source.code+').0.borrow().clone()')+';'+emitter.at('class_bytearray_concat(&'+owner.code+',&'+raw+',true)',node)+';'
+  result=Expression('{'+code+'}','none')
+ elif record.name=='pop':
+  index=_index(emitter,node,arguments[0])if arguments else'-1_isize'
+  held,data,position=emitter.fresh(),emitter.fresh(),emitter.fresh()
+  empty=emitter.at('Err::<u8,String>("IndexError: pop from empty bytearray".to_owned())',node)
+  outside=emitter.at('Err::<u8,String>("IndexError: pop index out of range".to_owned())',node)
+  code=('{let '+held+':isize='+index+';let mut '+data+'='+owner.code+'.0.borrow_mut();if '+data+'.is_empty(){'+empty+'}else{'
+        'let '+position+'=if '+held+'<0{'+data+'.len() as i128+'+held+' as i128}else{'+held+' as i128};'
+        'if '+position+'<0||'+position+'>='+data+'.len() as i128{'+outside+'}else{'+data+'.remove('+position+' as usize)}}}')
+  value='Int::from_i128(('+code+') as i128)'if emitter.model.integer=='bigint'else'(('+code+') as NativeInt)'
+  result=Expression(value,'int')
+ elif record.name=='insert':
+  held,raw,data=emitter.fresh(),emitter.fresh(),emitter.fresh()
+  code=('let '+held+':isize='+_index(emitter,node,arguments[0])+';let '+raw+'='+pack(emitter,node,arguments[1])+';'
+        '{let mut '+data+'='+owner.code+'.0.borrow_mut();let length='+data+'.len() as i128;'
+        'let position=if ('+held+' as i128)<0{('+held+' as i128+length).max(0)}else{('+held+' as i128).min(length)};'
+        +emitter.at(data+'.try_reserve(1).map_err(|_|"MemoryError".to_owned())',node)+';'+data+'.insert(position as usize,'+raw+');}')
+  result=Expression('{'+code+'}','none')
+ elif record.name=='remove':
+  raw,data,found=emitter.fresh(),emitter.fresh(),emitter.fresh()
+  missing=emitter.at('Err::<usize,String>("ValueError: value not found in bytearray".to_owned())',node)
+  code=('let '+raw+'='+pack(emitter,node,arguments[0])+';{let mut '+data+'='+owner.code+'.0.borrow_mut();'
+        'let '+found+'=match '+data+'.iter().position(|byte|*byte=='+raw+'){Some(value)=>value,None=>'+missing+'};'+data+'.remove('+found+');}')
   result=Expression('{'+code+'}','none')
  elif record.name=='copy':
   data=emitter.fresh();result=Expression('{let '+data+'='+owner.code+'.0.borrow().clone();ClassByteArray(Rc::new(RefCell::new('+data+')))}',BYTEARRAY)

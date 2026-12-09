@@ -168,7 +168,10 @@ class BoundMethods:
         default_emitter=self.model.emitter(method)
         try:
             from .native_variadic import pack_emission
-            binding=method.signature.bind([receiver]+positional,keywords,default_emitter.captured_defaults(method),pack_positional=lambda members:pack_emission(emitter,method,members,node))
+            from .native_variadic import pack_keyword_emission
+            binding=method.signature.bind([receiver]+positional,keywords,default_emitter.captured_defaults(method),
+                pack_positional=lambda members:pack_emission(emitter,method,members,node),
+                pack_keyword=lambda members:pack_keyword_emission(emitter,method,members,node))
         except CallBindingError as failure:raise ClassUnsupported(node,str(failure))from None
         from .native_frame_specialization import native_target
         method=native_target(self.model,method,binding.by_name)

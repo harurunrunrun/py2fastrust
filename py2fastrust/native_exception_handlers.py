@@ -87,6 +87,24 @@ def _handler_names(model,plan,handler,environment):
     return frozenset(names-_TERMINATION)
 
 
+def _finally_exits(statements,loop=False):
+    """return/break/continue that leave a finally body (a loop or definition inside it keeps its own)."""
+    for statement in statements:
+        stack=[(statement,loop)]
+        while stack:
+            child,inside=stack.pop()
+            if isinstance(child,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda)):continue
+            if isinstance(child,ast.Return)or isinstance(child,(ast.Break,ast.Continue))and not inside:
+                yield child;continue
+            if isinstance(child,(ast.For,ast.AsyncFor,ast.While)):
+                # The loop body and else clause: break/continue in the body target this loop.
+                stack.extend((item,True)for item in child.body)
+                stack.extend((item,inside)for item in child.orelse)
+                stack.extend((item,inside)for item in ast.iter_child_nodes(child)if item not in child.body and item not in child.orelse)
+                continue
+            stack.extend((item,inside)for item in ast.iter_child_nodes(child))
+
+
 def analyze(model,plan,node,environment):
     """Return the continuation environment of one try statement."""
     from .native_classes import ClassUnsupported,Environment
@@ -97,10 +115,8 @@ def analyze(model,plan,node,environment):
             raise ClassUnsupported(child,'a suspension inside a try statement needs a resumable protected region; that generator/coroutine frame layout is not implemented',proof='resumable exception-handler region')
     for handler in node.handlers:
         if handler.name is not None:_text_only_binding(model,handler)
-    for statement in node.finalbody:
-        for child in ast.walk(statement):
-            if isinstance(child,(ast.Return,ast.Break,ast.Continue)):
-                raise ClassUnsupported(child,'control transfer from a finally clause discards the pending exception or result; that override is not implemented',proof='finally-clause control override')
+    for child in _finally_exits(node.finalbody):
+        raise ClassUnsupported(child,'control transfer from a finally clause discards the pending exception or result; that override is not implemented',proof='finally-clause control override')
     model.exceptions.require(node)
     model.native_exception_handlers_used=True
     states=[Environment(environment)]

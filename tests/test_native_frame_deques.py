@@ -160,15 +160,6 @@ class NativeFrameDequeProofTests(unittest.TestCase):
             result=transpile('from collections import deque\nq=deque([1,2])\nq.append(3)\nprint(q.popleft(),q)\n')
         self.assertTrue(result.success,result.diagnostics)
 
-    def test_bound_builtin_method_alias_gap_is_positioned(self):
-        for source,detail in(('from collections import deque\nclass Q:\n def run(self):\n  q=deque([1])\n  method=q.append\nQ().run()\n', 'attribute'),):
-            for mode in('i64','i128','bigint'):
-                result=transpile(source,TranspileOptions(integer=mode))
-                self.assertFalse(result.success)
-                self.assertEqual(result.diagnostics[0].code,'E006')
-                self.assertGreater(result.diagnostics[0].line,0)
-                self.assertIn(detail,str(result.diagnostics[0]))
-
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class NativeFrameDequeExecutionTests(unittest.TestCase):
     setUpClass=classmethod(helpers.NativeUnionOrderingTests.setUpClass.__func__)
@@ -188,6 +179,16 @@ class NativeFrameDequeExecutionTests(unittest.TestCase):
         self.compare(('nullable_maxlen_and_copy','constructor_alias_local_import_and_return','clear_return_value_and_copy_independence'))
     def test_receiver_survives_argument_rebinding(self):
         self.compare(('method_receiver_captured_before_argument_rebind',))
+    def test_bound_append_in_a_method(self):
+        self.exercise('''from collections import deque
+class Q:
+    def run(self):
+        q = deque([1])
+        append = q.append
+        append(3)
+        print(q.popleft(), q.popleft())
+Q().run()
+''', ('',))
     def test_empty_pop_and_bad_bound_keep_error_order(self):
         self.compare(('empty_pop_after_successful_alias_call','class_wrong_bound_type_after_effects'))
     def test_copy_retains_mutable_child_identity(self):

@@ -32,26 +32,20 @@ class NativeDiagnosticTests(unittest.TestCase):
         self.assertNotRegex(diagnostic.message,r'\((?:Call|Compare|ListComp)\)$')
         return diagnostic
 
-    def test_concrete_signature_default_and_closure_causes(self):
-        sources=(
-            ('def f(**items):return 1\nprint(f(a=1))\n',('signature','items','packing','dictionary')),
-        )
+    def test_dynamic_keyword_expansion_names_the_missing_call_protocol(self):
+        source='def f(a):return a\nprint(f(**dict(input().split())))\n'
         for mode in ('i64','i128','bigint'):
-            for source,tokens in sources:
-                with self.subTest(mode=mode,source=source):
-                    with patch('builtins.input',side_effect=AssertionError('submitted input executed')):
-                        diagnostic=self.reject(source,mode)
-                    for token in tokens:self.assertIn(token,diagnostic.message)
+            with self.subTest(mode=mode):
+                with patch('builtins.input',side_effect=AssertionError('submitted input executed')):
+                    diagnostic=self.reject(source,mode)
+                self.assertEqual((diagnostic.line,diagnostic.column),(2,7))
+                self.assertIn("call 'f'",diagnostic.message)
+                self.assertIn('expanded keyword arguments',diagnostic.message)
+                self.assertIn('dynamic call lowering',diagnostic.message)
 
-    def test_argument_binding_errors_are_not_reported_as_unsupported_call_syntax(self):
-        source='def f(x):return x\nprint(f(1,2))\n'
-        diagnostic=self.reject(source)
-        self.assertEqual((diagnostic.line,diagnostic.column),(2,7))
-        self.assertIn("call 'f'",diagnostic.message)
-        self.assertIn('argument binding is invalid',diagnostic.message)
-        self.assertIn('too many positional arguments',diagnostic.message)
-        self.assertIn('Python TypeError',diagnostic.message)
-        self.assertIn('argument 1=int',diagnostic.message)
+    def test_argument_binding_errors_are_emitted_as_python_type_errors(self):
+        from test_native_exception_handlers import compare
+        compare(self,'def f(x):return x\nprint(f(1,2))\n','')
         # Former boundary: positional iterator expansion now converts and must match CPython.
         converted_or_positioned(self,'def f(x):return x\nprint(f(*[1]))\n')
         syntax=transpile('def f(x):return x\nf(x=1,x=2)\n')
@@ -199,7 +193,7 @@ class NativeDiagnosticTests(unittest.TestCase):
 
     def test_cli_failure_contains_the_same_specific_reason_and_location(self):
         with tempfile.TemporaryDirectory(prefix='pytors-diagnostic-cli-')as directory:
-            source=Path(directory,'main.py');source.write_text('def f(**items):return 1\nprint(f(a=1))\n')
+            source=Path(directory,'main.py');source.write_text('def f(a):return a\nprint(f(**dict(input().split())))\n')
             target=Path(directory,'main.rs')
             command=[sys.executable,'-m','py2fastrust',str(source),'-o',str(target)]
             actual=subprocess.run(command,capture_output=True,text=True,timeout=10)
@@ -207,8 +201,8 @@ class NativeDiagnosticTests(unittest.TestCase):
             self.assertEqual(actual.returncode,2,actual.stderr)
             self.assertEqual(actual.stdout,'')
             self.assertEqual(actual.stderr,str(expected.diagnostics[0])+'\n')
-            self.assertIn('items',actual.stderr)
-            self.assertIn('packing',actual.stderr)
+            self.assertIn('main.py:2:7: E006',actual.stderr)
+            self.assertIn('expanded keyword arguments require dynamic call lowering',actual.stderr)
             self.assertFalse(target.exists())
 
 

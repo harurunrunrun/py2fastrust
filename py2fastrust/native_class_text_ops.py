@@ -87,11 +87,11 @@ def analyze(model,plan,node,receiver,arguments,keywords,environment=None):
     from .native_classes import Cell,shape
     name=node.func.attr
     if name=='decode'and shape(receiver)=='bytes':
-        from .native_classes import ClassUnsupported
-        import ast
-        if (keywords or len(arguments)>1 or node.args and
-                not(isinstance(node.args[0],ast.Constant)and node.args[0].value in {'utf-8','utf8','UTF-8','UTF8'})):
-            raise ClassUnsupported(node,'this bytes.decode call requires codec lookup or an error-handler policy; the native adapter currently implements default strict UTF-8 and explicit literal utf-8/utf8 encodings',proof='bytes codec and decoding error policy')
+        policy=_decode_policy(node)
+        if policy is None:
+            from .native_classes import ClassUnsupported
+            raise ClassUnsupported(node,'this bytes.decode call requires codec lookup or an error-handler policy; the native adapter implements literal UTF-8 encodings with the strict, replace and ignore handlers',proof='bytes codec and decoding error policy')
+        model.__dict__.setdefault('bytes_decode_policies',{})[(plan.index,id(node))]=policy
         return model.cell(plan,node,'str')
     if name not in STRIP_NAMES:return None
     kinds=alternatives(shape(receiver))
@@ -129,10 +129,18 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
     from .native_unions import project,union_kind
     from .native_class_builtins import _error,_type_name
     if node.func.attr=='decode'and receiver.kind=='bytes':
-        emitter.model.class_utf8_errors_required=True
+        policy=getattr(emitter.model,'bytes_decode_policies',{}).get((emitter.plan.index,id(node)),'strict')
         held=emitter.fresh()
-        call='{let '+held+':&[u8]=&('+receiver.code+');std::str::from_utf8('+held+').map(str::to_owned).map_err(|error|class_utf8_error_text('+held+',error))}'
-        code='NativeText::from('+emitter.at(call,node)+')'
+        if policy=='replace':
+            # Each maximal invalid subpart becomes one U+FFFD, as in CPython's UTF-8 decoder.
+            code='NativeText::from({let '+held+':&[u8]=&('+receiver.code+');String::from_utf8_lossy('+held+').into_owned()})'
+        elif policy=='ignore':
+            code=('NativeText::from({let '+held+':&[u8]=&('+receiver.code+');let mut text=String::new();'
+                  'for chunk in '+held+'.utf8_chunks(){text.push_str(chunk.valid());}text})')
+        else:
+            emitter.model.class_utf8_errors_required=True
+            call='{let '+held+':&[u8]=&('+receiver.code+');std::str::from_utf8('+held+').map(str::to_owned).map_err(|error|class_utf8_error_text('+held+',error))}'
+            code='NativeText::from('+emitter.at(call,node)+')'
         return Expression(emitter.coerce(Expression(code,'str'),wanted,node),wanted)
     site=_sites(emitter.model).get((emitter.plan.index,id(node)))
     if site is None:return None
@@ -200,3 +208,24 @@ fn class_utf8_error_text(data:&[u8],error:std::str::Utf8Error)->String{
     else{format!("UnicodeDecodeError: 'utf-8' codec can't decode bytes in position {}-{}: {}",start,end-1,reason)}
 }
 '''
+
+
+UTF8_NAMES=frozenset({'utf_8','utf8','u8','utf','cp65001'})
+
+
+def _decode_policy(node):
+    """The error handler of a literal UTF-8 bytes.decode(encoding, errors) binding, else None."""
+    import ast
+    if any(isinstance(argument,ast.Starred)for argument in node.args)or any(keyword.arg is None for keyword in node.keywords):return None
+    if len(node.args)>2:return None
+    bound=dict(zip(('encoding','errors'),node.args))
+    for keyword in node.keywords:
+        if keyword.arg not in {'encoding','errors'}or keyword.arg in bound:return None
+        bound[keyword.arg]=keyword.value
+    def literal(value):return value.value if isinstance(value,ast.Constant)and type(value.value)is str else None
+    if 'encoding'in bound:
+        encoding=literal(bound['encoding'])
+        # encodings.normalize_encoding: lowercase, punctuation and spaces become underscores.
+        if encoding is None or encoding.lower().replace('-','_').replace(' ','_')not in UTF8_NAMES:return None
+    errors=literal(bound['errors'])if 'errors'in bound else'strict'
+    return errors if errors in {'strict','replace','ignore'}else None

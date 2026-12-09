@@ -72,7 +72,8 @@ finally:
     def test_unsupported_exception_classes_stay_positioned(self):
         sources = {
             'class Info(Exception):\n    def __init__(self, code):\n        self.code = code\nraise Info(1)\n': 1,
-            'class Stop2(StopIteration):\n    pass\nraise Stop2\n': 1,
+            # StopIteration subclasses are implemented (test_native_stop_iteration_subclasses).
+            'class Stop2(ArithmeticError):\n    pass\nraise Stop2\n': 1,
             'class E(Exception):\n    pass\nE = ValueError\nraise E\n': 3,
             'class print(Exception):\n    pass\nraise print\n': 1,
         }

@@ -21,7 +21,9 @@ def _list_owner(owner):
 def _array_owner(owner):
     from .native_classes import shape
     from .native_arrays import ArrayType
-    return isinstance(shape(owner), ArrayType)
+    kind = shape(owner)
+    # bytearray shares the Rc<RefCell<Vec<u8>>> buffer layout (bytearray_ass_subscript with NULL).
+    return isinstance(kind, ArrayType) or getattr(kind, '_native_bytearray', False)
 
 
 def requires_frames(unit, analysis):
@@ -79,9 +81,11 @@ def emit(emitter, target):
     before, owner = emitter.capture(emitter.expression(target.value))
     emitter.model.native_list_deletion_required = True
     from .native_arrays import ArrayType
-    buffer = isinstance(owner.kind, ArrayType)
+    bytearray = getattr(owner.kind, '_native_bytearray', False)
+    buffer = isinstance(owner.kind, ArrayType) or bytearray
     storage = '&' + owner.code + ('.0' if buffer else '')
-    message = '"IndexError: ' + ('array' if buffer else 'list') + ' assignment index out of range"'
+    message = ('"IndexError: bytearray index out of range"' if bytearray else
+               '"IndexError: ' + ('array' if buffer else 'list') + ' assignment index out of range"')
     if isinstance(target.slice, ast.Slice):
         from .native_frame_slices import convert_bounds
         bounds = []

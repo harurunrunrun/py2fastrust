@@ -45,6 +45,20 @@ class ReplaceCapabilityTests(unittest.TestCase):
 class ReplaceExecutionTests(unittest.TestCase):
     exercise=text_helpers.SplitExecutionTests.exercise
 
+    def test_bytearray_replace_returns_independent_storage(self):
+        self.exercise("""source = bytearray(b'cacao')
+result = source.replace(bytearray(b'ca'), b'X', 1)
+result[0] = 89
+print(source, result, source is result)
+print(source.replace(b'', bytearray(b'-'), 2))
+print(source.replace(source, b'whole'))
+print(source.replace(b'ca', b'Z', 0) is source)
+try:
+    source.replace(b'ca', b'Z', count=1)
+except TypeError as error:
+    print(str(error))
+""")
+
     def test_text_overlap_counts(self):
         self.exercise("class Box:\n def __init__(self,text):self.text=text\n def run(self):\n  for old in ['a','aa','aaa','z','']:\n   for count in [-9,-1,0,1,2,20,False,True]:\n    print(self.text.replace(old,'XY',count))\nBox('aaaaa').run()\n")
 

@@ -363,6 +363,37 @@ class SortedList:
         # Upstream compares with any Sequence; the builtin ones are listed here.
         return list(other) if isinstance(other, (SortedList, list, tuple, range, str, bytes)) else None
 
+    def __add__(self, other):
+        values = [value for chunk in self._lists for value in chunk]
+        if isinstance(other, SortedList):
+            values.extend(list(other))
+        else:
+            values.extend(other)
+        return type(self)(values)
+
+    def __radd__(self, other):
+        return self.__add__(other)
+
+    def __iadd__(self, other):
+        if isinstance(other, SortedList):
+            self.update(list(other))
+        else:
+            self.update(other)
+        return self
+
+    def __mul__(self, count):
+        values = [value for chunk in self._lists for value in chunk]
+        return type(self)(values * count)
+
+    def __rmul__(self, count):
+        return self.__mul__(count)
+
+    def __imul__(self, count):
+        values = [value for chunk in self._lists for value in chunk] * count
+        self.clear()
+        self.update(values)
+        return self
+
     def __eq__(self, other):
         values = self._sequence(other)
         if values is None:

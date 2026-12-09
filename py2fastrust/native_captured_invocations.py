@@ -51,10 +51,11 @@ def bind_definition(emitter, node, definition, positional, keywords, *, captured
         default_emitter.lexical_environment_override = ('class_selected_environment.environment'
             if is_lambda or has_instance else 'class_selected_environment')
     try:
-        from .native_variadic import pack_emission
+        from .native_variadic import pack_emission, pack_keyword_emission
         bound = source.signature.bind(positional, keywords,
             default_emitter.captured_defaults(source),
-            pack_positional=lambda members: pack_emission(emitter, source, members, node))
+            pack_positional=lambda members: pack_emission(emitter, source, members, node),
+            pack_keyword=lambda members: pack_keyword_emission(emitter, source, members, node))
     except CallBindingError as failure:
         raise ClassUnsupported(node, str(failure)) from None
     from .native_frame_specialization import native_target

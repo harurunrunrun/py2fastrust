@@ -18,6 +18,9 @@ print(type([1])is list,type((1,))is tuple,type({})is dict,type(set())is set)
 print(type(1)==int,type(1)!=bool,bool(type(None)))
 ''',profiles=(False,True))
 
+    def test_iterator_metatype_preserves_the_builtin_class(self):
+        self.differential("print(type(iter([1,2])))\n",profiles=(False,True))
+
     def test_module_and_singleton_metatypes_keep_truthful_identity(self):
         self.differential('''import sys
 print(type(sys),isinstance(sys,type(sys)),type(type(sys))is type)
@@ -224,8 +227,7 @@ else:
         self.assertEqual(result.diagnostics[0].line,1)
 
     def test_unrepresented_metatype_has_an_actual_value_and_protocol(self):
-        for source,part in [('print(type(iter([1,2])))\n','actual Python class object'),
-                            ('kind=type(lambda x:x)\nkind(1)\n','function class'),
+        for source,part in [('kind=type(lambda x:x)\nkind(1)\n','function class'),
                             ('print(type(1).__mro__)\n','__mro__'),('print(id(type(1)))\n','class-object address')]:
             with self.subTest(source=source):
                 result=transpile(source,TranspileOptions(filename='meta.py'))

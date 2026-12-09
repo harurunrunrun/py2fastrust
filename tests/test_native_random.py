@@ -126,6 +126,7 @@ print(0<=random.getrandbits(32)<4294967296)
 'empty_step_range_error':"import random\nrandom.randrange(1,7,-2)\n",
 'zero_step_error':"import random\nrandom.randrange(1,7,0)\n",
 'index_type_error':"import random\nrandom.randrange(1,9.0)\n",
+'immutable_shuffle_error':"import random\nrandom.seed(3)\nrandom.shuffle((1,2))\n",
 'negative_bit_count_error':"import random\nrandom.getrandbits(-1)\n",
 'stop_none_checks_step_identity_before_index':"import random\nrandom.randrange(4,None,True)\n",
 'randint_lower_index_precedes_upper_index':"import random\nrandom.randint(1.5,None)\n",
@@ -191,7 +192,6 @@ class RandomGuards(unittest.TestCase):
  def test_unimplemented_random_protocols_name_the_boundary(self):
   # str/bytes/float seeds are lowered (test_native_random_text_seeds).
   cases=(("import random\nprint(random.Random())\n",'Random'),
-         ("import random\nrandom.shuffle((1,2))\n",'shuffle'),
          ("import random\nprint(random.seed)\n",'bound receiver'))
   for source,fragment in cases:
    with self.subTest(source=source):

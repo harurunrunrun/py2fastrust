@@ -4,6 +4,50 @@ from functools import lru_cache
 from importlib.resources import files
 import re
 from .references import BuiltinIdentity
+from .native_types import alternatives
+
+
+_BUILTIN_FORMAT_RECEIVERS = frozenset({'int', 'bool', 'int_bool', 'wide', 'float', 'str'})
+
+
+def _builtin_method(kind):
+    return all(part in _BUILTIN_FORMAT_RECEIVERS for part in alternatives(kind))
+
+
+def analyze_method(model, plan, node, receiver):
+    from .native_classes import shape
+    if node.func.attr == '__format__' and _builtin_method(shape(receiver)):
+        return model.cell(plan, node, 'str')
+    return None
+
+
+def emit_method(emitter, node, receiver, positional, keywords, wanted):
+    from .native import _string
+    from .native_class_builtins import _error, _type_name
+    from .native_classes import Expression
+    from .native_unions import project
+
+    if node.func.attr != '__format__' or not _builtin_method(receiver.kind):
+        return None
+    if keywords or len(positional) != 1:
+        arity = 'takes no keyword arguments' if keywords else f'takes exactly one argument ({len(positional)} given)'
+
+        def bad_arity(kind, _code):
+            owner = kind if kind in {'float', 'str'} else 'int'
+            message = _string(f'TypeError: {owner}.__format__() {arity}')
+            return _error(emitter, node, wanted, message + '.to_owned()').code
+
+        return Expression(project(receiver.kind, receiver.code, bad_arity), wanted)
+    spec = positional[0]
+
+    def render(kind, code):
+        current = Expression('(' + code + ').clone()', kind, spec.constant)
+        if kind == 'str':
+            return emitter.coerce(format_value(emitter, node, receiver, current), wanted, node)
+        name = '"None"' if kind == 'none' else _type_name(emitter, current, node)
+        return _error(emitter, node, wanted, f'format!("TypeError: __format__() argument must be str, not {{}}",{name})').code
+
+    return Expression(project(spec.kind, spec.code, render), wanted)
 
 
 def requires_frames(unit,analysis):

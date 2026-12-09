@@ -177,7 +177,7 @@ class Generators:
         def floating_sum():
             from .native_types import alternatives as choices
             start_list=len(arguments)==2 and domain(arguments[1].kind)=='list'
-            return not start_list and 'float'in choices(wanted)
+            return not start_list and bool({'float','complex'}&set(choices(wanted)or(wanted,)))
         def initialize(e,result,kind):
             if append_item is not None:return ''
             if name=='list':return f'let mut {result}:Vec<{e.rust_type(kind.element)}>=Vec::new();'
@@ -217,7 +217,7 @@ class Generators:
                     computed=e.numeric.binary(ast.Add(),e.scalar(Expression(result+'.clone()',wanted)),e.scalar(item),node)
                     action=f'{result}={e.coerce(computed,wanted,node)};'
                 elif name in {'any','all'}:
-                    truth=e.truth(item,node)
+                    truth=e.truth(item,node,identity=('any_all',))
                     if name=='all':truth='!('+truth+')'
                     action=f'if {truth}{{break \'{label} {str(name=="any").lower()};}}'
                 elif name=='next':action=f'break \'{label} {e.coerce(item,wanted,node)};'

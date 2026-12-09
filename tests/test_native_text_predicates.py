@@ -93,12 +93,12 @@ class PredicatePlanTests(unittest.TestCase):
             if term.operation=='index':kinds[site]=Opaque()
         self.assertEqual(dict(derive_regions(analysis,replace(scope,expressions=kinds),64)),{})
 
-    def test_invalid_signatures_are_positioned(self):
+    @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
+    def test_invalid_signatures_raise_positioned_type_errors(self):
+        from test_native_exception_handlers import compare
         for source in ('print(0)\nprint("A".isupper(1))\n','print(0)\nprint("A".isupper(x=1))\n'):
-            result=transpile(source,TranspileOptions(filename='bad_predicate.py'))
-            self.assertFalse(result.success)
-            self.assertIsNone(result.rust_source)
-            self.assertEqual((result.diagnostics[0].code,result.diagnostics[0].line,result.diagnostics[0].filename),('E006',2,'bad_predicate.py'))
+            with self.subTest(source=source):
+                compare(self,source,'')
 
     @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
     def test_missing_bytes_methods_raise_attribute_error(self):

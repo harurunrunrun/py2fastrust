@@ -57,7 +57,12 @@ def analyze(model, plan, node, receiver, arguments, keywords):
         return None
     failure = _error(name, arguments, keywords)
     if failure is not None:
-        raise ClassUnsupported(node, failure, proof='str method argument binding')
+        message = _binding_error(text, name, len(arguments), [key for key, _ in keywords])
+        if message is None:
+            raise ClassUnsupported(node, failure, proof='str method argument binding')
+        from .native_types import EMPTY
+        model.__dict__.setdefault('text_partition_errors', {})[(plan.index, id(node))] = message
+        return model.cell(plan, node, EMPTY)
     values = list(arguments) + [value for _, value in keywords]
     for value in values:
         kinds = alternatives(shape(value))
@@ -84,6 +89,10 @@ def analyze(model, plan, node, receiver, arguments, keywords):
 def emit(emitter, node, receiver, arguments, keywords, wanted):
     from .native_classes import Expression
     from .native_types import TupleType
+    failure = getattr(emitter.model, 'text_partition_errors', {}).get((emitter.plan.index, id(node)))
+    if failure is not None:
+        from .native import _string
+        return Expression(emitter.at('Err::<' + emitter.rust_type(wanted) + ',String>(' + _string(failure) + '.to_owned())', node), wanted)
     if (emitter.plan.index, id(node)) not in getattr(emitter.model, 'text_partition_sites', ()) or receiver.kind not in ('str', 'bytes'):
         return None
     name = node.func.attr
@@ -188,3 +197,15 @@ def runtime(model):
     used = getattr(model, 'text_partition_used', ())
     return (('' if 'splitlines' not in used else SPLITLINES) + ('' if 'partition' not in used else PARTITION)
             + (BYTES if set(used) & {'bytes_splitlines', 'bytes_partition'} else ''))
+
+
+def _binding_error(text, name, count, names):
+    """The converting CPython's binding TypeError for str/bytes partition/rpartition/splitlines, or None."""
+    receiver = '' if text == 'str' else b''
+    try:
+        getattr(receiver, name)(*([receiver] * count), **{key: None for key in names})
+    except TypeError as error:
+        return 'TypeError: ' + str(error)
+    except Exception:
+        return None
+    return None

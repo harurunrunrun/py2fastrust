@@ -3,6 +3,7 @@
 An unregistered capability is unknown, never an assertion that a Python slot
 is absent. Canonical constructors publish these proofs with their own layout.
 """
+import ast
 from dataclasses import dataclass
 
 
@@ -30,6 +31,57 @@ class RepeatHint:
 
 
 REPEAT = RepeatHint()
+
+
+def analyze_repeat_method(model, plan, node, environment):
+    from .native_class_iterators import iterator_kind
+    from .native_classes import shape
+    from .native_types import alternatives
+
+    method = node.func
+    if not isinstance(method, ast.Attribute) or method.attr != '__length_hint__':
+        return None
+    site = (plan.index, id(node))
+    model.iterators.repeat_hint_calls.discard(site)
+    if any(isinstance(arg, ast.Starred) for arg in node.args) or any(kw.arg is None for kw in node.keywords):
+        return None
+    receiver = shape(model.expression(plan, method.value, environment))
+    if receiver is None and not model.final:
+        return model.cell(plan, node)
+    kinds = alternatives(receiver)
+    if not kinds or not all(iterator_kind(kind) and kind.record.hint_protocol is REPEAT for kind in kinds):
+        return None
+    for argument in node.args:
+        model.expression(plan, argument, environment)
+    for keyword in node.keywords:
+        model.expression(plan, keyword.value, environment)
+    model.iterators.repeat_hint_calls.add(site)
+    return model.cell(plan, node, 'int')
+
+
+def emit_repeat_method(emitter, node):
+    from .native_classes import Expression
+    from .native_unions import project, union_kind
+
+    if (emitter.plan.index, id(node)) not in emitter.model.iterators.repeat_hint_calls:
+        return None
+    setup, owner = emitter.capture(emitter.expression(node.func.value))
+    if node.args or node.keywords:
+        for argument in [*node.args, *(kw.value for kw in node.keywords)]:
+            setup += 'let _=' + emitter.expression(argument).code + ';'
+        if node.keywords:
+            message = 'TypeError: repeat.__length_hint__() takes no keyword arguments'
+        else:
+            message = f'TypeError: repeat.__length_hint__() takes no arguments ({len(node.args)} given)'
+        result = emitter.at(f'Err::<NativeInt,String>("{message}".to_owned())', node)
+    else:
+        def remaining(_kind, value):
+            count = emitter.fresh()
+            return '{let ' + count + '=(' + value + ').borrow().remaining;' + count + '}'
+
+        count = project(owner.kind, owner.code, remaining) if union_kind(owner.kind) else remaining(owner.kind, owner.code)
+        result = emitter.at(count + '.map(class_from_usize).ok_or_else(||"TypeError: len() of unsized object".to_owned())', node)
+    return Expression('{' + setup + result + '}', 'int')
 
 
 @dataclass(frozen=True)

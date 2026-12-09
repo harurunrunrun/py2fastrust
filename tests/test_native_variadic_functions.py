@@ -161,6 +161,7 @@ SOURCES = {'original_length_and_representation': 'def collect(*items):\n'
                                                    'out=f(values)\n'
                                                    'values.append(2)\n'
                                                    'print(out,out[0]is values)\n',
+ 'unused_keyword_pack': 'def f(**items):return 1\nprint(f(a=1))\n',
  'legacy_sum_items': 'def f(*items):return sum(items)\nprint(f(1))\n',
  'legacy_len_items': 'def f(*items):return len(items)\nprint(f(1))\n',
  'legacy_rebound_max': 'max=lambda *args:7\nprint(max(1,2))\n',
@@ -203,14 +204,13 @@ class VariadicBindingTests(unittest.TestCase):
         self.assertEqual(ast.dump(unit.tree,include_attributes=True),before)
         self.assertIn("NativeTuple",result.rust_source)
 
-    def test_cycles_and_remaining_keyword_expansion_are_precise_boundaries(self):
-        sources=("def f(*items):return items\nclass Box:pass\nbox=Box()\nbox.saved=f(box)\n", "def f(**items):return 1\nprint(f(a=1))\n")
-        for source in sources:
-            for integer in ("i64","i128","bigint"):
-                with self.subTest(source=source,integer=integer):
-                    result=transpile(source,TranspileOptions(integer=integer,filename="boundary.py"))
-                    self.assertFalse(result.success);self.assertEqual(result.diagnostics[0].code,"E006");self.assertEqual(result.diagnostics[0].filename,"boundary.py");self.assertGreater(result.diagnostics[0].line,0)
-                    self.assertIn("Source:",result.diagnostics[0].message)
+    def test_cycles_remain_a_precise_boundary(self):
+        source="def f(*items):return items\nclass Box:pass\nbox=Box()\nbox.saved=f(box)\n"
+        for integer in ("i64","i128","bigint"):
+            with self.subTest(integer=integer):
+                result=transpile(source,TranspileOptions(integer=integer,filename="boundary.py"))
+                self.assertFalse(result.success);self.assertEqual(result.diagnostics[0].code,"E006");self.assertEqual(result.diagnostics[0].filename,"boundary.py");self.assertGreater(result.diagnostics[0].line,0)
+                self.assertIn("Source:",result.diagnostics[0].message)
 
 
 @unittest.skipUnless(shutil.which("rustc"),"rustc is required")

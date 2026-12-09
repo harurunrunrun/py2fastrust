@@ -6,7 +6,7 @@ from .native_types import EMPTY,ListType,alternatives
 
 C_TYPES={'b':'i8','B':'u8','h':'std::os::raw::c_short','H':'std::os::raw::c_ushort',
          'i':'std::os::raw::c_int','I':'std::os::raw::c_uint','l':'std::os::raw::c_long',
-         'L':'std::os::raw::c_ulong','q':'i64','Q':'u64','f':'f32','d':'f64'}
+         'L':'std::os::raw::c_ulong','q':'i64','Q':'u64','f':'f32','d':'f64','w':'u32'}
 
 
 @dataclass(frozen=True)
@@ -21,7 +21,7 @@ class ArrayType:
     @property
     def _native_kind_tag(self):return 'array_'+self.code
     @property
-    def element(self):return 'float'if self.code in 'fd'else'int'
+    def element(self):return 'float'if self.code in 'fd'else'str'if self.code=='w'else'int'
     @property
     def rust(self):return 'ClassArray_'+self.code
     @property
@@ -43,7 +43,19 @@ def retain(model,kind):
     if not hasattr(model,'native_array_codes'):model.native_array_codes=set()
     model.native_array_codes.add(kind.code)
     if kind.element=='float':model.formatting_required=True
+    # Unicode arrays render through the str repr (array('w', '...')).
+    if kind.code=='w':model.string_repr_required=True
     return kind
+
+
+def unicode_array(kind):
+    """True when some alternative is a 'w' array, whose reads can raise (invalid code points)."""
+    from .native_types import ListType,TupleType
+    for part in alternatives(kind)or(kind,):
+        if isinstance(part,ArrayType)and part.code=='w':return True
+        if isinstance(part,ListType)and unicode_array(part.element):return True
+        if isinstance(part,TupleType)and any(unicode_array(field)for field in part.fields):return True
+    return False
 
 
 @dataclass
@@ -81,8 +93,8 @@ class ArrayAdapter:
             names={type(None):'NoneType',bool:'bool',int:'int',float:'float',bytes:'bytes'}
             error='TypeError: array() argument 1 must be a unicode character, not '+names.get(type(code),type(code).__name__)
         elif len(code)!=1:error='TypeError: array() argument 1 must be a unicode character, not a string of length '+str(len(code))
-        elif code in 'uw':
-            raise ClassUnsupported(expression,'array Unicode typecode '+repr(code)+' needs a native character buffer and Unicode conversion protocol; numeric array buffers are implemented',proof='array Unicode character storage')
+        elif code=='u':
+            raise ClassUnsupported(expression,"array typecode 'u' is deprecated (wchar_t storage with a DeprecationWarning); use 'w', which is implemented",proof='array wchar_t character storage')
         elif code not in C_TYPES:error='ValueError: bad typecode (must be b, B, u, w, h, H, i, I, l, L, q, Q, f or d)'
         if error:return ArrayCall(factory(EMPTY),error=error)
         kind=retain(model,ArrayType(code));record=ArrayCall(factory(kind),kind)
@@ -109,6 +121,9 @@ class ArrayAdapter:
         source=positional[1]
         if source.kind==kind:return Expression(emitter.at('class_array_'+str(ord(kind.code))+'_copy(&'+source.code+')',node),kind)
         if source.kind=='bytes':return Expression(emitter.at('class_array_'+str(ord(kind.code))+'_bytes(&'+source.code+')',node),kind)
+        if source.kind=='str'and kind.code=='w':return Expression(emitter.at('class_array_119_from_text(&'+source.code+')',node),kind)
+        if isinstance(source.kind,ArrayType)and source.kind.code=='w':
+            return error(emitter,node,kind,_string('TypeError: cannot use a unicode array to initialize an array with typecode '+repr(kind.code))+'.to_owned()')
         if source.kind=='str':return error(emitter,node,kind,_string('TypeError: cannot use a str to initialize an array with typecode '+repr(kind.code))+'.to_owned()')
         return build_iterable(emitter,node,kind,source,record.source)
 
@@ -118,7 +133,8 @@ def error(emitter,node,kind,message):
     return Expression(emitter.at('Err::<'+emitter.rust_type(kind)+',String>('+message+')',node),kind)
 
 
-def decode(emitter,kind,code):
+def decode(emitter,kind,code,node):
+    if kind.code=='w':return emitter.at('class_array_119_char('+code+')',node)
     if kind.element=='float':
         # C's float-to-double conversion quiets a signaling NaN; set the quiet bit
         # explicitly so optimized builds cannot carry the original payload through.
@@ -134,6 +150,11 @@ def pack(emitter,node,kind,value):
     if union_kind(value.kind):return project(value.kind,value.code,lambda part,code:pack(emitter,node,kind,Expression(code,part)))
     from .native_types import EmptyType
     if isinstance(value.kind,EmptyType):return 'native_empty::<'+kind.raw+'>('+value.code+')'
+    if kind.code=='w':
+        if value.kind=='str':return emitter.at('class_array_119_pack_text(&('+value.code+'))',node)
+        if domain(value.kind)=='object':
+            raise ClassUnsupported(node,'unicode array items from instances need the str-subclass protocol; builtin str items are implemented',types=(('element',value.kind),),proof='array unicode item protocol')
+        return emitter.at('Err::<u32,String>(format!("TypeError: array item must be a unicode character, not {}",'+_type_name(emitter,value,node)+'))',node)
     if value.kind in {'int','bool','int_bool'}:
         if kind.element=='float':
             from .native_float_constructor import frame_value
@@ -196,7 +217,7 @@ def emit_index(emitter,node,owner,key,wanted=None,value=None):
     setup,index=emitter.capture(Expression(index_value(emitter,node,Expression('('+key.code+').clone()',key.kind)),'int'))
     offset=emitter.fresh();setup+='let '+offset+'='+emitter.at('class_array_'+str(ord(kind.code))+'_index(&'+owner.code+',&'+index.code+','+str(value is not None).lower()+')',node)+';'
     if value is None:
-        raw=decode(emitter,kind,owner.code+'.0.borrow()['+offset+']')
+        raw=decode(emitter,kind,owner.code+'.0.borrow()['+offset+']',node)
         result=emitter.fresh();setup+='let '+result+'='+emitter.coerce(Expression(raw,kind.element),wanted,node)+';'
         return Expression('{'+setup+result+'}',wanted)
     raw=emitter.fresh();setup+='let '+raw+'='+pack(emitter,node,kind,value)+';'+owner.code+'.0.borrow_mut()['+offset+']='+raw+';'
@@ -283,9 +304,10 @@ class ArrayCursor:
         index=state+'.index-1'if reverse else state+'.index'
         def read(part,code):
             raw=emitter.fresh()
-            converted=emitter.coerce(Expression(decode(emitter,part,raw),part.element),wanted,node)
+            converted=emitter.coerce(Expression(decode(emitter,part,raw,node),part.element),wanted,node)
             result=emitter.fresh()
-            return '{let '+result+'=('+code+').0.borrow().get('+index+').copied().map(|'+raw+'|'+converted+');'+result+'}'
+            # A match (not a closure) so a failing unicode read can propagate.
+            return '{let '+result+'=match ('+code+').0.borrow().get('+index+').copied(){Some('+raw+')=>Some('+converted+'),None=>None};'+result+'}'
         select=project(kind,source,read)if union_kind(kind)else read(kind,source)
         if reverse:select='if '+state+'.index==0{None}else{'+select+'}'
         change=state+'.index'+('-=1;'if reverse else'+=1;')
@@ -334,8 +356,9 @@ class ArrayMethod:
     source:object=None
 
 
-METHODS=frozenset({'append','extend','frombytes','fromlist','tobytes','tolist','pop','reverse','clear','byteswap','count','index','remove','insert','buffer_info'})
-SEARCH_VALUES=frozenset({'int','bool','int_bool','float'})
+METHODS=frozenset({'append','extend','frombytes','fromlist','tobytes','tolist','pop','reverse','clear','byteswap','count','index','remove','insert','buffer_info',
+                   'tounicode','fromunicode'})
+SEARCH_VALUES=frozenset({'int','bool','int_bool','float','str'})
 
 
 def method_binding(name,count,keywords):
@@ -345,7 +368,7 @@ def method_binding(name,count,keywords):
         if count!=1:return 'TypeError: extend() takes exactly 1 positional argument ('+str(count)+' given)'
         return None
     if keywords:return 'TypeError: array.'+name+'() takes no keyword arguments'
-    if name in {'append','frombytes','fromlist','count','remove'}:
+    if name in {'append','frombytes','fromlist','count','remove','fromunicode'}:
         if count!=1:return 'TypeError: array.'+name+'() takes exactly one argument ('+str(count)+' given)'
     elif name=='index':
         if count<1:return 'TypeError: index expected at least 1 argument, got '+str(count)
@@ -371,7 +394,17 @@ def analyze_method(model,plan,node,owner,arguments,keywords,environment):
     error=method_binding(name,len(arguments),keywords)
     from .native_types import TupleType,alternatives
     result=(EMPTY if error else ListType(kind.element)if name=='tolist'else'bytes'if name=='tobytes'else kind.element if name=='pop'
-            else'int'if name in {'count','index'}else TupleType(('int','int'))if name=='buffer_info'else'none')
+            else'int'if name in {'count','index'}else TupleType(('int','int'))if name=='buffer_info'else'str'if name=='tounicode'else'none')
+    if not error and name in {'tounicode','fromunicode'}:
+        # array_array_fromunicode_impl checks the argument type before the typecode.
+        if name=='fromunicode'and shape(arguments[0])!='str':
+            if any(choice=='str'for choice in alternatives(shape(arguments[0]))or()):
+                raise ClassUnsupported(node,'array.fromunicode() over a str union needs a per-branch type check; that call layout is not implemented',proof='array fromunicode argument union')
+            record=ArrayMethod(kind,name,model.cell_for_kind(EMPTY),'fromunicode_type')
+            if not hasattr(model,'native_array_methods'):model.native_array_methods={}
+            model.native_array_methods[plan.index,id(node)]=record
+            return model.remember(plan,node,record.result)
+        if kind.code!='w':error='ValueError: '+name+"() may only be called on unicode type arrays ('u' or 'w')";result=EMPTY
     if not error and name in {'count','index','remove'}:
         # Searches compare decoded items with == (array_array_count/index/remove); numeric operands are implemented.
         for value in arguments[:1]:
@@ -415,7 +448,11 @@ def emit_method(emitter,node):
     for argument in normalize_call(node).evaluation_order:
         before,value=emitter.capture(emitter.expression(argument.expression));setup+=before;arguments.append(value)
     wanted=emitter.kind(node);kind=record.owner;name=record.name
-    if record.error:result=error(emitter,node,wanted,_string(record.error)+'.to_owned()')
+    if record.error=='fromunicode_type':
+        result=error(emitter,node,wanted,'format!("TypeError: fromunicode() argument must be str, not {}",'+_type_name(emitter,arguments[0],node)+')')
+    elif record.error:result=error(emitter,node,wanted,_string(record.error)+'.to_owned()')
+    elif name=='tounicode':result=Expression(emitter.at('class_array_119_unicode(&'+owner.code+')',node),'str')
+    elif name=='fromunicode':result=Expression(emitter.at('class_array_119_extend_text(&'+owner.code+',&'+arguments[0].code+')',node),'none')
     elif name=='extend'and isinstance(arguments[0].kind,ArrayType):
         result=Expression(emitter.at('class_array_'+str(ord(kind.code))+'_extend_raw(&'+owner.code+',&'+arguments[0].code+')',node),'none')
     elif name in {'extend','fromlist'}:
@@ -446,14 +483,15 @@ def emit_method(emitter,node):
         result=Expression('{'+code+';}','none')
     elif name=='tobytes':result=Expression(emitter.at('class_array_'+str(ord(kind.code))+'_asbytes(&'+owner.code+')',node),'bytes')
     elif name=='tolist':
-        raw=emitter.fresh();code=owner.code+'.0.borrow().iter().copied().map(|'+raw+'|'+decode(emitter,kind,raw)+').collect()'
+        raw,items=emitter.fresh(),emitter.fresh()
+        code=('{let mut '+items+'=Vec::new();for '+raw+' in '+owner.code+'.0.borrow().iter().copied(){'+items+'.push('+decode(emitter,kind,raw,node)+');}'+items+'}')
         result=Expression('class_list('+code+')',ListType(kind.element))
     elif name in {'count','index','remove'}:
         from .native_unions import project,union_kind
         data,raw,position,found,label=(emitter.fresh()for _ in range(5))
         target=arguments[0]
         def equal(choice,code):
-            return emitter.comparison(ast.Eq(),Expression(decode(emitter,kind,raw),kind.element),Expression('('+code+').clone()',choice),node)
+            return emitter.comparison(ast.Eq(),Expression(decode(emitter,kind,raw,node),kind.element),Expression('('+code+').clone()',choice),node)
         test=project(target.kind,target.code,equal)if union_kind(target.kind)else equal(target.kind,target.code)
         if name=='count':
             code=('{let '+data+'='+owner.code+'.0.borrow();let mut '+found+'=0_usize;for '+raw+' in '+data+'.iter().copied(){if '+test+'{'+found+'+=1;}}class_from_usize('+found+')}')
@@ -508,7 +546,7 @@ def emit_method(emitter,node):
             result=error(emitter,node,wanted,'format!("TypeError: \'{}\' object cannot be interpreted as an integer",'+_type_name(emitter,index,node)+')')
         else:
             code=emitter.at('class_array_'+str(ord(kind.code))+'_pop(&'+owner.code+',&('+emitter.number(index)+'))',node)
-            result=Expression(decode(emitter,kind,code),kind.element)
+            result=Expression(decode(emitter,kind,code,node),kind.element)
     before,result=emitter.capture(result)
     return Expression('{'+setup+before+emitter.coerce(result,wanted,node)+'}',wanted)
 
@@ -530,8 +568,8 @@ def comparison(emitter,operator,left,right,node):
         message='format!("TypeError: \'%s\' not supported between instances of \'{}\' and \'{}\'",%s,%s)'%(symbols[type(operator)],names[0],names[1])
         return _error(emitter,node,'bool',message).code
     a,b,x,y,k,la,lb=(emitter.fresh()for _ in range(7))
-    first=Expression(decode(emitter,left.kind,x+'['+k+']'),left.kind.element)
-    second=Expression(decode(emitter,right.kind,y+'['+k+']'),right.kind.element)
+    first=Expression(decode(emitter,left.kind,x+'['+k+']',node),left.kind.element)
+    second=Expression(decode(emitter,right.kind,y+'['+k+']',node),right.kind.element)
     equal=emitter.comparison(ast.Eq(),first,second,node)
     if isinstance(operator,(ast.Eq,ast.NotEq)):differ=str(isinstance(operator,ast.NotEq)).lower()
     else:differ=emitter.comparison(type(operator)(),first,second,node)

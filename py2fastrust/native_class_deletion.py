@@ -30,6 +30,11 @@ def analyze(model,plan,target,environment):
     from .native_properties import metadata_guard
     metadata_guard(target,shape(receiver),'deleting')
     if receiver.tag is None and not model.final:return True
+    if _default_factory(target,shape(receiver)):
+        # defdict_set_default_factory: deleting default_factory stores None.
+        from .native_classes import Cell
+        model.mappings.defaultdicts.attribute_store(plan,target,receiver,Cell('none'))
+        return True
     if receiver.tag!='object':
         raise ClassUnsupported(target,"deleting this attribute needs an object attribute-deletion protocol; this typed path only owns concrete source-instance field slots",types=(("receiver",shape(receiver)),),proof="resolved instance attribute-deletion storage")
     owner=model.classes[receiver.args[0]]
@@ -72,6 +77,10 @@ def lower(emitter,target):
         return emitter.model.deques.indexes.emit_delete(emitter,target)if code is None else code
     if not isinstance(target,ast.Attribute):return None
     from .native import _string
+    if _default_factory(target,emitter.kind(target.value)):
+        from .native_classes import Expression
+        before,owner=emitter.capture(emitter.expression(target.value))
+        return '{'+before+emitter.model.mappings.defaultdicts.emit_attribute_store(emitter,target,owner,Expression('()','none'))+'}'
     setup,reference=emitter.reference(target)
     _,receiver,owner,index,_=reference
     message=_string("AttributeError: '"+owner.node.name+"' object has no attribute '"+emitter.model.resolved_name(emitter.plan,target)+"'")
@@ -79,3 +88,10 @@ def lower(emitter,target):
     code=('{let '+removed+'={'+receiver.code+'.borrow_mut().field_'+str(index)+'.take()};'
           'if '+removed+'.is_some(){Ok(())}else{Err('+message+'.to_owned())}}')
     return setup+emitter.at(code,target)+';'
+
+
+def _default_factory(target,kind):
+    from .native_class_defaultdicts import is_default
+    from .native_types import alternatives
+    kinds=alternatives(kind)
+    return target.attr=='default_factory'and bool(kinds)and all(is_default(choice)for choice in kinds)

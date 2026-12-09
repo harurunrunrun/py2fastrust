@@ -1,14 +1,51 @@
 """Closed numeric key equality, rational hashes and checked query projection."""
 import ast
 import math
+import zlib
+from dataclasses import dataclass
 from .native_types import EmptyType,TupleType,TupleSequenceType,alternatives
 
-NUMERIC=frozenset({'int','bool','int_bool','float'})
+NUMERIC=frozenset({'int','bool','int_bool','float','complex'})
 
 
 def numeric(kind):
     choices=alternatives(kind)
     return bool(choices)and all(type(choice)is str and choice in NUMERIC for choice in choices)
+
+
+@dataclass(frozen=True)
+class KeyUnionType:
+    """Keys from disjoint equality families (numbers, str, bytes, None, tuples of one length).
+
+    Values of different families never compare equal, so each family keeps its
+    own canonical ABI as one variant of a generated enum.
+    """
+    families:tuple
+
+    @property
+    def rust(self):
+        from .native_class_mappings import canonical_type
+        text='|'.join(canonical_type(family)for family in self.families)
+        return 'NativeKeyUnion'+format(zlib.crc32(text.encode()),'08x')
+
+    def variant(self,kind):
+        """The index of the family that ``kind`` (one non-union key kind) belongs to, or None."""
+        family=_family(kind)
+        for index,choice in enumerate(self.families):
+            if _family(choice)==family:return index
+        if isinstance(kind,TupleType):
+            # Fixed tuples share the variable-length tuple family when the union has one.
+            for index,choice in enumerate(self.families):
+                if isinstance(choice,TupleSequenceType):return index
+        return None
+
+
+def _family(kind):
+    if numeric(kind):return 'numeric'
+    if kind in {'str','bytes','none'}:return kind
+    if isinstance(kind,TupleType):return ('tuple',len(kind.fields))
+    if isinstance(kind,TupleSequenceType):return 'tuples'
+    return None
 
 
 def common_key(kind):
@@ -22,12 +59,60 @@ def common_key(kind):
         if all(len(choice.fields)==length for choice in choices):
             fields=tuple(common_key(union_type(*(choice.fields[index]for choice in choices)))for index in range(length))
             if all(field is not None for field in fields):return TupleType(fields)
-    return None
+            return None
+    groups={}
+    for choice in choices:
+        if isinstance(choice,EmptyType):continue
+        family=_family(choice)
+        if family is None:return None
+        groups.setdefault(family,[]).append(choice)
+    if 'tuples' in groups:
+        # A variable-length tuple can equal a tuple of any length: one family for all tuples.
+        for family in [family for family in groups if isinstance(family,tuple)]:groups['tuples'].extend(groups.pop(family))
+        elements=[]
+        for member in groups['tuples']:elements.extend(member.fields if isinstance(member,TupleType)else(member.element,))
+        element=common_key(union_type(*elements))
+        if element is None:return None
+        groups['tuples']=[TupleSequenceType(element)]
+    if len(groups)<2:return None
+    order=lambda item:(0,'',0)if item[0]=='numeric'else(1,item[0],0)if isinstance(item[0],str)else(2,'',item[0][1])
+    families=[]
+    for family,members in sorted(groups.items(),key=order):
+        merged=common_key(union_type(*members))
+        if merged is None:return None
+        families.append(merged)
+    return KeyUnionType(tuple(families))
+
+
+def key_unions(kind,found=None):
+    """Every KeyUnionType inside the canonical key ABI of ``kind``."""
+    found={}if found is None else found
+    from .native_class_mappings import optional_key
+    if optional_key(kind)is not None:return key_unions(optional_key(kind),found)
+    kind=common_key(kind)
+    if isinstance(kind,KeyUnionType):
+        for family in kind.families:key_unions(family,found)
+        found.setdefault(kind.rust,kind)
+    elif isinstance(kind,TupleType):
+        for child in kind.fields:key_unions(child,found)
+    elif isinstance(kind,TupleSequenceType):key_unions(kind.element,found)
+    return found
 
 
 def floating(kind):
+    """Keys that need the NativeNumericKey ABI: float or complex anywhere in the key."""
     from .native_float_identity import floating as contains
-    return contains(kind)
+    return contains(kind)or _complex(kind)
+
+
+def _complex(kind):
+    from .native_types import NullableType,MaybeType,UnionType,ListType
+    if kind=='complex':return True
+    if isinstance(kind,(NullableType,MaybeType)):return _complex(kind.value)
+    if isinstance(kind,UnionType):return any(_complex(child)for child in kind.alternatives)
+    if isinstance(kind,TupleType):return any(_complex(child)for child in kind.fields)
+    if isinstance(kind,(ListType,TupleSequenceType)):return _complex(kind.element)
+    return False
 
 
 def requires_frames(unit,analysis):
@@ -71,6 +156,9 @@ def canonical(emitter,value):
     from .native_unions import project,union_kind
     if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:canonical(emitter,Expression('('+code+').clone()',kind)))
     if value.kind=='float':return 'NativeNumericKey::Float(('+value.code+').clone())'
+    if value.kind=='complex':
+        held=emitter.fresh()
+        return '{let '+held+'=('+value.code+').clone();native_numeric_complex_key('+held+'.real,'+held+'.imag)}'
     return 'NativeNumericKey::Integer('+emitter.number(Expression('('+value.code+').clone()',value.kind))+')'
 
 
@@ -83,6 +171,11 @@ def query(emitter,value,wanted):
     if value.kind=='float':
         emitter.model.native_numeric_query_required=True
         return 'native_numeric_query_integer('+emitter.scalar(value).code+')'
+    if value.kind=='complex':
+        # complex == int only when the imaginary part is zero and the real part is integral.
+        emitter.model.native_numeric_query_required=True
+        held=emitter.fresh()
+        return '{let '+held+'=('+value.code+').clone();if '+held+'.imag==0.0{native_numeric_query_integer('+held+'.real)}else{None}}'
     return None
 
 
@@ -149,9 +242,24 @@ def observe_set(emitter,kind,node):
         raise ClassUnsupported(node,'this set traversal can expose NaN object-pointer hashing; its numeric producers do not prove NaN absent, and a source-owned pointer-hash traversal adapter is not implemented',types=(('set key',shape(kind.record.key)),),proof='proved non-NaN numeric set traversal')
 
 
+def union_runtime(model):
+    from .native_classes import shape
+    from .native_class_mappings import canonical_type
+    found={}
+    for record in model.mappings.records:
+        if record.emitted and shape(record.key)is not None:key_unions(shape(record.key),found)
+    parts=[]
+    for name,kind in sorted(found.items()):
+        variants=','.join('V'+str(index)+'('+canonical_type(family)+')'for index,family in enumerate(kind.families))
+        parts.append('#[derive(Clone,PartialEq,Eq,Hash)]\nenum '+name+'{'+variants+'}')
+    return '\n'.join(parts)
+
+
 def runtime(model):
     from .native_classes import shape
     parts=[]
+    unions=union_runtime(model)
+    if unions:parts.append(unions)
     needed=any(record.emitted and floating(shape(record.key))for record in model.mappings.records)
     if needed:
         from .native_cpython_hash import FLOAT_HASH
@@ -169,13 +277,16 @@ def runtime(model):
 
 RUNTIME=r'''
 #[derive(Clone)]
-enum NativeNumericKey{Integer(NativeInt),Float(NativeIdentityFloat)}
+enum NativeNumericKey{Integer(NativeInt),Float(NativeIdentityFloat),Complex(f64,f64)}
 impl PartialEq for NativeNumericKey{
     fn eq(&self,other:&Self)->bool{
         match(self,other){
             (Self::Integer(left),Self::Integer(right))=>left==right,
             (Self::Float(left),Self::Float(right))=>left.value==right.value||(left.nan_identity!=0&&left.nan_identity==right.nan_identity),
             (Self::Integer(integer),Self::Float(floating))|(Self::Float(floating),Self::Integer(integer))=>matches!(EXACT_REAL_EQUAL,Some(std::cmp::Ordering::Equal)),
+            // A complex key with a zero imaginary part is stored as its real Float.
+            (Self::Complex(a,b),Self::Complex(c,d))=>a==c&&b==d,
+            (Self::Complex(..),_)|(_,Self::Complex(..))=>false,
         }
     }
 }
@@ -192,6 +303,15 @@ fn native_numeric_key_hash(value:&NativeNumericKey)->i64{
                 if hash==-1{-2}else{hash}
             }else{native_cp_hash_float(value.value)}
         }
+        // complex_hash: hash(real) + _PyHASH_IMAG * hash(imag), computed in Py_uhash_t.
+        NativeNumericKey::Complex(real,imag)=>{
+            let hash=(native_cp_hash_float(*real) as u64).wrapping_add((native_cp_hash_float(*imag) as u64).wrapping_mul(1000003))as i64;
+            if hash==-1{-2}else{hash}
+        }
     }
+}
+fn native_numeric_complex_key(real:f64,imag:f64)->NativeNumericKey{
+    if real.is_nan()||imag.is_nan(){panic!("NotImplementedError: a complex dictionary/set key with a NaN part needs CPython object identity, which native complex values do not carry");}
+    if imag==0.0{NativeNumericKey::Float(NativeIdentityFloat{value:real,nan_identity:0})}else{NativeNumericKey::Complex(real,imag)}
 }
 '''

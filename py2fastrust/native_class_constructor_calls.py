@@ -25,6 +25,7 @@ def analyze(provider,plan,node,kind,arguments,positional,keywords,environment,*,
         _,failure=analyze_construct(model,plan,node,owner,arguments,positional,keywords,environment,identity)
         if failure:return ConstructorSite(owner,Cell(EMPTY),failure)
         owner.used=True
+        owner.allocates=True
         result=model.cell(plan,node,'object',(model.class_key(owner),),identity=('captured_constructor',owner.index,identity))
         return ConstructorSite(owner,result)
     if constructor is not None:
@@ -37,6 +38,7 @@ def analyze(provider,plan,node,kind,arguments,positional,keywords,environment,*,
         failure=f'TypeError: {owner.node.name}() takes no arguments'
     if failure:return ConstructorSite(owner,Cell(EMPTY),failure)
     owner.used=True
+    owner.allocates=True
     result=model.cell(plan,node,'object',(model.class_key(owner),),identity=('captured_constructor',owner.index,identity))
     if constructor is not None:
         model.bind_captured(plan,node,constructor,[result]+positional,keywords,environment)
@@ -81,9 +83,11 @@ def emit(emitter,node,site,reference,positional,keywords,wanted,*,source_call_lo
     if constructor is None and record_of(emitter.model,owner)is not None:values=dataclass_values(emitter,node,owner,positional,keywords)
     if constructor is not None:
         default_emitter=emitter.model.emitter(constructor)
-        from .native_variadic import pack_emission
+        from .native_variadic import pack_emission,pack_keyword_emission
         try:
-            bound=constructor.signature.without_receiver().bind(positional,keywords,default_emitter.captured_defaults(constructor),pack_positional=lambda members:pack_emission(emitter,constructor,members,node))
+            bound=constructor.signature.without_receiver().bind(positional,keywords,default_emitter.captured_defaults(constructor),
+                pack_positional=lambda members:pack_emission(emitter,constructor,members,node),
+                pack_keyword=lambda members:pack_keyword_emission(emitter,constructor,members,node))
         except CallBindingError as error:raise ClassUnsupported(node,str(error))from None
         values=[emitter.coerce(value,shape(constructor.arguments[name]),node)for name,value in zip(bound.parameters,bound.values)]
     from .native_class_identity_demand import token as identity_token

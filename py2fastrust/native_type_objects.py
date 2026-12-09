@@ -107,6 +107,8 @@ def instance_classes(model,kind,node):
     if getattr(kind,'_native_bytearray',False):return (class_kind(model,'bytearray'),)
     if getattr(getattr(kind,'record',None),'operation',None)in {'source_generator','retained_generator_expression'}:
         return (class_kind(model,'generator'),)
+    iterator=_iterator_class(kind)
+    if iterator is not None:return (class_kind(model,iterator),)
     if kind in {'int','bool','float','str','bytes','complex','range','none'}:return (class_kind(model,'NoneType'if kind=='none'else kind),)
     if isinstance(kind,ListType):return (class_kind(model,'list'),)
     if isinstance(kind,(TupleType,TupleSequenceType)):return (class_kind(model,'tuple'),)
@@ -288,3 +290,26 @@ def isinstance_match(emitter,value,classes,node):
         if not function_kind(value.kind):return 'false'
         return dispatch(emitter,value.kind,value.code,lambda target,payload:str(callable_metatype(emitter.model,target,node)==name).lower(),borrow=True)
     return str(tag==name).lower()
+
+
+ITERATOR_SOURCES={'list':'list_iterator','tuple':'tuple_iterator','tuple_sequence':'tuple_iterator','bytes':'bytes_iterator','bytearray':'bytearray_iterator'}
+
+
+def _iterator_class(kind):
+    """The builtin class name of a native iterator whose class does not depend on runtime values, else None.
+
+    str (str_ascii_iterator or str_iterator) and range (range_iterator or
+    longrange_iterator) iterators choose their class from the value, so they stay unresolved.
+    """
+    from .native_classes import shape,domain
+    if not getattr(kind,'_native_class_iterator',False):return None
+    record=kind.record
+    if getattr(record,'adapter',None)is not None:return None
+    if record.operation in {'map','zip','filter','enumerate'}:return record.operation
+    if record.operation=='source':
+        source=shape(record.source)
+        if getattr(source,'_native_bytearray',False):return 'bytearray_iterator'
+        if getattr(source,'_native_class_mapping',False):
+            return {'dict':'dict_keyiterator','set':'set_iterator'}.get(source.record.category)
+        return ITERATOR_SOURCES.get(domain(source))
+    return None

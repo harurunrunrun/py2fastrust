@@ -26,7 +26,7 @@ def classify(operator,left,right,integer):
     from .native_classes import domain
     a,b=domain(left),domain(right)
     if 'complex'in{a,b}:
-        if a in NUMERIC|{'complex'}and b in NUMERIC|{'complex'}and isinstance(operator,(ast.Add,ast.Sub,ast.Pow)):
+        if a in NUMERIC|{'complex'}and b in NUMERIC|{'complex'}and isinstance(operator,(ast.Add,ast.Sub,ast.Pow,ast.Mult,ast.Div)):
             return PrimitivePlan('complex')
         if a in {'list','tuple','str','bytes'}and isinstance(operator,ast.Add):return PrimitivePlan(error='concat')
         if {a,b}&{'list','tuple','str','bytes'}and isinstance(operator,ast.Mult):return PrimitivePlan(error='repeat')

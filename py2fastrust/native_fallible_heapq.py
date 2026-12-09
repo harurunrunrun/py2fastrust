@@ -34,6 +34,9 @@ def analyze(model,plan,node,name,heap,environment):
  inside=Environment(environment)
  if all(isinstance(part,InstanceType)or builtin_kind(part)for part in alternatives(kind)):
   result=model.operators.comparison(plan,node,index,ast.Lt(),heap.args[0],heap.args[0],inside)
+  if result is None and any(isinstance(part,InstanceType)for part in alternatives(kind)):
+   # Instances without rich comparisons: do_richcompare's TypeError, raised only by a comparison that runs.
+   result=model.operators.comparison(plan,node,index,ast.Lt(),heap.args[0],heap.args[0],inside,canonical_slots=True)
   if result is not None:
    from .native_source_lengths import analyze_truth
    analyze_truth(model,plan,node,result,inside,identity=truth)

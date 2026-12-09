@@ -338,15 +338,8 @@ CASES = {'add_inplace_alias_and_new_result': {'main.py': 'class Number:\n'
                                     " def __lt__(self,other):print('lt');return NotImplemented\n"
                                     'print(Item()<3)\n'}}
 
-UNSUPPORTED = {'payload_equality_can_mutate_list': 'items=[]\n'
-                                     'class Number:\n'
-                                     ' def __init__(self,value):self.value=value\n'
-                                     ' def __eq__(self,other):items.append(9);return '
-                                     'self.value==other.value\n'
-                                     'left=[Number(3)]\n'
-                                     'right=[Number(3)]\n'
-                                     'print(left==right,items)\n',
- 'descriptor_operator_guard': 'class Number:\n'
+# List equality over source __eq__ items converts now (test_native_list_rich_search).
+UNSUPPORTED = {'descriptor_operator_guard': 'class Number:\n'
                               ' value=3\n'
                               ' @classmethod\n'
                               ' def __add__(cls,other):return cls.value+other\n'

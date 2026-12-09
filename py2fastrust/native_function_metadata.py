@@ -1,30 +1,33 @@
-"""__name__ and __qualname__ of source function objects (Objects/funcobject.c, CPython 3.14).
+"""__name__, __qualname__ and __module__ of source function objects (Objects/funcobject.c, CPython 3.14).
 
 A function object takes both from its code object when the ``def`` or
 ``lambda`` executes: ``__name__`` is the definition name (``<lambda>`` for a
 lambda) and ``__qualname__`` is the compiler's qualified name, which prefixes
 enclosing class names and ``<enclosing function>.<locals>`` (Python/compile.c
 compiler_set_qualname); a name declared ``global`` in its enclosing scope keeps
-only its own name. Native function values never rebind these attributes (writes
-stay positioned diagnostics), so each is a constant of the definition.
+only its own name. ``__module__`` is the defining module's ``__name__`` when the
+definition runs (module __name__ rebinding is not supported natively). Native
+function values never rebind these attributes (writes stay positioned
+diagnostics), so each is a constant of the definition.
 """
 import ast
 
-NAMES = frozenset({'__name__', '__qualname__'})
+NAMES = frozenset({'__name__', '__qualname__', '__module__'})
 
 
 def _definitions(model):
     table = getattr(model, 'native_function_definitions', None)
     if table is None:
         table = model.native_function_definitions = {}
-        for unit in model.unit.executable_source_units:
+        # A nonlinked program has its single main unit.
+        for unit in getattr(model.unit, 'executable_source_units', None) or (model.unit,):
             parents = {}
             for parent in ast.walk(unit.tree):
                 for child in ast.iter_child_nodes(parent):
                     parents[id(child)] = parent
             for node in ast.walk(unit.tree):
                 if isinstance(node, (ast.FunctionDef, ast.Lambda)):
-                    table[model.unit.ordinal(node)] = (node, parents)
+                    table[model.unit.ordinal(node)] = (node, parents, getattr(unit, 'name', None) or '__main__')
     return table
 
 
@@ -48,7 +51,9 @@ def _qualname(node, parents):
 
 
 def _value(model, definition, name):
-    node, parents = _definitions(model)[definition]
+    node, parents, module = _definitions(model)[definition]
+    if name == '__module__':
+        return module
     if name == '__name__':
         return node.name if isinstance(node, ast.FunctionDef) else '<lambda>'
     return _qualname(node, parents)

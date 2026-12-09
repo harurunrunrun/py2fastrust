@@ -153,7 +153,7 @@ class GroupbyState:
     @staticmethod
     def owned(record):
         from .native_classes import shape
-        return (*record.input_types, shape(record.callback), shape(record.keys))
+        return (*record.input_types, shape(record.callback), _keys(record))
 
     @staticmethod
     def demand(registry, plan, node, record, environment, active):
@@ -170,16 +170,19 @@ class GroupbyState:
     @staticmethod
     def fields(emitter, record):
         from .native_classes import shape
+        from .native_types import EMPTY
         item = emitter.rust_type(shape(emitter.model.iterators.item(record.input_types[0])))
-        key = emitter.rust_type(shape(record.keys))
+        # A key callback that never returns (a noncallable key) produces no key values.
+        key = emitter.rust_type(_keys(record))
         return (f'source:Option<{emitter.rust_type(record.input_types[0])}>,callback:{emitter.rust_type(shape(record.callback))},'
                 f'tgtkey:Option<{key}>,currkey:Option<{key}>,currvalue:Option<{item}>,current:usize,issued:usize')
 
     @staticmethod
     def pull(registry, emitter, node, value, active):
         from .native_classes import Expression, shape
+        from .native_types import EMPTY
         record = value.kind.record
-        item_kind = shape(record.keys)
+        item_kind = _keys(record)
         handle, current, target, label = emitter.fresh(), emitter.fresh(), emitter.fresh(), 'groupby_' + emitter.fresh()
         equal = _key_equal(emitter, node, item_kind, target, current)
         # groupby_next: clear currgrouper, then skip to the next key.
@@ -211,7 +214,7 @@ class GrouperState:
     @staticmethod
     def fields(emitter, record):
         from .native_classes import shape
-        return f'parent:ClassIterator_{record.parent.index},id:usize,tgtkey:{emitter.rust_type(shape(record.parent.keys))}'
+        return f'parent:ClassIterator_{record.parent.index},id:usize,tgtkey:{emitter.rust_type(_keys(record.parent))}'
 
     @staticmethod
     def pull(registry, emitter, node, value, active):
@@ -229,3 +232,10 @@ class GrouperState:
                 + 'let ' + current + '=' + parent + '.borrow().currkey.clone().unwrap();'
                 + 'if !(' + equal + '){break \'' + label + ' None;}let taken=' + parent + '.borrow_mut().currvalue.take();taken}')
         return Expression(code, shape(record.element))
+
+
+def _keys(record):
+    """The key kind; a key callback that never returns (a noncallable key) produces no key values."""
+    from .native_classes import shape
+    from .native_types import EMPTY
+    return shape(record.keys) or EMPTY

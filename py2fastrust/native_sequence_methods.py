@@ -85,14 +85,8 @@ def lower(g,storage,method,bound,node,environment,*,sort_key=None):
             equal=_equal(g,_Expression(f"(*{item})",element,owned=False),needle)
         if name=="count":code=f"native_sequence_count({storage.read},|{item}|{equal})"
         else:
-            # list.index converts explicit bounds with _PyEval_SliceIndexNotNone: None raises TypeError.
-            none_bound=next((bound[key]for key in("start","stop")if key in bound and bound[key].kind=="none"),None)
-            if none_bound is not None:
-                failure=g.at('Err::<usize,String>("TypeError: slice indices must be integers or have an __index__ method".to_owned())',node)
-                code=f"{{let _={none_bound.code};{failure}}}"
-                return _Expression(f"({code}) as NativeInt" if g.bits else f"Int::from_i128(({code}) as i128)","int")
-            start=_bound(g,bound.get("start"),"0_i128")
-            stop="None" if "stop"not in bound else f"Some({_bound(g,bound['stop'],None)})"
+            start=_index_bound(g,bound.get("start"),"0_i128",node)
+            stop="None" if "stop"not in bound else f"Some({_index_bound(g,bound['stop'],None,node)})"
             code=g.at(f"native_sequence_index({storage.read},{start},{stop},|{item}|{equal})",node)
         code=f"({code}) as NativeInt" if g.bits else f"Int::from_i128(({code}) as i128)"
     elif name=="sort":
@@ -117,6 +111,20 @@ def _bound(g,value,default):
         raise _Unsupported("this sequence index/bound requires Python __index__ conversion or its TypeError; conversion/error emission for this argument type is not implemented",types=(("index/bound",value.kind),),proof="Python integer-index protocol")
     code=g.number(value)
     return f"({code}) as i128" if g.bits else f"({code}).to_i128().unwrap_or_else(||if ({code}).is_negative(){{i128::MIN}}else{{i128::MAX}})"
+
+
+def _index_bound(g, value, default, node):
+    """Convert an explicit list.index bound with _PyEval_SliceIndexNotNone."""
+    from .native_unions import project, union_kind
+    if value is None:
+        return default
+    if union_kind(value.kind):
+        return project(value.kind, value.code,
+                       lambda kind, code: _index_bound(g, _Expression('(' + code + ').clone()', kind), default, node))
+    if value.kind in {'none', 'float', 'complex', 'str', 'bytes'}:
+        error = g.at('Err::<i128,String>("TypeError: slice indices must be integers or have an __index__ method".to_owned())', node)
+        return f'{{let _=&({value.code});{error}}}'
+    return _bound(g, value, default)
 
 
 def _insert_index(g,value,node):

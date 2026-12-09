@@ -261,10 +261,12 @@ class ClassNamespaces:
 
     def pure_attribute(self,value,name,node):
         from .native_classes import shape,Cell
+        from .native_class_slots import check_class_access
         choices=self.class_choices(shape(value))
         if not choices:return None
         result=Cell()
         for choice in choices:
+            check_class_access(self.model,self.owners[choice.definition],name,node)
             member=self.member(self.owners[choice.definition],name)
             value=member.function_cell if member.plan is not None and not getattr(member,"function_slot_writes",False)else self.field(member,node)
             self.model.namespace.contribute(result,value,node,force=True)
@@ -307,7 +309,9 @@ class ClassNamespaces:
         if not choices:return None
         result=Cell()
         records=[]
+        from .native_class_slots import check_class_access
         for choice in choices:
+            check_class_access(self.model,self.owners[choice.definition],self.model.resolved_name(plan,node),node)
             member=self.member(self.owners[choice.definition],self.model.resolved_name(plan,node))
             self.named_tuples.class_member_guard(member.owner,member.name,node)
             from .native_dataclasses import class_member_guard as dataclass_member_guard
@@ -330,9 +334,11 @@ class ClassNamespaces:
 
     def assign_attribute(self,plan,node,receiver,value,environment):
         from .native_classes import shape,ClassUnsupported
+        from .native_class_slots import check_class_access
         choices=self.class_choices(shape(receiver))
         if not choices:return False
         for choice in choices:
+            check_class_access(self.model,self.owners[choice.definition],self.model.resolved_name(plan,node),node)
             member=self.member(self.owners[choice.definition],self.model.resolved_name(plan,node))
             from .native_class_inheritance import own_write_guard
             own_write_guard(member,choice.definition,node)
@@ -384,7 +390,9 @@ class ClassNamespaces:
         if hasattr(self.model,'properties')and self.model.properties.access(plan,node,receiver,environment,'fdel')is not None:return True
         choices=self.class_choices(shape(receiver))
         if not choices:return False
+        from .native_class_slots import check_class_access
         for choice in choices:
+            check_class_access(self.model,self.owners[choice.definition],self.model.resolved_name(plan,node),node)
             member=self.member(self.owners[choice.definition],self.model.resolved_name(plan,node))
             from .native_class_inheritance import own_write_guard
             own_write_guard(member,choice.definition,node)
@@ -501,8 +509,9 @@ class ClassNamespaces:
             index=list(actual.fields).index(member.name)
             current=emitter.fresh()
             from .native_copy_scalar_fields import load
-            setup+=f"let {current}={{{load(self.model,actual,receiver.code,index)}}};"
-            fallback=(f"match {current}{{Some(value)=>{emitter.coerce(Expression('value',shape(field.cell)),wanted,node)},None=>{fallback}}}")
+            return (f"{{let {current}={{{load(self.model,actual,receiver.code,index)}}};"
+                    f"match {current}{{Some(value)=>{emitter.coerce(Expression('value',shape(field.cell)),wanted,node)},"
+                    f"None=>{{{setup}{fallback}}}}}}}")
         return "{"+setup+fallback+"}"
 
     def emit_attribute(self,emitter,node,receiver):

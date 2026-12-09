@@ -79,14 +79,27 @@ def _analyze_prod(model,plan,node,positional,keywords,environment,factory):
     iterator=model.iterators.source(plan,node,positional[0],('math_prod',),environment=environment)
     item=model.iterators.demand(plan,node,Cell(iterator),environment)
     start=dict(keywords).get('start',Cell('int'))
+    from .native_types import EmptyType
     for value in(item,start):
         kinds=alternatives(shape(value))
-        if model.final and kinds and not all(kind in {'int','bool','int_bool'}for kind in kinds if kind is not None):
-            from .native_types import EmptyType
+        if model.final and kinds and not all(kind in {'int','bool','int_bool','float'}for kind in kinds if kind is not None):
             if not isinstance(shape(value),EmptyType):
-                raise ClassUnsupported(node,'math.prod over these values needs the generic __mul__ protocol; integer and boolean items and starts are implemented',types=(('value',shape(value)),),proof='math.prod multiplication protocol')
+                raise ClassUnsupported(node,'math.prod over these values needs the generic __mul__ protocol; integer, boolean and float items and starts are implemented',types=(('value',shape(value)),),proof='math.prod multiplication protocol')
+    starts=set(alternatives(shape(start))or())
     # An empty iterable returns start itself, so a bool start keeps its type until a multiplication.
-    boolean=any(kind in {'bool','int_bool'}for kind in alternatives(shape(start)))
+    boolean=bool(starts&{'bool','int_bool'})
+    floating='float'in set(alternatives(shape(item))or())
+    if 'float'in starts:
+        if starts!={'float'}:
+            raise ClassUnsupported(node,'math.prod with a start that may be int or float needs a per-branch accumulator; int and float starts are implemented separately',types=(('start',shape(start)),),proof='math.prod multiplication protocol')
+        return ProdCall(factory('float'),iterator)
+    if floating:
+        if boolean:
+            raise ClassUnsupported(node,'math.prod with a bool start and float items needs a bool|int|float result carrier; int starts are implemented',types=(('start',shape(start)),),proof='math.prod multiplication protocol')
+        # math_prod_impl switches to float multiplication at the first float item; an empty
+        # iterable (or only integral items) keeps the int result.
+        from .native_types import union_type
+        return ProdCall(factory(union_type('int','float')),iterator)
     return ProdCall(factory('int_bool'if boolean else'int'),iterator)
 
 
@@ -96,6 +109,9 @@ def _emit_prod(emitter,node,record,positional,keywords):
     from .native_types import EmptyType
     total,member=emitter.fresh(),emitter.fresh()
     start=keywords.get('start',Expression(emitter.literal(1),'int',1))
+    from .native_types import alternatives
+    wanted=emitter.kind(node)
+    if 'float'in(alternatives(wanted)or(wanted,)):return _emit_float_prod(emitter,node,record,positional,start,wanted)
     code='let mut '+total+'='+emitter.coerce(start,'int',node)+';'
     before,cursor=emitter.capture(emitter.model.iterators.construct(emitter,node,positional[0],kind=record.iterator))
     code+=before
@@ -117,6 +133,39 @@ def _emit_prod(emitter,node,record,positional,keywords):
     return Expression('{'+code+total+'}','int')
 
 
+def _emit_float_prod(emitter,node,record,positional,start,wanted):
+    """math.prod once a float can take part: an int accumulator until the first float, then doubles."""
+    import ast
+    from .native_classes import Expression
+    from .native_types import EmptyType
+    from .native_unions import project,union_kind
+    from .native_float_constructor import frame_value
+    integer,floating,switched,member=(emitter.fresh()for _ in range(4))
+    before,cursor=emitter.capture(emitter.model.iterators.construct(emitter,node,positional[0],kind=record.iterator))
+    pulled=emitter.model.iterators.pull(emitter,node,cursor)
+    def real(value):
+        return emitter.scalar(value).code if value.kind=='float'else frame_value(emitter,value,node)
+    def step(kind,code):
+        value=Expression('('+code+').clone()',kind)
+        if isinstance(kind,EmptyType):return 'match '+code+'{}'
+        if kind=='float':
+            return ('if '+switched+'{'+floating+'*='+real(value)+';}else{'+floating+'='+real(Expression(integer+'.clone()','int'))+'*'+real(value)+';'
+                    +switched+'=true;}')
+        product=emitter.numeric.binary(ast.Mult(),emitter.scalar(Expression(integer+'.clone()','int')),emitter.scalar(value),node)
+        return 'if '+switched+'{'+floating+'*='+real(value)+';}else{'+integer+'='+emitter.coerce(product,'int',node)+';}'
+    action=project(pulled.kind,member,step)if union_kind(pulled.kind)else step(pulled.kind,member)
+    if start.kind=='float':
+        code=('let mut '+integer+'='+emitter.literal(1)+';let mut '+floating+':f64='+real(start)+';let mut '+switched+'=true;')
+    else:
+        code=('let mut '+integer+'='+emitter.coerce(start,'int',node)+';let mut '+floating+':f64=0.0;let mut '+switched+'=false;')
+    code+=before+'loop{let Some('+member+')=('+pulled.code+')else{break;};'+action+'}'
+    from .native_float_identity import wrap
+    produced=emitter.coerce(Expression(wrap(emitter,floating,node),'float'),wanted,node)
+    if start.kind=='float':result='{let _='+switched+';'+produced+'}'
+    else:result='if '+switched+'{'+produced+'}else{'+emitter.coerce(Expression(integer,'int'),wanted,node)+'}'
+    return Expression('{'+code+'let _=&'+integer+';'+result+'}',wanted)
+
+
 class SysAdapter:
     NAMES=frozenset({'exit','setrecursionlimit','getrecursionlimit',
                      'set_int_max_str_digits','get_int_max_str_digits'})
@@ -135,7 +184,8 @@ class SysAdapter:
         if keywords:
             error=f'TypeError: sys.{identity.name}() takes no keyword arguments'
         elif len(positional)!=count:
-            error=f'TypeError: sys.{identity.name}() takes exactly {count} arguments ({len(positional)} given)'
+            required='exactly one argument'if count else'no arguments'
+            error=f'TypeError: sys.{identity.name}() takes {required} ({len(positional)} given)'
         if identity.name=='setrecursionlimit'and error is None:
             from .native_types import alternatives
             kind=shape(positional[0])

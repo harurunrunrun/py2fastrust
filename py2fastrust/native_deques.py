@@ -295,7 +295,7 @@ def comparison(g,node,values,environment=None):
 
 def lower(g,storage,method,bound,node,environment):
     from .native import _Expression,_Unsupported
-    from .native_sequence_methods import _bound
+    from .native_sequence_methods import _index_bound
     owner=f'({storage.mutable})';read=storage.read;name=method.name
     if name in {'append','appendleft','insert'}:
         value=bound['value']
@@ -319,7 +319,7 @@ def lower(g,storage,method,bound,node,environment):
         if name=='count':code=_length(g,f'native_deque_count({read},|{item}|{equal})')
         elif name=='remove':code=g.at(f'native_deque_remove({owner},|{item}|{equal})',node)
         else:
-            start=_bound(g,bound.get('start'),'0_i128');stop='None'if'stop'not in bound else f'Some({_bound(g,bound["stop"],None)})'
+            start=_index_bound(g,bound.get('start'),'0_i128',node);stop='None'if'stop'not in bound else f'Some({_index_bound(g,bound["stop"],None,node)})'
             code=_length(g,g.at(f'native_deque_search({read},{start},{stop},|{item}|{equal})',node))
     else:raise _Unsupported('this deque operation has no native lowering',node=node,operation=name)
     g.has_deques=True
@@ -415,10 +415,13 @@ fn native_deque_index(index:isize,length:usize)->Result<usize,String> {
 fn native_deque_count<T,F:FnMut(&T)->bool>(queue:&NativeDeque<T>,mut equal:F)->usize {
     queue.iter().filter(|value|equal(value)).count()
 }
+fn native_deque_bound(length:usize,value:i128)->usize {
+    let length=length as i128;
+    if value<0{value.saturating_add(length).max(0)as usize}else{value.min(length)as usize}
+}
 fn native_deque_search<T,F:FnMut(&T)->bool>(queue:&NativeDeque<T>,start:i128,stop:Option<i128>,mut equal:F)->Result<usize,String> {
-    let length=queue.len()as i128;
-    let bound=|value:i128|if value<0{value.saturating_add(length).max(0)}else{value.min(length)}as usize;
-    let start=bound(start);let stop=stop.map(bound).unwrap_or(queue.len());
+    let start=native_deque_bound(queue.len(),start);
+    let stop=stop.map_or(queue.len(),|value|native_deque_bound(queue.len(),value));
     for index in start..stop{if equal(&queue.values[index]){return Ok(index);}}
     Err("ValueError: deque.index(x): x not in deque".into())
 }

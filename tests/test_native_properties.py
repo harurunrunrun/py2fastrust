@@ -307,7 +307,6 @@ class PropertyBoundaryTests(unittest.TestCase):
   cases=(
    ('class Box:\n @property\n def item(self):return 3\n @item.setter\n def item(self,value):pass\n','versioned'),
    ('class Box:\n @property\n def item(self):return 3\n @item.deleter\n def item(self):pass\n','versioned'),
-   ('class Box:\n @property\n def item(self):return 3\nprint(Box.item.fget)\n','property'),
    ('class Box:\n @property\n def item(self):return 3\nBox.item=8\n','descriptor'),
    ('class Box:\n def __getattribute__(self,name):return 3\n @property\n def item(self):return 7\nprint(Box().item)\n','__getattribute__'),
    ('class Box:\n @property\n def item(self):return 3\nbox=Box()\nbox.__dict__["item"]=8\n','dictionary'),

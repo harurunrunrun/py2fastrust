@@ -49,7 +49,9 @@ def prepare(model):
             # Equality with CPython's identity shortcut on scalar float operands.
             active|=any(floating(shape(value))for value in values)
         else:active|=any(container(shape(value))for value in values)
-    active|=any(floating(shape(record.key))for record in model.mappings.records)
+    # Numeric keys (float or complex) store their real part as NativeIdentityFloat.
+    from .native_numeric_keys import floating as numeric_key
+    active|=any(numeric_key(shape(record.key))for record in model.mappings.records)
     model.native_float_identity_enabled=active
 
 

@@ -1,8 +1,8 @@
 """tuple.count(x) and tuple.index(x) following tuplecount/tupleindex in Objects/tupleobject.c.
 
 Items are compared in order with ``==``; index reports
-``ValueError: tuple.index(x): x not in tuple`` when nothing matches. The
-optional start/stop arguments of index are not implemented.
+``ValueError: tuple.index(x): x not in tuple`` when nothing matches in the
+requested slice bounds.
 """
 import ast
 
@@ -30,8 +30,9 @@ def analyze(model, plan, node, receiver, arguments, keywords):
     from .native_classes import ClassUnsupported, shape
     if node.func.attr not in NAMES or not _tuple_kind(shape(receiver)):
         return None
-    if keywords or len(arguments) != 1:
-        raise ClassUnsupported(node, f'tuple.{node.func.attr}() with start/stop or keyword arguments is not implemented; the one-argument form is',
+    limit = 3 if node.func.attr == 'index' else 1
+    if keywords or not 1 <= len(arguments) <= limit:
+        raise ClassUnsupported(node, f'tuple.{node.func.attr}() needs its runtime signature-error adapter for this call',
                                proof='tuple method argument binding')
     sites = getattr(model, 'tuple_method_sites', None)
     if sites is None:
@@ -69,7 +70,23 @@ def emit(emitter, node, receiver, arguments, wanted):
         result = 'class_from_usize(' + count + ')'
     else:
         missing = emitter.at('Err::<usize,String>(' + _string('ValueError: tuple.index(x): x not in tuple') + '.to_owned())', node)
-        if tests is not None:
+        if len(arguments) > 1:
+            from .native_sequence_methods import _index_bound
+            adapter = emitter.sequence_adapter(node)
+            emitter.model.tuple_index_bounds = True
+            length = str(len(tests)) + '_usize' if tests is not None else holder + '.as_slice().len()'
+            start, stop = emitter.fresh(), emitter.fresh()
+            start_value = _index_bound(adapter, arguments[1], None, node)
+            stop_value = ('native_sequence_bound(' + length + ',' + _index_bound(adapter, arguments[2], None, node) + ')'
+                          if len(arguments) == 3 else length)
+            body = f'let {start}=native_sequence_bound({length},{start_value});let {stop}={stop_value};'
+            if tests is not None:
+                chain = ''.join(f'if {start}<={index}&&{index}<{stop}&&({test}){{{index}}}else ' for index, test in enumerate(tests))
+                body += f'let {count}:usize=' + chain + '{' + missing + '};'
+            else:
+                scan = f'{holder}.as_slice()[{start}..{stop}.max({start})].iter().position(|{item}|{test})'
+                body += f'let {count}:usize=match {scan}{{Some(position)=>{start}+position,None=>{missing}}};'
+        elif tests is not None:
             chain = ''.join('if ' + test + '{' + str(index) + '}else ' for index, test in enumerate(tests))
             body = 'let ' + count + ':usize=' + chain + '{' + missing + '};'
         else:

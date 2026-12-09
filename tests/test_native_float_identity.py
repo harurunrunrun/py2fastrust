@@ -332,6 +332,13 @@ CASES['float_sum_boundary']=('import heapq\n'
                         'queue=[(value,2),(value,1)]\n'
                         'heapq.heapify(queue)\n'
                         'print(sum([value]))\n',('',))
+CASES['float_sum_start_and_divmod'] = ('''import heapq
+value = float('nan')
+queue = [(value, 2), (value, 1)]
+heapq.heapify(queue)
+print(sum([], value))
+print(divmod(value, 2.0))
+''', ('',))
 
 BOUNDARIES={'constant_nan_origin': ('import heapq\n'
                          'def get():return 1e400-1e400\n'
@@ -339,24 +346,12 @@ BOUNDARIES={'constant_nan_origin': ('import heapq\n'
                          'heapq.heapify(q)\n'
                          'print([heapq.heappop(q)[1] for _ in range(2)])\n',
                          'constant'),
- 'float_sum_start_boundary': ('import heapq\n'
-                              "value=float('nan')\n"
-                              'queue=[(value,2),(value,1)]\n'
-                              'heapq.heapify(queue)\n'
-                              'print(sum([],value))\n',
-                              'sum'),
  'format_boundary': ('import heapq\n'
                      "value=float('nan')\n"
                      'queue=[(value,2),(value,1)]\n'
                      'heapq.heapify(queue)\n'
                      'print(format(value))\n',
                      'format'),
- 'float_divmod_boundary': ('import heapq\n'
-                           "value=float('nan')\n"
-                           'queue=[(value,2),(value,1)]\n'
-                           'heapq.heapify(queue)\n'
-                           'print(divmod(value,2.0))\n',
-                           'divmod'),
  'unproved_math_producer': ('import heapq\n'
                             'import math\n'
                             "value=math.sqrt(float('nan'))\n"
@@ -430,6 +425,9 @@ class FloatIdentityExecutionTests(unittest.TestCase):
     def check(self,name):
         source,inputs=CASES[name]
         execution.HeapExecutionTests.compare(self,source,inputs)
+
+    def test_sum_start_and_divmod_accept_retained_floats(self):
+        self.check('float_sum_start_and_divmod')
 
     def test_extrema_of_float_tuples(self):
         # Items compare by identity first, so one NaN object equals itself.

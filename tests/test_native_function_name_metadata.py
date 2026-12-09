@@ -1,4 +1,4 @@
-"""__name__ and __qualname__ of source functions, compared with CPython."""
+"""__name__, __qualname__ and __module__ of source functions, compared with CPython."""
 import unittest
 
 from py2fastrust import TranspileOptions, transpile
@@ -25,6 +25,13 @@ for function in [area, factory]:
 print(factory().__qualname__, square.__name__, Tools.scale.__qualname__, Tools.act.__qualname__)
 print(f"{area.__name__}(2, 5) = {area(2, 5)}", area.__name__.upper())
 ''', '')
+
+    def test_plain_function_names_and_module(self):
+        # A program without classes takes the nonlinked class-frame path.
+        for attribute in ('__name__', '__qualname__', '__module__'):
+            with self.subTest(attribute=attribute):
+                compare(self, 'def score(value=3, *, weight=2):\n    return value*weight\n\nprint(score.' + attribute + ')\n', '')
+        compare(self, 'def outer():\n    def inner():\n        return 1\n    return inner\nf = outer()\nprint(f.__module__, f.__qualname__, (lambda: 0).__module__)\n', '')
 
     def test_function_name_writes_stay_positioned(self):
         result = transpile('def f():\n    pass\nf.__name__ = "g"\nprint(f.__name__)\n',

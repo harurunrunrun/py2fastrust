@@ -136,6 +136,8 @@ class LinkedModel(Model):
         provider.register_member_adapter('dataclasses',DataclassesAdapter)
         from .native_time_module import TimeAdapter
         provider.register_member_adapter('time',TimeAdapter)
+        from .native_cmath_module import CmathAdapter
+        provider.register_member_adapter('cmath',CmathAdapter)
         from .native_os_module import OsAdapter
         provider.register_member_adapter('os',OsAdapter)
         from .native_class_counters import CollectionsAdapter
@@ -254,8 +256,6 @@ class LinkedModel(Model):
         if isinstance(shape(receiver),InstanceType)and node.attr=='__dict__':
             raise ClassUnsupported(node,'instance __dict__ mapping access and overrides are not implemented; property data descriptors cannot be replaced by a fabricated instance dictionary',proof='real instance dictionary and data-descriptor precedence')
         if hasattr(self,'properties'):
-            if getattr(shape(receiver),'_native_property',False):
-                raise ClassUnsupported(node,'property descriptor attribute '+repr(node.attr)+' needs its explicit metadata or getter/setter/deleter update object protocol; that property metadata observer is not implemented',proof='property object metadata and update methods')
             value=self.properties.access(plan,node,receiver,environment)
             if value is not None:return value
         from .native_source_function_descriptors import analyze as function_descriptor
@@ -369,6 +369,7 @@ class LinkedModel(Model):
             invalid=analyze_invalid_direct(self,plan,node,owner,reference,normalized,arguments,keywords,environment)
             if invalid is not None:return invalid
             owner.used=True
+            owner.allocates=True
             result=self.cell(plan,node,"object",(self.class_key(owner),))
             constructor=owner.methods.get('__init__')
             if constructor is not None:self.bind_call(plan,node,constructor,[result]+arguments,keywords,environment)
@@ -734,7 +735,10 @@ class LinkedEmitter(Emitter):
             owner=self.model.classes[key]
             index=self.model.namespace.index(key)
             created=self.fresh()
-            value=f"Rc::new(ClassClassReference{{definition:{owner.index},module:class_scope.globals.clone()}})"
+            base=''
+            if getattr(self.model,'class_ancestry_required',False):
+                base=',base:None' if owner.base is None else f',base:Some(class_publication_base_{owner.index})'
+            value=f"Rc::new(ClassClassReference{{definition:{owner.index},module:class_scope.globals.clone(){base}}})"
             wanted=dict(self.model.namespace.fields())[key]
             stored=self.coerce(Expression(created+'.clone()',ClassReferenceType(owner.index)),wanted,node)
             from .native_published_metadata import publication
@@ -817,9 +821,10 @@ def render_linked_runtime(model,source):
         implicit[number].append(f'globals.borrow_mut().value_{index}=Some({code});')
     names=','.join(f'{module.number}=>({_string(module.name)},{_string(repr(module.name))},{_string(module.filename or "unknown location")},{_string(repr(module.filename or "unknown location"))},{str(module.possibly_shadowing).lower()},{str(module.shadowing_stdlib).lower()})'
                    for module in sorted(linker.modules.values(),key=lambda value:value.number))
+    base_field=',base:Option<ClassClassRef>' if getattr(model,'class_ancestry_required',False) else ''
     support=(["#[derive(Clone,Copy)] struct NativeTypingSymbol{case:usize}"]if linker.annotation_aliases or getattr(model,'typing_metadata',None)and model.typing_metadata.records else[])+['type ClassLocation=(&\'static str,&\'static str);',
              'type ClassModuleRef=Rc<RefCell<ClassGlobals>>;',
-             'struct ClassClassReference{definition:usize,module:ClassModuleRef}',
+             'struct ClassClassReference{definition:usize,module:ClassModuleRef'+base_field+'}',
              'type ClassClassRef=Rc<ClassClassReference>;',
              'impl ClassScope{fn with_module(&self,globals:ClassModuleRef)->Self{Self{control:self.control.clone(),io:self.io.clone(),globals,modules:self.modules.clone()}}}',
              'fn class_module_globals(module:usize)->ClassModuleRef{let globals=Rc::new(RefCell::new(ClassGlobals{class_module_id:module,class_module_status:if module==0{1}else{0},class_pending_children:Vec::new(),'+cell_initial+initialized+'}));match module{'+

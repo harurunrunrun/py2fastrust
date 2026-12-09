@@ -109,14 +109,16 @@ for _ in range(count):
 """
         self.differential(source,[b'4\n-2.5\n0\n0.5\n3\n'],profiles=(False,True))
 
-    def test_unsupported_complex_observer_is_positioned(self):
-        cases=[('z*1','complex arithmetic'),('format(z,".2f")','complex')]
-        for observer,reason in cases:
-            result=transpile('x=float(input())\nz=x**0.5\nprint('+observer+')\n',
-                             TranspileOptions(filename='complex_observer.py'))
-            self.assertFalse(result.success)
-            diagnostic='\n'.join(map(str,result.diagnostics))
-            self.assertIn('complex_observer.py:3:',diagnostic)
-            self.assertIn(reason,diagnostic)
-            self.assertIn('E006',diagnostic)
+    def test_multiplication_of_a_power_result(self):
+        source='x=float(input())\nz=x**0.5\nprint(z*1)\n'
+        self.differential(source,[b'4\n',b'-4\n'],profiles=(False,True))
+
+    def test_unsupported_complex_format_is_positioned(self):
+        result=transpile('x=float(input())\nz=x**0.5\nprint(format(z,".2f"))\n',
+                         TranspileOptions(filename='complex_observer.py'))
+        self.assertFalse(result.success)
+        diagnostic='\n'.join(map(str,result.diagnostics))
+        self.assertIn('complex_observer.py:3:',diagnostic)
+        self.assertIn('complex numeric format specification',diagnostic)
+        self.assertIn('E006',diagnostic)
 

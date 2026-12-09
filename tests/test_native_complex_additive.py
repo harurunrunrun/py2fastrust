@@ -78,8 +78,7 @@ print(left()+right())
     self.assertEqual((got.returncode,got.stdout),(cp.returncode,cp.stdout))
     self.assertIn(b'OverflowError:',got.stderr)
 
-class ComplexAdditiveBoundaries(unittest.TestCase):
- def test_other_complex_arithmetic_retains_positioned_diagnostic(self):
-  result=transpile('value=(-1.0)**0.5\nprint(value*2)\n',TranspileOptions(license='none'))
-  self.assertFalse(result.success)
-  self.assertTrue(any('complex arithmetic' in d.message and d.line==2 for d in result.diagnostics),result.diagnostics)
+class ComplexMultiplicationExecution(unittest.TestCase):
+ def test_complex_number_multiplies_real_number(self):
+  from test_native_exception_handlers import compare
+  compare(self, 'value=(-1.0)**0.5\nprint(value*2)\n', '')

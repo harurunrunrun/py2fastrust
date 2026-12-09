@@ -277,9 +277,8 @@ class CallableCells:
                 return True
             if self.stable_direct(plan,function,environment):
                 target=self.model.functions[name]
-                if target.signature.variadic_positional:
-                    try:target.signature.plan(normalize_call(node),allow_variadic=True)
-                    except CallBindingError:return True
+                try:target.signature.plan(normalize_call(node),allow_variadic=True)
+                except CallBindingError:return True
                 return False
             if name in self.model.classes and self.model.module_owner(self.owner(plan,function)):return False
             current=environment.get(name)
@@ -310,6 +309,14 @@ class CallableCells:
             owner=owner.root()
             from .native_mapping_method_callables import supported
             from .native_classes import shape
+            from .native_properties import metadata_receiver
+            if metadata_receiver(shape(owner),function.attr):return True
+            from .native_class_text_predicates import descriptor_candidate
+            if descriptor_candidate(shape(owner),function.attr):return True
+            from .native_iterator_methods import supports as iterator_method
+            if iterator_method(shape(owner),function.attr):return True
+            from .native_dict_fromkeys import supports as fromkeys_method
+            if fromkeys_method(shape(owner),function.attr):return True
             if all(supported(kind,function.attr)for kind in alternatives(shape(owner))):
                 # Immediate mutations have their own captured-owner operation; only
                 # stored method values need an allocated bound callable.
@@ -498,6 +505,23 @@ def analyze_values(provider,plan,node,callee,arguments,positional,keywords,envir
             record=analyze_list_bound_method(self.model,plan,node,branch,positional,keywords,environment)
             site.mapping_methods[branch]=record
             if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
+        from .native_class_text_predicates import is_method as is_text_predicate,analyze_call as analyze_text_predicate
+        if is_text_predicate(branch):
+            value=analyze_text_predicate(self.model,plan,node,branch,positional,keywords)
+            if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
+        from .native_iterator_methods import IteratorNext,analyze_call as analyze_bound_next
+        if isinstance(branch,IteratorNext):
+            value=analyze_bound_next(self.model,plan,node,branch,positional,keywords,environment)
+            if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
+        from .native_deque_bound_methods import DequeMethod,analyze_call as analyze_deque_bound
+        if isinstance(branch,DequeMethod):
+            value=analyze_deque_bound(self.model,plan,node,branch,positional,keywords)
+            if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
+        from .native_dict_fromkeys import FromkeysMethod,analyze_call as analyze_fromkeys
+        if isinstance(branch,FromkeysMethod):
+            record=analyze_fromkeys(self.model,plan,node,branch,positional,keywords,environment)
+            site.mapping_methods[branch]=record
+            if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
         from .native_random_method_callables import is_method as is_random_method,analyze_call as analyze_random_method
         if is_random_method(branch):
             record=analyze_random_method(self.model,plan,node,branch,arguments,positional,keywords)
@@ -555,6 +579,9 @@ def binding_error(target,arguments,error,*,implicit_count=0):
     supplied=set(signature.positional[:count])
     for argument in arguments.keywords:
         parameter=argument.name
+        if signature.variadic_keyword and (parameter in signature.positional_only or
+                parameter not in signature.positional and parameter not in signature.keyword_only):
+            continue
         if parameter not in signature.parameters or parameter in signature.positional_only or parameter==signature.variadic_positional:
             names=[name for name in signature.positional if name in signature.positional_only
                    and any(value.name==name for value in arguments.keywords)]
@@ -729,6 +756,14 @@ def emit_values(emitter,node,site,callee,positional,keywords,wanted,*,source_cal
         if is_list_method(kind):return emit_list_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
         from .native_list_bound_methods import is_method as is_list_bound_method,emit_call as emit_list_bound_method
         if is_list_bound_method(kind):return emit_list_bound_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
+        from .native_class_text_predicates import is_method as is_text_predicate,emit_call as emit_text_predicate
+        if is_text_predicate(kind):return emit_text_predicate(emitter,node,kind,code,positional,keywords,wanted).code
+        from .native_iterator_methods import IteratorNext,emit_call as emit_bound_next
+        if isinstance(kind,IteratorNext):return emit_bound_next(emitter,node,kind,code,positional,keywords,wanted).code
+        from .native_deque_bound_methods import DequeMethod,emit_call as emit_deque_bound
+        if isinstance(kind,DequeMethod):return emit_deque_bound(emitter,node,kind,code,positional,keywords,wanted).code
+        from .native_dict_fromkeys import FromkeysMethod,emit_call as emit_fromkeys
+        if isinstance(kind,FromkeysMethod):return emit_fromkeys(emitter,node,site.mapping_methods[kind],positional,wanted).code
         from .native_random_method_callables import is_method as is_random_method,emit_call as emit_random_method
         if is_random_method(kind):return emit_random_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
         from .native_itemgetter import is_item_getter,emit_call as emit_item_getter

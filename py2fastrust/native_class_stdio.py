@@ -154,24 +154,52 @@ def analyze_lines(model, plan, node, receiver, arguments, keywords):
     tag = _lines_receiver(shape(receiver), node)
     if tag is None:
         return None
-    if arguments or keywords:
-        raise ClassUnsupported(node, 'readlines() with a size hint is not implemented; the argument-free form reads every remaining line',
+    if keywords or len(arguments) > 1:
+        raise ClassUnsupported(node, 'this readlines() binding is not implemented; an optional positional size hint is',
                                proof='standard-input readlines hint protocol')
+    if arguments:
+        from .native_types import alternatives
+        from .native_classes import domain
+        if any(domain(kind) == 'object' for kind in alternatives(shape(arguments[0])) or ()):
+            raise ClassUnsupported(node, 'a readlines() hint object needs its __index__ conversion; int, bool and None hints are implemented',
+                                   proof='standard-input readlines hint protocol')
     element = model.cell(plan, node, identity=('stdin_readlines_element',))
     model.contribute(element, Cell('bytes' if tag == 'stdin_buffer' else 'str'), node)
     return model.cell(plan, node, 'list', (element,))
 
 
-def emit_lines(emitter, node, receiver, wanted):
+def _hint(emitter, node, value):
+    """_Py_convert_optional_to_ssize_t: None is -1; ints must fit Py_ssize_t."""
+    from .native_classes import Expression
+    from .native_unions import project, union_kind
+    from .native_class_builtins import _type_name
+    if union_kind(value.kind):
+        return project(value.kind, value.code, lambda kind, code: _hint(emitter, node, Expression(code, kind)))
+    if value.kind == 'none':
+        return '-1_i128'
+    if value.kind in {'int', 'bool', 'int_bool'}:
+        number = emitter.number(value)
+        wide = '(' + number + ').to_i128()' if emitter.model.integer == 'bigint' else 'Some((' + number + ') as i128)'
+        return emitter.at(wide + '.filter(|value|isize::try_from(*value).is_ok()).ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())', node)
+    message = 'format!("TypeError: argument should be integer or None, not \'{}\'",' + _type_name(emitter, value, node) + ')'
+    return emitter.at('Err::<i128,String>(' + message + ')', node)
+
+
+def emit_lines(emitter, node, receiver, wanted, arguments=()):
+    """IOBase.readlines: each line is kept; a positive hint stops once a line exceeds hint - length."""
     from .native_classes import Expression
     tag = _lines_receiver(receiver.kind, node)
     if tag is None:
         return None
     binary = tag == 'stdin_buffer'
     read = emitter.at('class_read_bytes(&class_scope,true)' if binary else 'class_read_text(&class_scope,true,false)', node)
-    line, values = emitter.fresh(), emitter.fresh()
-    item = Expression(line if binary else 'NativeText::from(' + line + ')', 'bytes' if binary else 'str')
+    line, values, hint, total, size = (emitter.fresh() for _ in range(5))
+    item = Expression(line + '.clone()' if binary else 'NativeText::from(' + line + '.clone())', 'bytes' if binary else 'str')
     converted = emitter.coerce(item, wanted.element, node)
-    code = ('{let mut ' + values + '=Vec::<' + emitter.rust_type(wanted.element) + '>::new();loop{let ' + line + '=' + read
-            + ';if ' + line + '.is_empty(){break;}' + values + '.push(' + converted + ');}class_list(' + values + ')}')
+    setup = 'let ' + hint + ':i128=' + (_hint(emitter, node, arguments[0]) if arguments else '-1_i128') + ';let mut ' + total + ':i128=0;'
+    measure = line + '.len()' if binary or emitter.model.string_mode == 'ascii' else line + '.chars().count()'
+    code = ('{' + setup + 'let mut ' + values + '=Vec::<' + emitter.rust_type(wanted.element) + '>::new();loop{let ' + line + '=' + read
+            + ';if ' + line + '.is_empty(){break;}' + values + '.push(' + converted + ');'
+            + 'if ' + hint + '>0{let ' + size + '=' + measure + ' as i128;if ' + size + '>' + hint + '-' + total + '{break;}' + total + '+=' + size + ';}}'
+            + 'class_list(' + values + ')}')
     return Expression(code, wanted)

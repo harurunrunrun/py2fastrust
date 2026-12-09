@@ -42,6 +42,8 @@ def requires_secret(kind):
     from .native_class_mappings import optional_key
     if optional_key(kind)is not None:return requires_secret(optional_key(kind))
     kind=common_key(kind)
+    from .native_numeric_keys import KeyUnionType
+    if isinstance(kind,KeyUnionType):return any(requires_secret(family)for family in kind.families)
     if kind in {'str','bytes'}:return True
     if isinstance(kind,TupleType):return any(requires_secret(child)for child in kind.fields)
     if isinstance(kind,TupleSequenceType):return requires_secret(kind.element)
@@ -70,7 +72,11 @@ def canonical_hash(emitter,kind,code):
         return 'match &('+code+'){None=>native_cp_hash_none(),Some('+item+')=>'+canonical_hash(emitter,optional_key(kind),'(*'+item+')')+'}'
     kind=common_key(kind)
     if isinstance(kind,EmptyType):return 'match '+code+'{}'
-    from .native_numeric_keys import numeric,floating
+    from .native_numeric_keys import numeric,floating,KeyUnionType
+    if isinstance(kind,KeyUnionType):
+        item=emitter.fresh()
+        arms=''.join(kind.rust+'::V'+str(index)+'('+item+')=>'+canonical_hash(emitter,family,'(*'+item+')')+','for index,family in enumerate(kind.families))
+        return 'match &('+code+'){'+arms+'}'
     if numeric(kind)and floating(kind):return 'native_numeric_key_hash(&('+code+'))'
     if kind in {'int','bool','int_bool'}:return 'native_cp_hash_native(&('+code+'))'
     if kind=='none':return 'native_cp_hash_none()'
@@ -205,12 +211,14 @@ class CPythonSets:
         from .native_cpython_hash_secret import RUNTIME as SECRET
         roots=set()
         def hash_roots(kind):
-            from .native_numeric_keys import numeric,floating,common_key
+            from .native_numeric_keys import numeric,floating,common_key,KeyUnionType
             from .native_class_mappings import optional_key
             if optional_key(kind)is not None:
                 roots.add('native_cp_hash_none');hash_roots(optional_key(kind));return
             kind=common_key(kind)
-            if numeric(kind)and floating(kind):roots.add('native_numeric_key_hash')
+            if isinstance(kind,KeyUnionType):
+                for family in kind.families:hash_roots(family)
+            elif numeric(kind)and floating(kind):roots.add('native_numeric_key_hash')
             elif kind in {'int','bool','int_bool'}:roots.add('native_cp_hash_native')
             elif kind=='none':roots.add('native_cp_hash_none')
             elif kind=='str':roots.add('native_cp_hash_bytes'if self.model.string_mode=='ascii'else'native_cp_hash_text')

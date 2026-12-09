@@ -3,6 +3,13 @@ import ast
 from dataclasses import dataclass
 
 from .native_types import EMPTY,EmptyType,alternatives
+from .native_class_metadata import source_docstring
+
+METADATA_FIELDS = {'fget': 0, 'fset': 1, 'fdel': 2, '__doc__': 3}
+
+
+def metadata_receiver(kind, name):
+    return name in METADATA_FIELDS and all(isinstance(branch, PropertyType) for branch in alternatives(kind))
 
 
 @dataclass(frozen=True)
@@ -45,6 +52,7 @@ class Access:
 class Properties:
     def __init__(self,model):
         self.model=model;self.records=[];self.constructors={};self.accesses={}
+        self.metadata_reads={}
         from .native_owned_kinds import register
         register(model,lambda:(record.kind for record in self.records))
         from .native_callback_effects import register as register_effects
@@ -86,6 +94,85 @@ class Properties:
         fields=','.join(name+':'+emitter.coerce(value,shape(target),node)for name,target,value in zip(('fget','fset','fdel','doc'),record.fields,values))
         code='Rc::new(ClassProperty_'+str(record.index)+'{'+fields+',name:RefCell::new(None)})'
         return Expression(code,record.kind)
+
+    def getter_docs(self, kind, node):
+        from .native_aot_callables import function_kind
+        from .native_classes import ClassUnsupported
+
+        if kind == 'none':
+            return {}
+        plans = self.model.callable_cells.plans
+        if function_kind(kind) and kind.targets and all(isinstance(target, int) and target in plans for target in kind.targets):
+            return {target: source_docstring(plans[target].node) for target in kind.targets}
+        raise ClassUnsupported(node, 'property.__doc__ needs the getter object\'s __doc__; implicit documentation is implemented for sealed source functions',
+                               types=(('getter', kind),), proof='property getter documentation')
+
+    def analyze_metadata(self, plan, node, receiver):
+        from .native_classes import Cell, shape
+        from .native_guard_flow import AnalysisPending
+
+        kind = shape(receiver)
+        if not metadata_receiver(kind, node.attr):
+            metadata_guard(node, kind)
+            return None
+        index = METADATA_FIELDS[node.attr]
+        result = self.model.cell(plan, node)
+        for choice in alternatives(kind):
+            field = choice.record.fields[index]
+            if index != 3:
+                self.model.namespace.contribute(result, field, node, force=True)
+                continue
+            for explicit in alternatives(shape(field)):
+                if explicit is None:
+                    raise AnalysisPending()
+                if explicit != 'none':
+                    self.model.namespace.contribute(result, self.model.cell_for_kind(explicit), node, force=True)
+                    continue
+                getter = shape(choice.record.fields[0])
+                if getter is None and not self.model.final:
+                    raise AnalysisPending()
+                for source in alternatives(getter):
+                    docs = self.getter_docs(source, node)
+                    for text in docs.values() if docs else (None,):
+                        self.model.namespace.contribute(result, Cell('none' if text is None else 'str'), node, force=True)
+        self.metadata_reads[plan.index, id(node)] = index
+        return result
+
+    def emit_metadata(self, emitter, node, wanted):
+        from .native import _string
+        from .native_callable_carriers import dispatch
+        from .native_classes import Expression, shape
+        from .native_unions import project
+
+        index = self.metadata_reads.get((emitter.plan.index, id(node)))
+        if index is None:
+            return None
+        setup, owner = emitter.capture(emitter.expression(node.value))
+
+        def doc_value(text):
+            value = Expression('()', 'none') if text is None else Expression('NativeText::from(' + _string(text) + ')', 'str')
+            return emitter.coerce(value, wanted, node)
+
+        def read(kind, code):
+            field = shape(kind.record.fields[index])
+            if index != 3:
+                return emitter.coerce(Expression('(' + code + ').' + node.attr + '.clone()', field), wanted, node)
+
+            def read_doc(explicit, value):
+                if explicit != 'none':
+                    return emitter.coerce(Expression('(' + value + ').clone()', explicit), wanted, node)
+
+                def read_getter(source, getter):
+                    docs = self.getter_docs(source, node)
+                    if not docs:
+                        return doc_value(None)
+                    return dispatch(emitter, source, getter, lambda target, _: doc_value(docs[target]), borrow=True)
+
+                return project(shape(kind.record.fields[0]), '(' + code + ').fget', read_getter)
+
+            return project(field, '(' + code + ').doc', read_doc)
+
+        return Expression('{' + setup + project(owner.kind, owner.code, read) + '}', wanted)
 
     def property_member(self,plan,node,owner):
         from .native_classes import InstanceType,shape,ClassUnsupported

@@ -10,7 +10,7 @@ namespace slots themselves, so reads through the subclass observe base writes.
 
 Special data names (``__qualname__``, ``__doc__``, ...) are per class and are
 not inherited. Subclass-dependent protocols that are not implemented keep their
-positioned diagnostics: ``__slots__`` in the hierarchy, class-attribute writes
+positioned diagnostics: class-attribute writes
 through a subclass, and instance checks against instances of subclasses.
 """
 import ast
@@ -36,11 +36,6 @@ def static_base(model, unit, node):
     if _rebound(model, unit, key, base.node):
         raise ClassUnsupported(node.bases[0], 'this base class name is rebound, so the class object it names at definition time is not statically known; dynamic base resolution is not implemented',
                                proof='statically known base class')
-    for owner in (base, *_ancestors(base)):
-        if any(isinstance(item, (ast.Assign, ast.AnnAssign)) and any(isinstance(target, ast.Name) and target.id == '__slots__'
-               for target in (item.targets if isinstance(item, ast.Assign) else [item.target])) for item in owner.node.body):
-            raise ClassUnsupported(node.bases[0], 'inheriting from a class with __slots__ needs slot-descriptor layout inheritance; that layout is not implemented',
-                                   proof='inherited __slots__ layout')
     return base
 
 
@@ -95,13 +90,16 @@ def prepare_base(model, plan, node, environment):
     if kind != ClassReferenceType(owner.base.index):
         raise ClassUnsupported(node.bases[0], 'the base expression does not evaluate to the statically proved base class', types=(('base', kind),),
                                proof='statically known base class')
+    from .native_class_slots import check_inherited_namespace
+    check_inherited_namespace(model, owner)
     return True
 
 
 def emit_base(emitter, node):
     owner = emitter.model.classes[emitter.model.definition_name(node)]
     if owner.base is None:return ''
-    return 'let _=' + emitter.expression(node.bases[0]).code + ';'
+    retained = 'class_publication_base_' + str(owner.index) if getattr(emitter.model, 'class_ancestry_required', False) else '_'
+    return 'let ' + retained + '=' + emitter.expression(node.bases[0]).code + ';'
 
 
 def analyze_union_instance_attribute(namespaces, plan, node, receiver_kind):

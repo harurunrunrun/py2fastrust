@@ -23,13 +23,6 @@ class MappingViewDiagnostics(unittest.TestCase):
         self.assertIn('floating/custom hash',result.diagnostics[0].message)
         self.assertIn('key=float',result.diagnostics[0].message)
 
-    def test_heterogeneous_key_schema_is_a_positioned_diagnostic(self):
-        result=transpile("class Marker:pass\nd={(1,2):7,():9}\nprint(d)\n")
-        self.assertFalse(result.success)
-        self.assertEqual(result.diagnostics[0].code,'E006')
-        self.assertEqual(result.diagnostics[0].line,2)
-        self.assertIn('heterogeneous',result.diagnostics[0].message)
-
     def test_live_view_ownership_cycle_is_rejected(self):
         result=transpile("class Marker:pass\nd={}\nd['self']=d.items()\n")
         self.assertFalse(result.success)
@@ -63,6 +56,9 @@ class MappingViewExecutionTests(unittest.TestCase):
                         if expected.returncode:
                             self.assertEqual(actual.stderr.splitlines()[-1],expected.stderr.splitlines()[-1])
 
+
+    def test_tuple_keys_of_different_arities_share_the_dictionary(self):
+        self.compare("class Marker:pass\nd={(1,2):7,():9}\nprint(d, d[()], list(d.items()))\n")
 
     def test_items_unpack(self):
         self.compare("""class Marker:pass

@@ -286,8 +286,11 @@ class ExpandedCalls:
         return site
 
     def _analyze_target(self, caller, node, target, segments, keywords, environment, *, implicit=0, owner=None, method=None):
-        from .native_classes import Cell
+        from .native_classes import Cell, ClassUnsupported
         signature = target.signature
+        if signature.variadic_keyword:
+            raise ClassUnsupported(node, 'argument expansion into a function with **kwargs needs a runtime keyword-pack binder',
+                                   proof='expanded variadic keyword binding')
         supplied = dict(keywords)
         minimum = implicit + sum(part.minimum for part in segments)
         maximum = implicit

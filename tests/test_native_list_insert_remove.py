@@ -184,15 +184,6 @@ CASES = {'insert_positions': {'source': 'a=[2,4]\n'
                                    'print(a.remove(1),a)\n',
                          'expected_by_integer': {}}}
 UNSUPPORTED = {'custom_index': 'class Index:\n def __index__(self):\n  return 0\na=[1]\na.insert(Index(),2)\nprint(a)\n',
- 'custom_equality_mutates': 'class Item:\n'
-                            ' def __init__(self,owner):\n'
-                            '  self.owner=owner\n'
-                            ' def __eq__(self,other):\n'
-                            '  self.owner.clear()\n'
-                            '  return True\n'
-                            'a=[]\n'
-                            'a.append(Item(a))\n'
-                            'print(a.remove(7),a)\n',
  'cycle_insert': 'a=[]\na.insert(0,a)\nprint(a[0] is a)\n'}
 CALLBACKS = [{'source': 'class Item:\n'
             ' def __init__(self,owner):self.owner=owner\n'
@@ -294,6 +285,19 @@ class ListMethodCapabilityTests(unittest.TestCase):
 class ListMethodExecutionTests(unittest.TestCase):
     exercise=support.SplitExecutionTests.exercise
 
+    def test_equality_clears_the_list_during_removal(self):
+        self.exercise('''class Item:
+    def __init__(self, owner):
+        self.owner = owner
+    def __eq__(self, other):
+        self.owner.clear()
+        return True
+
+items = []
+items.append(Item(items))
+print(items.remove(7), items)
+''')
+
 
 def _execution(case):
     def test(self):
@@ -308,8 +312,7 @@ for _name,_case in CASES.items():
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class RemovalBorrowScopeTests(unittest.TestCase):
     def test_callback_can_clear_insert_append_or_remove_without_a_live_list_borrow(self):
-        # Exercise the generic equality callback contract in isolation. Python
-        # class __eq__ lowering itself remains an explicit diagnostic above.
+        # Exercise the equality callback's borrow contract in isolation.
         from py2fastrust.native import _Expression
         from py2fastrust.native_sequence_methods import lower
         from py2fastrust.native_sequence_plans import sequence_method

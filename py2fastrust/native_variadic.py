@@ -1,4 +1,4 @@
-"""Typed positional argument packs over the original function signature.
+"""Typed argument packs over the original function signature.
 
 Only newly constructed packs use the callee's solved element ABI. Existing
 tuple objects are never widened by copying them into another representation.
@@ -42,6 +42,29 @@ def pack_emission(emitter, callee, members, node):
     kind = TupleSequenceType(shape(callee.variadic_element))
     values = [emitter.coerce(value, kind.element, node) for value in members]
     return Expression("NativeTuple::from_vec(vec![" + ",".join(values) + "])", kind)
+
+
+def pack_keyword_analysis(model, callee, members, node):
+    from .native_classes import Cell
+    record = model.mappings.record(callee, callee.node, 'dict', 'keyword_arguments')
+    model.mappings.contribute_key(record, Cell('str'), node)
+    for _, value in members:
+        model.contribute(record.value, value, node)
+    return Cell(record.kind)
+
+
+def pack_keyword_emission(emitter, callee, members, node):
+    from .native import _string
+    from .native_classes import Expression, shape
+    mappings = emitter.model.mappings
+    kind = shape(callee.arguments[callee.signature.variadic_keyword])
+    kind.record.emitted = True
+    owner = Expression(emitter.fresh(), kind)
+    prefix = f'let {owner.code}={mappings._new(emitter, kind.record)};'
+    for name, value in members:
+        key = Expression('NativeText::from(' + _string(name) + ')', 'str')
+        prefix += mappings._set(emitter, node, owner, key, value)
+    return Expression('{' + prefix + owner.code + '}', kind)
 
 
 def show(emitter, value, node):

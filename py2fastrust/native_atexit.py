@@ -101,6 +101,11 @@ class Registry:
             metadata,list(record.positional),list(record.keywords),future,
             identity=('atexit_shutdown',record.index))
         self.observe_callback(record)
+        # A receiver __repr__ runs only when the callback raises; analyze that display call
+        # in the shutdown plan so its describe helper can invoke it with the class scope.
+        from .native_source_display import analyze as analyze_display
+        for receiver in getattr(record,'custom_repr_receivers',()):
+            analyze_display(self.model,plan,record.node,self.model.cell_for_kind(receiver),Environment(future),representation=True)
         return None
 
     def observe_callback(self,record):
@@ -111,8 +116,9 @@ class Registry:
         from .native_class_identity_demand import observe_implicit
         from .native_source_lengths import member
         from .native_types import alternatives
-        receivers=[]
+        receivers=[];custom=[]
         for kind in alternatives(shape(record.callback)):
+            if kind in STREAM_METHODS and kind==shape(record.callback):continue
             if not function_kind(kind):
                 raise ClassUnsupported(record.node,'atexit callback error reporting needs this stream/callable object representation; the initial callback observer supports canonical function references and ordinary bound source methods',proof='atexit unraisable callable representation')
             for target in kind.methods:
@@ -121,9 +127,9 @@ class Registry:
                 receiver=getattr(target,'_native_receiver_kind',InstanceType(target.owner))
                 if not isinstance(receiver,InstanceType):
                     raise ClassUnsupported(record.node,'atexit bound callable reporting needs this noninstance receiver representation',proof='atexit bound receiver representation')
-                if member(self.model,receiver,('__repr__',),record.node)is not None:
-                    raise ClassUnsupported(record.node,'atexit bound callback reporting can invoke a custom receiver __repr__; that unraisable observer callback protocol is not implemented',proof='atexit custom receiver repr')
+                if member(self.model,receiver,('__repr__',),record.node)is not None:custom.append(receiver)
                 receivers.append(receiver)
+        record.custom_repr_receivers=tuple(dict.fromkeys(custom))
         observe_implicit(self.model,record.parent,record.node,('atexit_callback_repr',record.index),
                          receivers,'atexit unraisable callback representation observes receiver identity')
 
@@ -149,7 +155,38 @@ class Registry:
         parameters.extend(value.code+':'+emitter.rust_type(value.kind)for value in positional)
         parameters.extend(value.code+':'+emitter.rust_type(value.kind)for _,value in keywords)
         record.helper='fn class_atexit_invoke_'+str(record.index)+'('+','.join(parameters)+')->ClassResult<()>{let _='+result.code+';Ok(())}'
+        record.helper+=self.describer(emitter,record)
         return record.helper
+
+    def describer(self,emitter,record):
+        """The callable's repr for the unraisable report, built in the shutdown plan (a receiver __repr__ may run)."""
+        from .native_classes import Expression,shape,InstanceType
+        from .native_aot_callables import AotFunctionType
+        from .native_bound_methods import BoundMethodTarget
+        from .native_callable_carriers import dispatch
+        from .native_callable_display import emit as builtin_display
+        from .native import _string
+        def describe(target,payload):
+            if isinstance(target,int):
+                source=self.model.callable_cells.plans[target]
+                name=getattr(source,'qualified_name',getattr(source.node,'name','<lambda>'))
+                return 'format!("<function {} at 0x{:x}>",'+_string(name)+',address)'
+            if isinstance(target,BoundMethodTarget):
+                source=self.model.callable_cells.plans[target.definition]
+                name=getattr(source,'qualified_name',source.node.name)
+                receiver=Expression(payload+'.bound.receiver.clone()',InstanceType(target.owner))
+                shown=emitter.show(receiver,record.node,True)
+                return 'format!("<bound method {} of {}>",'+_string(name)+','+shown+')'
+            singleton=AotFunctionType.from_targets((target,))
+            return builtin_display(emitter,Expression(payload,singleton),record.node)
+        kind=shape(record.callback)
+        if kind in STREAM_METHODS:
+            name,stream=STREAM_METHODS[kind]
+            body='format!("<built-in method '+name+' of _io.TextIOWrapper object at 0x{:x}>",address)'
+            return ('fn class_atexit_describe_'+str(record.index)+'(class_scope:ClassScope,callback:&'+emitter.rust_type(kind)+',address:usize)->ClassResult<String>{'
+                    'let _=(&class_scope,callback);Ok('+body+')}')
+        return ('fn class_atexit_describe_'+str(record.index)+'(class_scope:ClassScope,callback:&'+emitter.rust_type(kind)+',address:usize)->ClassResult<String>{'
+                'let _=&class_scope;Ok('+dispatch(emitter,kind,'callback',describe,borrow=True)+')}')
 
     def validate_payload(self,record):
         """Prove real retained layouts, without treating unknown edges as leaves.
@@ -190,6 +227,7 @@ class Registry:
             enter(('function',ordinal),contents)
         def value(kind):
             if isinstance(kind,EmptyType)or kind in {'int','bool','int_bool','none','float','complex','str','bytes','range'}:return
+            if kind in STREAM_METHODS:return
             if isinstance(kind,(ListType,TupleSequenceType)):value(kind.element);return
             if isinstance(kind,TupleType):
                 for child in kind.fields:value(child)
@@ -202,6 +240,18 @@ class Registry:
                 for ordinal in kind.definitions:definition(ordinal)
                 for target in kind.methods:definition(target.definition)
                 for owned in kind._native_owned_kinds:value(owned)
+                return
+            if getattr(kind,'_native_class_iterator',False):
+                # A cursor retains exactly its adapter's owned sources and callbacks.
+                enter(('iterator',kind.index),lambda:[value(owned)for owned in kind._native_owned_kinds])
+                return
+            if getattr(kind,'_native_class_mapping',False):
+                record=kind.record
+                def entries():
+                    value(shape(record.key))
+                    if record.category!='set':value(shape(record.value))
+                    if getattr(record,'default_factory',None)is not None:value(shape(record.default_factory))
+                enter(('mapping',record.index),entries)
                 return
             if isinstance(kind,InstanceType):
                 if kind.name in getattr(self.model,'gc_classes',()):
@@ -249,33 +299,26 @@ class Registry:
             pattern='Self::R'+str(record.index)+'{'+','.join(name for name,kind in fields)+'}'
             calls.append(pattern+'=>class_atexit_invoke_'+str(record.index)+'(scope.clone(),'+','.join('('+name+').clone()'for name,kind in fields)+')')
             kind=shape(record.callback)
-            needs.append('Self::R'+str(record.index)+'{callback,..}=>'+dispatch(emitter,kind,'callback',lambda target,payload:'true'if isinstance(target,int)else'false',borrow=True))
-            def describe(target,payload):
-                if isinstance(target,int):
-                    source=self.model.callable_cells.plans[target]
-                    name=getattr(source,'qualified_name',getattr(source.node,'name','<lambda>'))
-                    return 'format!("<function {} at 0x{:x}>",'+_string(name)+',address)'
-                if isinstance(target,BoundMethodTarget):
-                    source=self.model.callable_cells.plans[target.definition]
-                    name=getattr(source,'qualified_name',source.node.name)
-                    receiver=Expression(payload+'.bound.receiver',InstanceType(target.owner))
-                    shown=emitter.show(receiver,record.node,True)
-                    return 'format!("<bound method {} of {}>",'+_string(name)+','+shown+')'
-                singleton=AotFunctionType.from_targets((target,))
-                return builtin_display(emitter,Expression(payload,singleton),record.node)
-            descriptions.append('Self::R'+str(record.index)+'{callback,..}=>'+dispatch(emitter,kind,'callback',describe,borrow=True))
+            if kind in STREAM_METHODS:needs.append('Self::R'+str(record.index)+'{..}=>true')
+            else:needs.append('Self::R'+str(record.index)+'{callback,..}=>'+dispatch(emitter,kind,'callback',lambda target,payload:'true'if isinstance(target,int)else'false',borrow=True))
+            descriptions.append('Self::R'+str(record.index)+'{callback,..}=>class_atexit_describe_'+str(record.index)+'(scope.clone(),callback,address)')
         equal=[]
         for first in entries:
             for second in entries:
-                expression=comparison(emitter,Expression('left',shape(first.callback)),Expression('right',shape(second.callback)),identity=True)
+                # Each sys.stdout/sys.stderr method read is a new bound-method object.
+                if shape(first.callback)in STREAM_METHODS or shape(second.callback)in STREAM_METHODS:expression='false'
+                else:expression=comparison(emitter,Expression('left',shape(first.callback)),Expression('right',shape(second.callback)),identity=True)
                 equal.append('(Self::R'+str(first.index)+'{callback:left,..},Self::R'+str(second.index)+'{callback:right,..})=>'+expression)
         def match(arms):return 'match self{'+','.join(arms)+'}'if arms else'match *self{}'
         enum='#[derive(Clone)]enum ClassAtexitEntry{'+','.join(variants)+'}'
         methods=('impl ClassAtexitEntry{fn invoke(&self,scope:&ClassScope)->ClassResult<()>{'+match(calls)+'}'
                  'fn needs_identity(&self)->bool{'+match(needs)+'}'
-                 'fn describe(&self,address:usize)->String{'+match(descriptions)+'}'
+                 'fn describe(&self,scope:&ClassScope,address:usize)->ClassResult<String>{'+match(descriptions)+'}'
                  'fn same_callback(&self,other:&Self)->bool{'+('match(self,other){'+','.join(equal)+'}'if equal else'match *self{}')+'}}')
         return enum+methods+RUNTIME
+
+
+STREAM_METHODS={'write_text':('write','stdout'),'flush_text':('flush','stdout'),'write_error':('write','stderr'),'flush_error':('flush','stderr')}
 
 
 class AtexitAdapter:
@@ -323,7 +366,8 @@ fn class_atexit_run(scope:&ClassScope){
     let identity=entries.iter().find_map(|previous|if entries[index].entry.same_callback(&previous.entry){previous.identity.clone()}else{None}).unwrap_or_else(||Rc::new(0_u8));
     address=Rc::as_ptr(&identity)as usize;entries[index].identity=Some(identity);
    }
-   eprintln!("Exception ignored in atexit callback {}:",entries[index].entry.describe(address));
+   // A failing repr drops the header line (format_unraisable writes only the traceback).
+   if let Ok(text)=entries[index].entry.describe(scope,address){eprintln!("Exception ignored in atexit callback {}:",text);}
    class_atexit_sanitize(&mut error);class_exception_render_error(&error);
   }
  }

@@ -2,7 +2,7 @@
 import ast
 from dataclasses import dataclass,field
 
-from .native_types import EMPTY,EmptyType,TupleType,TupleSequenceType,alternatives
+from .native_types import EMPTY,EmptyType,TupleType,TupleSequenceType,alternatives,list_type
 
 
 @dataclass(frozen=True)
@@ -78,7 +78,9 @@ def key_supported(kind):
     from .native_numeric_keys import numeric,common_key
     from .native_unions import union_kind
     if union_kind(kind)and not numeric(kind):
+        from .native_numeric_keys import KeyUnionType
         common=common_key(kind)
+        if isinstance(common,KeyUnionType):return all(key_supported(family)for family in common.families)
         return common is not None and key_supported(common)
     return (numeric(kind)or isinstance(kind,EmptyType)or kind in {'int','bool','int_bool','str','bytes','none'}
         or isinstance(kind,TupleType)and all(key_supported(child)for child in kind.fields)
@@ -100,6 +102,11 @@ def key_compatible(left,right):
         return key_compatible(optional_key(left)or left,optional_key(right)or right)
     left,right=common_key(left),common_key(right)
     if left is None or right is None:return False
+    from .native_numeric_keys import KeyUnionType
+    if isinstance(left,KeyUnionType)or isinstance(right,KeyUnionType):
+        lefts=left.families if isinstance(left,KeyUnionType)else(left,)
+        rights=right.families if isinstance(right,KeyUnionType)else(right,)
+        return any(key_compatible(a,b)for a in lefts for b in rights)
     if isinstance(left,EmptyType)or isinstance(right,EmptyType):return False
     from .native_numeric_keys import numeric
     if numeric(left)and numeric(right):return True
@@ -115,6 +122,8 @@ def canonical_type(kind):
     from .native_numeric_keys import numeric,floating,common_key
     if optional_key(kind)is not None:return 'Option<'+canonical_type(optional_key(kind))+'>'
     kind=common_key(kind)
+    from .native_numeric_keys import KeyUnionType
+    if isinstance(kind,KeyUnionType):return kind.rust
     if numeric(kind)and floating(kind):return 'NativeNumericKey'
     if isinstance(kind,EmptyType):return 'NativeEmpty'
     if kind in {'int','bool','int_bool'}:return 'NativeInt'
@@ -139,14 +148,22 @@ def canonical(emitter,value,*,wanted=None):
         if kind=='none':return 'None'
         return 'Some('+canonical(emitter,value,wanted=target)+')'
     wanted=common_key(kind if wanted is None else wanted)
+    from .native_numeric_keys import KeyUnionType
+    if union_kind(kind)and(isinstance(wanted,KeyUnionType)or not(numeric(wanted)and floating(wanted))):
+        return project(kind,code,lambda child,text:canonical(emitter,Expression('('+text+').clone()',child),wanted=wanted))
+    if isinstance(wanted,KeyUnionType):
+        index=wanted.variant(kind)
+        if isinstance(kind,EmptyType):return 'match '+code+'{}'
+        return wanted.rust+'::V'+str(index)+'('+canonical(emitter,value,wanted=wanted.families[index])+')'
     if numeric(wanted)and floating(wanted):return numeric_canonical(emitter,value)
-    if union_kind(kind):return project(kind,code,lambda child,text:canonical(emitter,Expression('('+text+').clone()',child),wanted=wanted))
     if isinstance(kind,EmptyType):return 'match '+code+'{}'
     if kind in {'int','bool','int_bool'}:return emitter.number(Expression('('+code+').clone()',kind))
     if kind in {'str','bytes'}:return '('+code+').clone()'
     if kind=='none':return '()'
     if isinstance(kind,TupleType)and isinstance(wanted,TupleType):
         return canonical_tuple(canonical(emitter,Expression(f'({code}).{index}.clone()',child),wanted=wanted.fields[index])for index,child in enumerate(kind.fields))
+    if isinstance(kind,TupleType)and isinstance(wanted,TupleSequenceType):
+        return 'vec!['+','.join(canonical(emitter,Expression(f'({code}).{index}.clone()',child),wanted=wanted.element)for index,child in enumerate(kind.fields))+']'
     if isinstance(kind,TupleSequenceType)and isinstance(wanted,TupleSequenceType):
         item=emitter.fresh()
         return '('+code+').iter().map(|'+item+'|'+canonical(emitter,Expression(item+'.clone()',kind.element),wanted=wanted.element)+').collect::<Vec<_>>()'
@@ -172,6 +189,11 @@ def query_canonical(emitter,value,wanted):
         return 'Some('+canonical(emitter,value,wanted=wanted)+')'
     wanted=common_key(wanted)
     if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:query_canonical(emitter,Expression('('+code+').clone()',kind),wanted))
+    from .native_numeric_keys import KeyUnionType
+    if isinstance(wanted,KeyUnionType):
+        index=None if isinstance(value.kind,EmptyType)else wanted.variant(value.kind)
+        if index is None:return 'None::<'+wanted.rust+'>'
+        return '('+query_canonical(emitter,value,wanted.families[index])+').map('+wanted.rust+'::V'+str(index)+')'
     converted=numeric_query(emitter,value,wanted)
     if converted is not None:return converted
     actual=value.kind;result_type=canonical_type(wanted)
@@ -369,7 +391,9 @@ class Mappings:
         if not any(mapping_kind(kind)for kind in kinds):return False
         for kind in kinds:
             if not mapping_kind(kind)or kind.record.category!='dict':raise ClassUnsupported(node)
-            self.contribute_key(kind.record,index,node);self.model.contribute(kind.record.value,value,node)
+            if not list_type(shape(index)):
+                self.contribute_key(kind.record,index,node)
+                self.model.contribute(kind.record.value,value,node)
         self.model.remember(plan,node,value)
         return True
 
@@ -379,6 +403,9 @@ class Mappings:
         getattr(self.model,'mapping_update_calls',{}).pop((plan.index,id(node),None),None)
         getattr(self.model,'mapping_pop_calls',{}).pop((plan.index,id(node),None),None)
         _guard_frozenset_method(node,shape(receiver))
+        from .native_mapping_missing import analyze as analyze_missing
+        missing=analyze_missing(self,plan,node,receiver,arguments,keywords,environment)
+        if missing is not None:return missing
         mutated=self.set_methods.analyze(plan,node,receiver,arguments,keywords,environment)
         if mutated is not None:return mutated
         from .native_set_algebra import analyze_method as set_algebra_method
@@ -433,7 +460,8 @@ class Mappings:
         if name=='add'and len(arguments)==1:
             for kind in kinds:
                 if not mapping_kind(kind)or kind.record.category!='set':raise ClassUnsupported(node)
-                self.contribute_key(kind.record,arguments[0],node)
+                if not list_type(shape(arguments[0])):
+                    self.contribute_key(kind.record,arguments[0],node)
             return self.model.cell(plan,node,'none')
         if name in {'remove','discard'}and len(arguments)==1:
             for kind in kinds:
@@ -565,9 +593,17 @@ class Mappings:
         from .native_classes import Expression
         from .native_unions import project,union_kind
         if union_kind(owner.kind):return project(owner.kind,owner.code,lambda kind,code:'{'+self.emit_store(emitter,node,Expression('('+code+').clone()',kind),key,value)+'}')+';'
+        if list_type(key.kind):
+            from .native import _string
+            purpose = 'dict key' if owner.kind.record.category == 'dict' else 'set element'
+            message = _string(f"TypeError: cannot use 'list' as a {purpose} (unhashable type: 'list')")
+            return emitter.at(f'Err::<(),String>({message}.to_owned())',node)+';'
         return self._set(emitter,node,owner,key,value)
 
     def emit_method(self,emitter,node):
+        from .native_mapping_missing import emit as emit_missing
+        missing=emit_missing(emitter,node)
+        if missing is not None:return missing
         from .native_set_algebra import emit_method as set_algebra_method
         algebra=set_algebra_method(emitter,node)
         if algebra is not None:return algebra
@@ -591,6 +627,10 @@ class Mappings:
         for argument in normalize_call(node).evaluation_order:
             before,value=emitter.capture(emitter.expression(argument.expression));setup+=before;arguments.append(value)
         wanted=emitter.kind(node);name=node.func.attr
+        failure=getattr(emitter.model,'view_binding_errors',{}).get((emitter.plan.index,id(node)))
+        if failure is not None:
+            from .native import _string
+            return Expression('{'+setup+emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+_string(failure)+'.to_owned())',node)+'}',wanted)
         if getattr(wanted,'_native_mapping_view',False):code=self.views.emit(emitter,node,owner,wanted)
         elif name=='copy':
             record=wanted.record;record.emitted=True

@@ -254,7 +254,10 @@ def analyze_values(model,node,name,values,factory,*,plan=None):
             return RandomCall(result_list(model,plan,node,values['population'],union_type(*elements),factory))
         elif name=='shuffle':
             kind=shape(values['x'])
-            if kind is not None and not isinstance(kind,ListType)and not array_kind(kind):
+            from .native_types import TupleType,TupleSequenceType
+            def shufflable(part):
+                return isinstance(part,(ListType,TupleType,TupleSequenceType))or part in {'str','bytes'}or array_kind(part)
+            if kind is not None and not all(shufflable(part)for part in alternatives(kind)or(kind,)):
                 raise ClassUnsupported(node,'random.shuffle() needs ordered mutable item access for this receiver; native standard lists and numeric arrays are implemented, but user/immutable sequence shuffle protocols are not',types=(('sequence',kind),),proof='native random mutable shuffle sequence')
         return RandomCall(factory('float'if name in {'random','uniform','gauss','expovariate'}else'int'if name in {'getrandbits','randrange','randint'}else'none'))
 
@@ -551,8 +554,18 @@ def shuffle_value(emitter,node,value,stream):
     from .native_arrays import ArrayType
     from .native_unions import union_kind,project
     if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:shuffle_value(emitter,node,Expression(code,kind),stream))
+    from .native_types import TupleType,TupleSequenceType
     if isinstance(value.kind,ListType):target=value.code
     elif isinstance(value.kind,ArrayType):target=value.code+'.0'
+    elif isinstance(value.kind,(TupleType,TupleSequenceType))or value.kind in {'str','bytes'}:
+        # Random.shuffle draws randbelow(len) for the last index, then the item assignment fails;
+        # shorter sequences run no iteration.
+        if isinstance(value.kind,TupleType):length=str(len(value.kind.fields))+'_usize'
+        elif value.kind=='str'and emitter.model.string_mode!='ascii':length='('+value.code+').codepoint_len()'
+        else:length='('+value.code+').len()'
+        name='tuple'if isinstance(value.kind,(TupleType,TupleSequenceType))else value.kind
+        emitter.model.native_random_immutable_shuffle=True
+        return emitter.at('class_random_shuffle_immutable('+stream+','+length+',"'+name+'")',node)
     else:raise ClassUnsupported(node,'random.shuffle() receiver storage is not a native mutable sequence',proof='native random shuffle storage')
     return emitter.at('class_random_shuffle('+stream+',&mut *('+target+').borrow_mut())',node)
 

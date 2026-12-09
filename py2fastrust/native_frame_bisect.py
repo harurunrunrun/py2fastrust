@@ -50,7 +50,13 @@ class BisectAdapter:
         result=factory('none'if mutating else'int')
         try:binding=SIGNATURE.plan(call_arguments)
         except CallBindingError as error:
-            raise ClassUnsupported(node,'bisect argument binding needs its captured C-API TypeError adapter: '+str(error),proof='bisection signature error transport')from None
+            message=_binding_error(identity.name,len(arguments),[name for name,_ in keywords])
+            if message is None:
+                raise ClassUnsupported(node,'bisect argument binding needs its captured C-API TypeError adapter: '+str(error),proof='bisection signature error transport')from None
+            from .native_types import EMPTY
+            site=BisectCall(factory(EMPTY),None);site.error=message
+            _sites(model)[(plan.index,id(node),identity.name)]=site
+            return site
         values=iter(arguments+[value for _,value in keywords])
         bound=binding.capture(lambda expression,parameter:next(values),defaults={'lo':Cell('int'),'hi':Cell('none'),'key':Cell('none')}).by_name
         sealed={'int','bool','int_bool','none','float','str','bytes','list','tuple','tuple_sequence','range','function','dict','set','dict_view','iterator','globals_dict'}
@@ -97,6 +103,8 @@ class BisectAdapter:
         from .native import _string
         mutating=identity.name.startswith('insort');right=not identity.name.endswith('_left')
         wanted=shape(record.result)
+        if getattr(record,'error',None):
+            return Expression(emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+_string(record.error)+'.to_owned())',node),wanted)
         source=iter(arguments+[value for _,value in keywords])
         bound=record.binding.capture(lambda expression,parameter:next(source),defaults={'lo':Expression(emitter.literal(0),'int',0),'hi':Expression('()','none'),'key':Expression('()','none')}).by_name
         def index(value,parameter):
@@ -225,3 +233,15 @@ def runtime(model):
     if not getattr(model,'native_frame_bisect',False):return ''
     from .native_bisect import helpers
     return helpers({'i64':64,'i128':128,'bigint':0}[model.integer],checked=True)
+
+
+def _binding_error(name,count,names):
+    """The converting CPython's _bisect argument-clinic TypeError for this call shape, or None."""
+    import bisect
+    try:
+        getattr(bisect,name)(*([None]*count),**{key:None for key in names})
+    except TypeError as error:
+        return 'TypeError: '+str(error)
+    except Exception:
+        return None
+    return None

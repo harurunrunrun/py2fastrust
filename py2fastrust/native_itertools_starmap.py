@@ -1,4 +1,4 @@
-"""Lazy tuple/list argument rows use compiled callable binding protocols."""
+"""Lazy iterable argument rows use compiled callable binding protocols."""
 from .native_types import EMPTY,EmptyType,ListType,TupleType,TupleSequenceType,kind_tag
 
 
@@ -36,10 +36,11 @@ def emit(emitter,node,call,positional,keywords):
 def row_protocol(kind,node):
     from .native_classes import ClassUnsupported,domain
     if isinstance(kind,TupleType):return 'fixed'
-    if isinstance(kind,(ListType,TupleSequenceType)):return 'expanded'
-    if domain(kind)in{'int','bool','int_bool','float','complex','none','function'}:return 'noniterable'
+    tag=domain(kind)
+    if isinstance(kind,(ListType,TupleSequenceType)) or tag in {'range','str','bytes'}:return 'expanded'
+    if tag in {'int','bool','int_bool','float','complex','none','function'}:return 'noniterable'
     raise ClassUnsupported(node,
-        'itertools.starmap row needs its original iterable-to-argument-tuple conversion, including acquisition and length/error behavior; that row protocol is not implemented beyond builtin tuple/list storage',
+        'itertools.starmap cannot convert this row into an argument tuple: its iterator acquisition and consumption are not implemented for argument expansion',
         types=(('row',kind),),proof='starmap row argument expansion protocol')
 
 

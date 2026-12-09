@@ -1,6 +1,7 @@
-"""Captured str/bytes replacement with checked sizes and linear byte matching."""
+"""Captured str, bytes and bytearray replacement with checked sizes."""
 from dataclasses import dataclass
 from .call_semantics import FunctionSignature
+from .native_bytearray import BYTEARRAY
 from .native_types import alternatives
 
 SIGNATURE=FunctionSignature.declaration(('old','new','count'),positional_only=('old','new'),default_names=('count',))
@@ -31,7 +32,7 @@ def analyze(model,plan,node,receiver,arguments,keywords):
     from .native_classes import Cell,shape
     if node.func.attr!='replace':return None
     kinds=alternatives(shape(receiver))
-    if not kinds or not all(kind in {'str','bytes'}for kind in kinds):return None
+    if not kinds or not all(kind in {'str','bytes',BYTEARRAY}for kind in kinds):return None
     _sites(model)[(plan.index,id(node))]=ReplaceSite(receiver)
     result=model.cell(plan,node)
     for kind in kinds:model.contribute(result,Cell(kind),node)
@@ -39,6 +40,10 @@ def analyze(model,plan,node,receiver,arguments,keywords):
 
 
 def bind(kind,arguments,keywords,default):
+    if kind==BYTEARRAY:
+        if keywords:return None,'TypeError: bytearray.replace() takes no keyword arguments'
+        if len(arguments)<2:return None,f'TypeError: replace expected at least 2 arguments, got {len(arguments)}'
+        if len(arguments)>3:return None,f'TypeError: replace expected at most 3 arguments, got {len(arguments)}'
     if kind=='bytes'and keywords:return None,'TypeError: bytes.replace() takes no keyword arguments'
     total=len(arguments)+len(keywords)
     # _PyArg_UnpackKeywords: the total count first, then the required positionals.
@@ -72,9 +77,10 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
     def owner_branch(kind,text):
         bound,error=bind(kind,arguments,list(keywords.items()),Expression(emitter.literal(-1),'int',-1))
         if error:return _error(emitter,node,wanted,'"'+error+'".to_owned()').code
+        argument_kind = 'str' if kind == 'str' else 'bytes'
         def old_branch(old_kind,old):
             def invalid(value,position):
-                if kind=='bytes'and domain(value.kind)=='object':
+                if argument_kind=='bytes'and domain(value.kind)=='object':
                     raise ClassUnsupported(node,'this replace argument needs a user bytes-buffer protocol; the native adapter accepts captured builtin bytes',types=(('argument '+str(position),value.kind),),proof='replace builtin buffer representation')
                 if kind=='str':
                     typename='"None"'if value.kind=='none'else _type_name(emitter,value,node)
@@ -84,20 +90,25 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
             from .native_class_text_search import buffer_needle
             prefix=''
             # bytes.replace takes any buffer for both operands (raw bytes of bytearray/array).
-            raw=buffer_needle(old_kind,old)if kind=='bytes'else None
+            raw=buffer_needle(old_kind,old)if argument_kind=='bytes'else None
             if raw is not None:
                 held=emitter.fresh();prefix='let '+held+':Vec<u8>='+raw+';';old=held;old_kind='bytes'
-            if old_kind!=kind:return invalid(Expression(old,old_kind),1)
+            if old_kind!=argument_kind:return invalid(Expression(old,old_kind),1)
             def new_branch(new_kind,new):
                 setup=prefix
-                raw=buffer_needle(new_kind,new)if kind=='bytes'else None
+                raw=buffer_needle(new_kind,new)if argument_kind=='bytes'else None
                 if raw is not None:
                     held=emitter.fresh();setup+='let '+held+':Vec<u8>='+raw+';';new=held;new_kind='bytes'
-                if new_kind!=kind:return invalid(Expression(new,new_kind),2)
+                if new_kind!=argument_kind:return invalid(Expression(new,new_kind),2)
                 limit=emitter.fresh();before=setup+'let '+limit+'='+count(emitter,node,bound['count'])+';'
                 function='native_frame_text_replace'if kind=='str'else'native_frame_bytes_replace'
-                code=emitter.at(function+'(&('+text+'),&('+old+'),&('+new+'),'+limit+')',node)
+                source = '(' + text + ').0.borrow()' if kind == BYTEARRAY else '(' + text + ')'
+                code=emitter.at(function+'(&'+source+',&('+old+'),&('+new+'),'+limit+')',node)
                 if kind=='str':code='NativeText::from('+code+')'
+                if kind==BYTEARRAY:
+                    replaced=emitter.fresh()
+                    before+='let '+replaced+'='+code+';'
+                    code='ClassByteArray(Rc::new(RefCell::new('+replaced+')))'
                 return '{'+before+emitter.coerce(Expression(code,kind),wanted,node)+'}'
             value=bound['new']
             return project(value.kind,value.code,new_branch)if union_kind(value.kind)else new_branch(value.kind,value.code)

@@ -93,7 +93,7 @@ class CallPlan:
     explicit: frozenset[str]
     defaults: frozenset[str]
 
-    def capture(self,evaluate,*,implicit=(),defaults=None,pack_positional=None):
+    def capture(self,evaluate,*,implicit=(),defaults=None,pack_positional=None,pack_keyword=None):
         if len(implicit)!=self.implicit_count:
             raise CallBindingError("implicit receiver count does not match the call plan")
         values=tuple(evaluate(argument.expression,parameter)
@@ -107,6 +107,10 @@ class CallPlan:
                 if pack_positional is None:raise CallBindingError("variadic positional tuple packing is not registered")
                 members=tuple(values[item.index]if item.kind=="argument"else implicit[item.index]for item in source.items)
                 value=pack_positional(members)
+            elif source.kind=="keyword_pack":
+                if pack_keyword is None:raise CallBindingError("variadic keyword dictionary packing is not registered")
+                members=tuple((name,values[item.index])for name,item in source.items)
+                value=pack_keyword(members)
             else:
                 if source.name not in captured:raise CallBindingError(f"default was not captured at definition: {source.name}")
                 value=captured[source.name]
@@ -126,7 +130,8 @@ class FunctionSignature:
 
     @property
     def parameters(self):
-        return self.positional + ((self.variadic_positional,)if self.variadic_positional else()) + self.keyword_only
+        return (self.positional + ((self.variadic_positional,)if self.variadic_positional else()) + self.keyword_only
+                + ((self.variadic_keyword,)if self.variadic_keyword else()))
 
     @classmethod
     def from_ast(cls,node,*,name_for=None,local_names=(),ordinal=None,definition_scope=None):
@@ -179,27 +184,35 @@ class FunctionSignature:
                        for index,argument in enumerate(arguments.keywords))
         defaults={slot.name:ValueSource("default",name=slot.name)for slot in self.defaults}
         pack=(lambda items:ValueSource("variadic",items=items))if allow_variadic else None
-        binding=self.bind(positional,keywords,defaults,pack_positional=pack)
+        keyword_pack=(lambda items:ValueSource("keyword_pack",items=items))if allow_variadic else None
+        binding=self.bind(positional,keywords,defaults,pack_positional=pack,pack_keyword=keyword_pack)
         parameters=[None]*len(arguments.evaluation_order)
         for name,source in zip(binding.parameters,binding.values):
             if source.kind=="argument":parameters[source.index]=name
             elif source.kind=="variadic":
                 for item in source.items:
                     if item.kind=="argument":parameters[item.index]=name
+            elif source.kind=="keyword_pack":
+                for _,item in source.items:parameters[item.index]=name
         return CallPlan(arguments,binding.parameters,binding.values,tuple(parameters),implicit_count,
                         binding.explicit,binding.defaults)
 
-    def bind(self, positional, keywords=(), defaults=None,*,pack_positional=None):
+    def bind(self, positional, keywords=(), defaults=None,*,pack_positional=None,pack_keyword=None):
         """Bind opaque, already evaluated values; None is an ordinary value."""
-        if self.variadic_keyword or self.variadic_positional and pack_positional is None:
+        if self.variadic_keyword and pack_keyword is None or self.variadic_positional and pack_positional is None:
             raise CallBindingError("variadic signatures require dynamic call lowering")
         if len(positional)>len(self.positional)and not self.variadic_positional:
             raise CallBindingError("too many positional arguments")
         bound=dict(zip(self.positional,positional))
         if self.variadic_positional:
             bound[self.variadic_positional]=pack_positional(tuple(positional[len(self.positional):]))
+        unmatched={}
         for name,value in keywords:
             if name is None:raise CallBindingError("expanded keyword arguments require dynamic call lowering")
+            if self.variadic_keyword and (name in self.positional_only or name not in self.positional and name not in self.keyword_only):
+                if name in unmatched:raise CallBindingError(f"multiple values for argument: {name}")
+                unmatched[name]=value
+                continue
             if name in self.positional_only:raise CallBindingError(f"positional-only argument passed by keyword: {name}")
             if name not in self.parameters or name==self.variadic_positional:raise CallBindingError(f"unexpected keyword argument: {name}")
             if name in bound:raise CallBindingError(f"multiple values for argument: {name}")
@@ -209,9 +222,13 @@ class FunctionSignature:
         declared={value.name for value in self.defaults}
         used=set()
         for name in self.parameters:
+            if name==self.variadic_keyword:continue
             if name not in bound:
                 if name not in declared or name not in captured:
                     raise CallBindingError(f"missing required argument: {name}")
                 bound[name]=captured[name]
                 used.add(name)
+        if self.variadic_keyword:
+            bound[self.variadic_keyword]=pack_keyword(tuple(unmatched.items()))
+            if unmatched:explicit=explicit|{self.variadic_keyword}
         return CallBinding(self.parameters,tuple(bound[name]for name in self.parameters),explicit,frozenset(used))

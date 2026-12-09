@@ -126,7 +126,13 @@ class Views:
         kinds=alternatives(shape(receiver))
         if not kinds or not all(mapping_kind(kind)and kind.record.category=='dict'for kind in kinds):return None
         if arguments or keywords:
-            raise ClassUnsupported(node,'this dictionary view method takes no arguments; its invalid binding must use the builtin method call error protocol',proof='dictionary view method signature')
+            # METH_NOARGS: keywords are rejected first, then the positional count.
+            name=node.func.attr
+            message=('TypeError: dict.'+name+'() takes no keyword arguments'if keywords else
+                     'TypeError: dict.'+name+'() takes no arguments ('+str(len(arguments))+' given)')
+            self.model.__dict__.setdefault('view_binding_errors',{})[(plan.index,id(node))]=message
+            from .native_types import EMPTY
+            return self.model.cell(plan,node,EMPTY)
         key=plan.index,id(node)
         if key not in self.sites:
             self.sites[key]=ViewRecord(len(self.records),node,plan,node.func.attr,Cell(),Cell());self.records.append(self.sites[key])

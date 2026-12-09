@@ -61,7 +61,7 @@ fn class_exception_message(error:&NativeError)->String{
  __EXIT_MESSAGE_HOOK__
  match &error.payload{Some(payload)=>payload.class_message(),None=>error.message.clone()}
 }
-fn class_exception_is_stop(error:&NativeError)->bool{error.exception_kind==Some(ClassExceptionKind::StopIteration)}
+fn class_exception_is_stop(error:&NativeError)->bool{matches!(error.exception_kind,Some(ClassExceptionKind::StopIteration__STOP_SUBCLASSES__))}
 fn class_exception_stop_iteration<T>(line:usize,function:__LOCATION__,origin_visible:bool)->ClassResult<T>{
  let mut error=native_error("StopIteration".to_owned(),line,function);
  error.exception_kind=Some(ClassExceptionKind::StopIteration);error.origin_visible=origin_visible;Err(error)
@@ -141,6 +141,11 @@ fn class_exception_render_inner(error:&NativeError,seen:&mut std::collections::H
     exit_hook='if let Some(message)=exit_context_message(error){return message;}'if getattr(model,'native_exit_used',False)else''
     users=''.join(','+kind.rust_name for kind in sorted(getattr(model,'user_exceptions',{}).values(),key=lambda kind:kind.ordinal))
     helpers=helpers.replace('__USER_EXCEPTION_KINDS__',users)
+    # Source subclasses of StopIteration end iterations and trigger PEP 479 like the base.
+    from .native_exception_values import exception_subclass
+    stops=''.join('|ClassExceptionKind::'+kind.rust_name for kind in sorted(getattr(model,'user_exceptions',{}).values(),key=lambda kind:kind.ordinal)
+                  if exception_subclass(kind,'StopIteration'))
+    helpers=helpers.replace('__STOP_SUBCLASSES__',stops)
     from .native_exception_values import PARENTS
     helpers=helpers.replace('__BUILTIN_EXCEPTION_KINDS__',','.join(PARENTS))
     return source+helpers.replace('__LOCATION__',location).replace('__FRAMES__',frames).replace('__EXIT_MESSAGE_HOOK__',exit_hook)

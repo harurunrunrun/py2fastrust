@@ -10,7 +10,9 @@ capturing or-patterns remain positioned diagnostics.
 `sum()` over int, bool and float items follows CPython 3.14.4: integers
 accumulate exactly until the first float, after which a Neumaier compensated
 sum adds floats and converted integers, so `sum([1.0, 1e-17, -1.0])` is
-`1e-17`. An empty iterable returns the int start.
+`1e-17`. Float starts are supported for retained iterators and generators. An
+empty iterable preserves the start value and, for exact floats, produces a
+new float as CPython does.
 With a list start, such as `sum(rows, [])`, each list or tuple item is added
 with list `+` into a new list; an empty iterable returns the start object
 itself, and scalar items raise CPython's concatenation `TypeError`.
@@ -80,7 +82,8 @@ The `string` module's text constants (`ascii_lowercase`, `ascii_uppercase`,
 Chained assignments with item or attribute targets, such as `p[0] = p[1] = False`,
 evaluate the value once and assign it to each target from left to right.
 
-`tuple.count(x)` and one-argument `tuple.index(x)` compare items in order with `==`.
+`tuple.count(x)` and `tuple.index(x[, start[, stop]])` compare items in order
+with `==`, respecting the search bounds and reporting the original index.
 
 `x in deque` and `x not in deque` compare items in order with builtin equality.
 
@@ -88,8 +91,10 @@ Reading a global name that no statement binds and that is not a builtin raises
 CPython's `NameError` (with its traceback) when the read executes.
 
 `copy.copy` and `copy.deepcopy` handle builtin lists, tuples and immutable
-scalars; deep copies keep CPython's identity memo, so a list reached twice stays
-shared in the copy. Other containers and objects remain positioned diagnostics.
+scalars. Deep copies keep CPython's identity memo, so a list reached twice stays
+shared in the copy. Shallow copies of forward list iterators share the list with
+an independent position. Shallow `zip` copies share their input cursors and
+preserve the strict flag.
 
 `@dataclass` classes are ordinary native instances whose `__init__`, `__eq__`
 and `__repr__` follow the decorator's generated methods; `__hash__` is None, so
@@ -109,7 +114,9 @@ CPython's hashes (`hash(None)` is constant), so set iteration order matches.
 the same Mersenne Twister stream; a zero rate raises `ZeroDivisionError`.
 
 `dict.fromkeys(iterable[, value])` inserts keys in iteration order, each mapped
-to the same value object.
+to the same value object. Calls through an instance and saved method references
+retain the factory's builtin type. Direct calls also accept fixed tuple
+expansion and raise catchable argument errors.
 
 `str.splitlines([keepends])` uses CPython's line boundaries (including `\r\n`,
 `\v`, `\f`, `\x1c`-`\x1e`, `\x85`, `\u2028`, `\u2029`); `partition` and
@@ -300,14 +307,19 @@ base's function object called with the subclass receiver, an inherited class
 attribute is the base's namespace slot, and special data names stay per class.
 Zero-argument `super()` in plain methods binds the next class's method to the
 receiver (`super().__init__()` without arguments reaches `object`).
-`isinstance` and its branch narrowing match subclass instances. Writing or
-deleting an inherited class attribute through a subclass, `__slots__` in a
-hierarchy, `super()` in nested scopes or static/class methods, and multiple,
+`isinstance` and its branch narrowing match subclass instances. Literal
+`__slots__` accumulate along the static hierarchy. An ancestor with an instance
+dictionary lets its descendants store additional fields. Duplicate, shadowed
+or class-side slot descriptors, writes or deletes of inherited class attributes through a
+subclass, `super()` in nested scopes or static/class methods, and multiple,
 imported or dynamically selected bases remain positioned conversion errors.
 
 `__name__`, `__qualname__` and `__module__` of a source class, read through the
 class or through `type(instance)`, are constants of its class statement unless
 the class body binds that name itself.
+Plain source classes also expose `__doc__`. Their `__bases__` and `__mro__`
+tuples retain the actual class references for the known single-inheritance
+chain, including builtin `object`.
 `__name__` and `__qualname__` of source functions and lambdas are the compiler's
 names of their definitions (including `<locals>` and class prefixes); writing
 them, and reading them through bound methods, remain positioned diagnostics.
@@ -481,9 +493,11 @@ Canonical `array.array` with a literal numeric typecode uses target C-width
 `Vec<T>` storage behind a shared handle. Numeric construction, raw native-endian
 bytes, indexed reads/stores, forward/reverse cursors, slice reads, repetition,
 concatenation and the implemented mutation/conversion methods retain sharing
-and checked conversions. Supported codes are `bBhHiIlLqQfd`; `u`/`w`, varying
-typecodes, slice writes/deletion, buffer exports and unlisted object conversion
-protocols remain specific diagnostics.
+and checked conversions. Supported codes are `bBhHiIlLqQfd` and `w` (Py_UCS4
+storage read as one-character strings, with str initializers, `tounicode`,
+`fromunicode` and the `chr()`/UTF-32 errors of invalid code points); the
+deprecated `u`, varying typecodes, slice writes/deletion, buffer exports and
+unlisted object conversion protocols remain specific diagnostics.
 
 Known failing builtin subscripts have no normal result in native flow analysis.
 Eager tuple construction and ordinary assignment retain the original evaluated
@@ -858,7 +872,9 @@ Builtin `str` predicates support `isupper`, `islower`, `isalpha`, `isalnum`,
 `isascii`, `isdecimal`, `isdigit`, `isnumeric`, `isspace`, `istitle`, and
 `isidentifier`. Builtin `bytes` supports its corresponding ASCII predicates
 (`isupper`, `islower`, `isalpha`, `isalnum`, `isascii`, `isdigit`, `isspace`, and
-`istitle`). Methods use the shared receiver-first call plan and reject arguments.
+`istitle`). Bound methods retain their original receiver and the class
+descriptors can be called with an explicit receiver. Extra arguments or
+unsupported keywords raise `TypeError` after argument evaluation.
 The ASCII string profile uses direct byte classification; opt-in Unicode uses
 pinned CPython Unicode 16.0 properties, including titlecase and identifier data.
 Byte whitespace retains its distinct ASCII rules. Single-codepoint projections
@@ -1693,7 +1709,7 @@ share the canonical binding and typed captured-argument adapters; mutations of
 the `builtins` namespace also affect subsequent builtin fallback reads, while
 previously saved aliases keep their value. Repeated definition instances,
 callable objects, function
-metadata, variadic keyword packs and general
+metadata and general
 dynamic namespaces still require implementation.
 
 Class-body reads of an already published module function retain its actual
@@ -1724,8 +1740,11 @@ keyword-only parameters and captured bound receivers before entering compiled
 Rust functions. Empty packs use the canonical empty tuple; nonempty calls create
 fresh tuple objects and preserve mutable element aliases. Stored/returned packs,
 ordinary iteration, indexing, unpacking, display, equality and identity use the
-same typed representation. Runtime tuple slicing/ordering and variadic keyword
-packs remain required work.
+same typed representation. Source calls also pack extra explicit keywords into
+a fresh `**kwargs` dictionary in evaluation order, including keys that match
+positional-only parameter names. Invalid source-function bindings raise Python
+`TypeError` before the function body runs. Expanded calls into `**kwargs`
+signatures retain a positioned diagnostic.
 
 Call-site `*iterable` expansion supports typed lists, fixed/runtime tuples,
 ranges, strings, bytes and registered lazy iterators for compiled source
@@ -1970,9 +1989,7 @@ copy thresholds, keyword preallocation and literal allocation history. Canonical
 no-argument dict.clear resets that history without replacing the aliased owner.
 Custom mapping-key protocols, unproved dynamic or cyclic origins, chunked dict
 literal allocations, and reverse dictionary providers retain precise diagnostics.
-Existing unsupported mutation APIs such as dict.fromkeys are
-separate boundaries; a cursor capability does not implement those APIs. Sources
-with no dictionary cursor keep the previous ordered-store helper and generated
+Sources with no dictionary cursor keep the previous ordered-store helper and generated
 list-to-list extension code.
 
 Canonical dict.popitem is supported directly in typed frames and through stored
@@ -2065,6 +2082,24 @@ add CPython's optional spelling suggestions to `NameError` messages.
 
 These follow CPython 3.14 on the class-frame path, with CPython's messages:
 
+- Dictionary item assignment and `set.add` with a proved builtin list key
+  evaluate their operands and raise the unhashable-list `TypeError` before
+  changing the container.
+- `bytearray.replace(old, new[, count])` accepts supported builtin byte
+  buffers and returns a new mutable buffer, including when no bytes change.
+- The bundled key-free `SortedList` supports addition and repetition,
+  including reflected forms. Augmented assignment updates the original
+  object, so existing aliases observe the change.
+- Ordinary `staticmethod` and `classmethod` members can be shadowed on an
+  instance. Reads use its stored value before binding the class descriptor.
+- `float.from_number()` and `complex.from_number()` accept builtin numbers and
+  dispatch to supported source numeric slots. Text and bytes raise `TypeError`.
+- Source subclasses can add literal `__slots__` or retain an instance
+  dictionary while reading and writing their inherited slots.
+- Reading `property.fget`, `fset` or `fdel` returns the stored callback or `None`.
+  `property.__doc__` returns the explicit value or the sealed source getter's
+  compiler-normalized docstring.
+
 - `hash()` of int, bool, `None` and tuples of them; `math.sumprod`,
   `math.isclose`, `math.hypot`, `math.dist`, `math.ulp`; `float.is_integer()`,
   `float.as_integer_ratio()`, `float.hex()`, `int.to_bytes()`,
@@ -2083,6 +2118,31 @@ These follow CPython 3.14 on the class-frame path, with CPython's messages:
 - Objects: direct calls of instances whose class defines `__call__`,
   `copy.copy` through `__copy__`, reflected operators of a right-hand proper
   subclass first.
+- `copy.copy()` supports forward list iterators and `zip` cursors with
+  CPython's respective position and input-sharing semantics.
+- Explicit `list.index` bounds use Python's slice-index conversion. Float,
+  complex, text, bytes, and `None` bounds raise the slice-index `TypeError`.
+- Captured `list.__getitem__` methods retain their list. Supported non-index
+  builtin arguments, including floats, raise the list-index `TypeError`.
+- Direct `__format__()` calls on builtin int, bool, float and str use the
+  existing format engine and preserve the method's argument errors.
+- `tuple.index()` and `deque.index()` accept optional positional start and
+  stop bounds and distinguish invalid bounds from a missing item.
+- Source classes expose `__doc__`, `__bases__` and `__mro__` under static
+  single inheritance.
+- A starred sequence pattern captures fixed tuple slices as fresh mutable
+  lists, including empty slices and slices with mixed element types.
+- Direct and retained `__next__()` methods on native builtin iterators share
+  the same cursor as `next()`, including exhaustion and signature errors.
+- Direct imports of `sys.getrecursionlimit` and `sys.setrecursionlimit`
+  use the same per-process limit as calls through `sys`.
+- Saved deque end operations retain their original queue. `deque.count`,
+  `index`, and `remove` can invoke source equality with CPython's rules for
+  mutation during comparison.
+- Deque construction and reinitialization raise the original `TypeError` for
+  a maxlen instance without `__index__`.
+- Explicit builtin `__divmod__` calls use the receiver's numeric kernel and
+  return `NotImplemented` when the other value does not match the slot.
 - `random.Random`: `triangular`, `randbytes`, `getstate`/`setstate`, and seeds
   from str/bytes (versions 1 and 2) and float.
 - `sum()` follows `builtin_sum_impl` (C long accumulator, compensated floats,
@@ -2108,7 +2168,33 @@ These follow CPython 3.14 on the class-frame path, with CPython's messages:
 - Control flow: a bare `raise` inside an `except` clause re-raises the caught
   exception; `raise X from Y` and `from None` set the cause and suppress the
   context; assertion messages may be source instances; `print(file=obj)`
-  calls the object's `write` (and `flush`) methods.
+  calls the object's `write` (and `flush`) methods. Source exception classes
+  may subclass `StopIteration`; such exceptions end `for` loops over a source
+  `__next__`, and `next(obj[, default])` calls a source `__next__` directly.
+- Keys: complex dictionary/set keys (equal to int/float keys when the
+  imaginary part is zero); keys that mix numbers, str, bytes, `None` and tuples
+  of different lengths; `collections.defaultdict.fromkeys`.
+- Mappings: `del d.default_factory` stores `None`; explicit
+  `Counter.__missing__` and `defaultdict.__missing__` calls.
+- Lists: `count`, `index`, `remove`, `in` and `==`/`!=` call a source `__eq__`
+  over the live list with CPython's identity shortcut and operand order.
+- `atexit`: callbacks may be bound methods of objects with a custom `__repr__`
+  (called only for the error report) or `sys.stdout`/`sys.stderr` methods, and
+  may retain iterators, dicts and sets as arguments. `divmod` of floats keeps
+  float-identity semantics inside float-keyed containers.
+- Numbers: complex `*` and `/` (`_Py_c_prod`/`_Py_c_quot` and the 3.14
+  mixed-mode real/complex rules), `sum()` over complex items and starts and
+  with a `bool` start over floats, `math.prod` with float items or start,
+  BigInt/float `divmod`, `cmath.phase`, `operator.index`.
+- Types: `issubclass` over builtin, exception and single-inheritance source
+  classes; `type()` of map/zip/filter/enumerate and list/tuple/bytes/dict/set
+  iterators; `__module__` of source functions.
+- Truth tests: `all`, `any`, `filter` and a `with` statement's `__exit__`
+  result call a source `__bool__`/`__len__`.
+- Text: `bytes.decode` with literal UTF-8 names and the `strict`, `replace`
+  and `ignore` handlers, positionally or by keyword.
+- Modules: a module that defines `__getattr__` still exports the names it
+  always binds.
 
 ## Retained internal runtime implementation
 
@@ -2314,6 +2400,8 @@ partial consumption, source mutations and callback exhaustion are preserved.
 These adapters compose with `map`, `filter`, `zip`, list/comprehension collectors
 and ordinary loops without materializing intermediate lists. Custom iterator
 protocols and the remaining itertools APIs still need direct adapters.
+Calling `__length_hint__()` on a repeat cursor reads its current shared count,
+or raises `TypeError` if the cursor is unbounded.
 
 `itertools.accumulate` also supports ordinary prefix addition and captured binary
 callbacks, optional initial values, partial consumption and shared payloads.
@@ -3607,8 +3695,7 @@ Custom mapping keys/attribute protocols remain explicit E006. Noniterable and
 custom inner rows whose TypeError needs Python 3.14 exception notes retain a
 specific conversion-protocol diagnostic; this increment does not implement notes.
 Mixed mapping/pair source protocols, stored Counter.update and keyword mapping
-expansion retain their separate boundaries. The separate dict.fromkeys API
-is not implemented by this update capability.
+expansion retain their separate boundaries.
 
 Canonical dict.pop accepts one query key and an optional positional default on
 typed dict, Counter and defaultdict owners. Stored builtin method references
@@ -3673,10 +3760,9 @@ including nested container display and alias reads after partial consumption.
 
 Canonical `itertools.starmap` uses the shared typed source cursor and captured
 callable ABI. Exact builtin/named tuple rows pass their actual fields to the
-compiled callback. Runtime-length builtin list and immutable tuple-sequence
-rows use the common expanded-call signature binder, including defaults,
-variadic arguments and original arity errors. No row length is guessed from
-source spelling or test inputs. The row is acquired and expanded before
+compiled callback. Runtime-length builtin list, immutable tuple-sequence,
+range, str and bytes rows use the common expanded-call signature binder,
+including defaults, variadic arguments and original arity errors. The row is acquired and expanded before
 callback binding; source/callback effects and partially consumed aliases keep
 their original order. Mutable argument handles retain sharing, and callback
 invocations hold no source or row storage borrow. Empty sources never invoke

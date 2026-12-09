@@ -139,7 +139,64 @@ class SourceNextState:
         body='Ok('+result.code+')'
         call=('(||->'+flow+'{'+body+'})()'if body_synchronous(emitter.model,emitter.plan)else'(async{'+body+'}).await')
         # StopIteration from __next__ ends the iteration; other errors propagate.
+        from .native_exception_values import is_stop
+        stop=is_stop(emitter,error)if emitter.model.exceptions.used else error+'.message.split(\':\').next()==Some("StopIteration")'
         code=('{'+setup+before+'let '+outcome+':'+flow+'='+call+';match '+outcome+'{Ok(value)=>Some(value),Err('+error+')=>'
-              'if '+error+'.message.split(\':\').next()==Some("StopIteration"){None}else{return Err('+error+')}}}')
+              'if '+stop+'{None}else{return Err('+error+')}}}')
         return Expression(code,kind)
 
+
+
+def _next_calls(registry):
+    if not hasattr(registry,'source_next_calls'):
+        registry.source_next_calls={}
+        from .native_callback_effects import register
+        register(registry.model,lambda plan,node:any(key[:2]==(plan.index,id(node))for key in registry.source_next_calls))
+    return registry.source_next_calls
+
+
+def analyze_next(registry,plan,node,value,environment):
+    """builtin next() on an instance whose class defines __next__: the __next__ result cell, else None."""
+    from .native_classes import shape,InstanceType
+    from .native_instance_calls import slot_member
+    from .native_aot_callables import analyze_values
+    model=registry.model;kind=shape(value)
+    if not isinstance(kind,InstanceType)or not _next_protocol(model,kind):return None
+    key=plan.index,id(node),kind
+    member=slot_member(model,kind,'__next__',node)
+    callback=analyze_values(model.callable_cells,plan,node,member.function_cell,CallArguments((Argument(node),),()),
+                            [value],[],environment,identity=('source_next_call',kind))
+    _next_calls(registry)[key]=IterationSite(member,callback)
+    return callback.result
+
+
+def emit_next(registry,emitter,node,arguments,wanted):
+    """next(instance[, default]): call __next__; with a default, StopIteration (or a subclass) selects it."""
+    from .native_classes import Expression,shape
+    from .native_module_linking import ClassReferenceType
+    from .native_class_binding_contexts import CapturedClassContext
+    from .native_aot_callables import emit_values
+    from .native_class_calls import body_synchronous
+    from .native_exception_values import is_stop
+    site=_next_calls(registry).get((emitter.plan.index,id(node),arguments[0].kind))
+    if site is None:return None
+    kind=shape(site.callback.result)
+    setup,instance=emitter.capture(arguments[0])
+    reference,outcome,error=(emitter.fresh()for _ in range(3))
+    setup+='let '+reference+'={'+instance.code+'.borrow().class_definition.clone()};'
+    context=Expression(reference,ClassReferenceType(site.member.owner.index))
+    before,function=emitter.capture(registry.model.class_namespaces.emit_get(emitter,node,context,site.member))
+    result=emit_values(emitter,node,site.callback,function,[Expression(instance.code+'.clone()',instance.kind)],[],kind,
+                       captured_class_context=CapturedClassContext(site.member,context))
+    flow='ClassResult<'+emitter.rust_type(kind)+'>'
+    body='Ok('+result.code+')'
+    call=('(||->'+flow+'{'+body+'})()'if body_synchronous(emitter.model,emitter.plan)else'(async{'+body+'}).await')
+    value=emitter.fresh()
+    present=emitter.coerce(Expression(value,kind),wanted,node)
+    if len(arguments)==2:
+        stop=is_stop(emitter,error)if emitter.model.exceptions.used else error+'.message.split(\':\').next()==Some("StopIteration")'
+        absent=emitter.coerce(arguments[1],wanted,node)
+        failure='if '+stop+'{'+absent+'}else{return Err('+error+')}'
+    else:failure='return Err('+error+')'
+    code='{'+setup+before+'let '+outcome+':'+flow+'='+call+';match '+outcome+'{Ok('+value+')=>'+present+',Err('+error+')=>'+failure+'}}'
+    return Expression(code,wanted)

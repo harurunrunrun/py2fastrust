@@ -11,7 +11,8 @@ MEMBERS = {'to_bytes': 'int byte conversion', 'from_bytes': 'int byte conversion
            'fma': 'math.fma', 'frexp': 'math.frexp', 'ldexp': 'math.ldexp', 'modf': 'math.modf', 'gamma': 'math.gamma', 'lgamma': 'math.lgamma',
            'is_integer': 'numeric is_integer', 'as_integer_ratio': 'numeric integer ratios',
            'maketrans': 'text translation tables', 'translate': 'text translation tables',
-           'fromhex': 'bytes from hex text', 'expandtabs': 'str.expandtabs'}
+           'fromhex': 'bytes from hex text', 'expandtabs': 'str.expandtabs',
+           'from_number': 'numeric-only constructors'}
 
 
 def _view_names(unit):

@@ -22,6 +22,8 @@ class SelectionCall:
     error:str|None=None
     # Shared with the sort emitter: selection keys use builtin orderings only.
     rich_comparisons:dict=field(default_factory=dict)
+    # functools.cmp_to_key keys: their analyzed comparison callbacks, as for sorted().
+    comparators:dict=field(default_factory=dict)
 
 
 def requires_frames(analysis):
@@ -73,8 +75,13 @@ def analyze(model,plan,node,identity,metadata,positional,keywords,environment,*,
     _sites(model)[(plan.index,id(node),identity.name)]=site
     key_kinds=[kind for kind in alternatives(shape(site.key))if kind!='none']if shape(site.key)is not None else[]
     if key_kinds and not isinstance(shape(element),EmptyType)and shape(element)is not None:
-        callback=model.cell_for_kind(union_type(*key_kinds))
-        site.callback=analyze_values(model.callable_cells,plan,node,callback,CallArguments((Argument(node),),()),[element],[],inside,identity=('heap_selection_key',identity.name))
+        from .native_cmp_keys import CmpKeyType,analyze_comparison
+        ordinary=[kind for kind in key_kinds if not isinstance(kind,CmpKeyType)]
+        for kind in key_kinds:
+            if isinstance(kind,CmpKeyType):site.comparators[kind]=analyze_comparison(model,plan,node,kind,element,inside)
+        if ordinary:
+            callback=model.cell_for_kind(union_type(*ordinary))
+            site.callback=analyze_values(model.callable_cells,plan,node,callback,CallArguments((Argument(node),),()),[element],[],inside,identity=('heap_selection_key',identity.name))
     model.replace_environment(environment,model.join(environment,inside,node,('heap_selection',identity.name)))
     return site
 

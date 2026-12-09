@@ -54,6 +54,10 @@ def domain(kind):
     if getattr(kind,'_native_list_item_method',False):return 'function'
     if getattr(kind,'_native_random_method',False):return 'function'
     if getattr(kind,'_native_list_bound_method',False):return 'function'
+    if getattr(kind,'_native_text_predicate',False):return 'function'
+    if getattr(kind,'_native_iterator_next',False):return 'function'
+    if getattr(kind,'_native_bound_deque_method',False):return 'function'
+    if getattr(kind,'_native_fromkeys_method',False):return 'function'
     if getattr(kind,'_native_bytearray',False):return 'bytearray'
     if getattr(kind,'_native_array',False):return 'array'
     if getattr(kind,'_native_slice_object',False):return 'slice'
@@ -251,6 +255,7 @@ class ClassPlan:
     methods: dict = field(default_factory=dict)
     fields: dict = field(default_factory=dict)
     used: bool = False
+    allocates: bool = False
     body_plan: object = None
     source_unit: object = None
     module_name: str = "__main__"
@@ -565,7 +570,8 @@ class Model:
         if name in owner.methods:
             registry=getattr(self,'class_namespaces',None)
             member=registry.lookup(owner,name)if registry is not None else None
-            if not(writing and member is not None and member.descriptor=='function'and not registry.special_name(name)):
+            if not(writing and member is not None and member.descriptor in {'function','staticmethod','classmethod'}
+                   and not registry.special_name(name)):
                 if writing:
                     raise ClassUnsupported(node,"shadowing this decorated/special method requires its instance descriptor replacement protocol",proof="special instance method replacement")
                 raise ClassUnsupported(node,"reading this method requires its retained bound descriptor adapter",proof="bound receiver lifetime and callable identity")
@@ -580,8 +586,6 @@ class Model:
 
     def function(self, node, owner=None, *, receiver_kind=None):
         name=getattr(node,"name","<lambda>")
-        if node.args.kwarg:
-            raise ClassUnsupported(node,"variadic keyword arguments need dictionary packing and native argument-frame binding; that keyword storage is not implemented on the class path",operation=f"signature of function {name!r}")
         registry=getattr(self,"class_namespaces",None)
         admitted_descriptor=(owner is not None and registry is not None and
                              registry.member(owner,self.unit.name_for(node)).descriptor!="function")
@@ -1277,8 +1281,10 @@ class Model:
     def bind_captured(self,caller,node,callee,argument_cells,keyword_cells,environment):
         """Shared binding for explicit calls and deferred produced arguments."""
         try:
-            from .native_variadic import pack_analysis
-            bound={}if callee.class_body is not None else callee.signature.bind(argument_cells,keyword_cells,callee.default_cells,pack_positional=lambda members:pack_analysis(self,callee,members,node)).by_name
+            from .native_variadic import pack_analysis,pack_keyword_analysis
+            bound={}if callee.class_body is not None else callee.signature.bind(argument_cells,keyword_cells,callee.default_cells,
+                pack_positional=lambda members:pack_analysis(self,callee,members,node),
+                pack_keyword=lambda members:pack_keyword_analysis(self,callee,members,node)).by_name
         except CallBindingError:raise ClassUnsupported(node)from None
         callee=self.specializations.select(callee,bound,create=True)
         self.activate_frame(caller,node,callee,environment)
@@ -1330,12 +1336,18 @@ class Model:
         from .native_hex_methods import analyze_call as analyze_hex_call
         converted=analyze_hex_call(self,plan,node,environment)
         if converted is not None:return converted
+        from .native_from_number import analyze as analyze_from_number
+        converted=analyze_from_number(self,plan,node,environment)
+        if converted is not None:return converted
         from .native_slice_objects import analyze_call as analyze_slice_call
         converted=analyze_slice_call(self,plan,node,environment)
         if converted is not None:return converted
         from .native_itertools_from_iterable import analyze as analyze_from_iterable
         flattened=analyze_from_iterable(self,plan,node,environment)
         if flattened is not None:return self.remember(plan,node,flattened)
+        from .native_iterator_hints import analyze_repeat_method
+        repeat_hint=analyze_repeat_method(self,plan,node,environment)
+        if repeat_hint is not None:return repeat_hint
         expanded=self.expanded_calls.analyze(plan,node,environment)
         if expanded is not None:return expanded
         value=self.callable_cells.analyze(plan,node,environment)
@@ -1398,6 +1410,7 @@ class Model:
                     raise ClassUnsupported(node)
                 owner = self.classes[function.id]
                 owner.used = True
+                owner.allocates = True
                 result = self.cell(plan,node,"object",(owner.node.name,))
                 initializer = owner.methods.get("__init__")
                 if initializer:
@@ -1451,6 +1464,12 @@ class Model:
             from .native_class_text_predicates import analyze as analyze_predicate
             predicate=analyze_predicate(self,plan,node,receiver,arguments,keywords)
             if predicate is not None:return predicate
+            from .native_formatting import analyze_method as analyze_format_method
+            formatted=analyze_format_method(self,plan,node,receiver)
+            if formatted is not None:return formatted
+            from .native_class_divmod import analyze_method as analyze_divmod_method
+            divided=analyze_divmod_method(self,plan,node,receiver,arguments,keywords)
+            if divided is not None:return divided
             from .native_tuple_methods import analyze as analyze_tuple_method
             tuple_method=analyze_tuple_method(self,plan,node,receiver,arguments,keywords)
             if tuple_method is not None:return tuple_method
@@ -1494,6 +1513,8 @@ class Model:
                     if method.name in {"count","index","remove"}:
                         from .native_float_identity import require as require_float_identity
                         require_float_identity(self,plan,node,"sequence_search",receiver)
+                        from .native_list_rich_search import analyze_method as rich_search
+                        rich_search(self,plan,node,method.name,receiver,bound["value"],environment)
                     item=receiver.args[0]
                     if method.name=="append":self.contribute(item,bound["value"],node)
                     elif method.name=="insert"and bound["index"].root().tag in {None,"int","bool","int_bool","union"}:
@@ -1544,9 +1565,13 @@ class Model:
         from .native_slice_objects import analyze_attribute as slice_attribute
         part=slice_attribute(self,plan,node,receiver)
         if part is not None:return part
+        from .native_function_metadata import analyze as function_metadata
+        metadata=function_metadata(self,plan,node,shape(receiver))
+        if metadata is not None:return metadata
         receiver=receiver.root()
-        from .native_properties import metadata_guard
-        metadata_guard(node,shape(receiver))
+        if hasattr(self,'properties'):
+            metadata=self.properties.analyze_metadata(plan,node,receiver)
+            if metadata is not None:return metadata
         from .native_arrays import attribute as array_attribute
         array=array_attribute(self,plan,node,receiver)
         if array is not None:return array
@@ -1568,6 +1593,15 @@ class Model:
         if method is not None:return method
         from .native_list_bound_methods import acquire as acquire_list_bound_method
         method=acquire_list_bound_method(self,plan,node,receiver)
+        if method is not None:return method
+        from .native_class_text_predicates import acquire as acquire_text_predicate
+        method=acquire_text_predicate(self,plan,node,receiver)
+        if method is not None:return method
+        from .native_iterator_methods import acquire as acquire_iterator_next
+        method=acquire_iterator_next(self,plan,node,receiver)
+        if method is not None:return method
+        from .native_dict_fromkeys import acquire as acquire_fromkeys
+        method=acquire_fromkeys(self,plan,node,receiver)
         if method is not None:return method
         default=self.mappings.defaultdicts.attribute(plan,node,receiver,environment)
         if default is not None:return default
@@ -1885,8 +1919,6 @@ class Model:
                 for target in node.targets:
                     if isinstance(target,ast.Subscript):
                         owner=self.expression(plan,target.value,environment)
-                        if getattr(shape(owner),'_native_bytearray',False):
-                            raise ClassUnsupported(target,'bytearray element/slice deletion is not implemented by the native mutable-byte adapter',proof='native bytearray deletion protocol')
                         if getattr(shape(owner),'_native_array',False)and not isinstance(shape(owner),ArrayType):
                             raise ClassUnsupported(target,'array element/slice deletion over differing typecode alternatives needs a per-branch deletion adapter',proof='native array deletion protocol')
                 from .native_annotations import metadata_target
@@ -2045,6 +2077,10 @@ class Emitter:
         if getattr(value,'_native_list_item_method',False):return self.rust_type(value.receiver)
         if getattr(value,'_native_random_method',False):return value.rust
         if getattr(value,'_native_list_bound_method',False):return self.rust_type(value.receiver)
+        if getattr(value,'_native_text_predicate',False):return self.rust_type(value.receiver) if value.bound else '()'
+        if getattr(value,'_native_iterator_next',False):return self.rust_type(value.receiver)
+        if getattr(value,'_native_bound_deque_method',False):return self.rust_type(value.receiver)
+        if getattr(value,'_native_fromkeys_method',False):return '()'
         if getattr(value,'_native_bytearray',False):return value.rust
         if getattr(value,"_native_array",False):return value.rust
         if getattr(value,'_native_slice_object',False):return value.rust
@@ -2273,6 +2309,8 @@ class Emitter:
             return show_item_getter(value.kind)
         if getattr(value.kind,"_native_bound_mapping_method",False):
             raise ClassUnsupported(node,"displaying a captured builtin mapping method requires its receiver address representation; that method display observer is not implemented",types=(("value",value.kind),),proof="builtin mapping method display identity")
+        if any(getattr(value.kind,flag,False)for flag in ('_native_iterator_next','_native_text_predicate','_native_bound_deque_method','_native_fromkeys_method')):
+            raise ClassUnsupported(node,'displaying this captured builtin method needs its original method wrapper or descriptor representation',types=(('value',value.kind),),proof='builtin method display identity')
         from .native_source_display import show as source_show
         source=source_show(self,value,node,representation)
         if source is not None:return source
@@ -2297,7 +2335,8 @@ class Emitter:
             item=self.fresh()
             rendered=self.show(Expression(f"(*{item}).clone()",value.kind.element),node,True)
             from .native_wide_ints import contains as contains_wide
-            if contains_wide(value.kind.element):
+            from .native_arrays import unicode_array
+            if contains_wide(value.kind.element)or unicode_array(value.kind.element):
                 # Wide element text can raise the digit-limit ValueError; a
                 # plain loop propagates it, a mapping closure cannot.
                 parts=self.fresh()
@@ -2324,6 +2363,7 @@ class Emitter:
             return show_callable(self,value,node)
         if tag=="globals_dict":
             raise ClassUnsupported(node,"displaying this globals dictionary needs value lookup and ordered dictionary repr; the live namespace view currently implements binding membership, length and identity",proof="module namespace value/iteration protocol")
+        if tag=="array"and value.kind.code=="w":return self.at(f"class_array_119_text(&({value.code}))",node)
         if tag in {"bytearray","array","int","bool","int_bool","str","bytes","none","object","list","float"}:
             return f"ClassDisplay::class_{'repr' if representation else 'str'}(&({value.code}))"
         raise ClassUnsupported(node)
@@ -2485,6 +2525,18 @@ class Emitter:
             from .native_list_bound_methods import read as read_list_bound_method
             method=read_list_bound_method(self,node,wanted)
             if method is not None:return method
+            from .native_class_text_predicates import read as read_text_predicate
+            method=read_text_predicate(self,node,wanted)
+            if method is not None:return method
+            from .native_iterator_methods import read as read_iterator_next
+            method=read_iterator_next(self,node,wanted)
+            if method is not None:return method
+            from .native_deque_bound_methods import read as read_deque_bound_method
+            method=read_deque_bound_method(self,node,wanted)
+            if method is not None:return method
+            from .native_dict_fromkeys import read as read_fromkeys
+            method=read_fromkeys(self,node,wanted)
+            if method is not None:return method
             from .native_finite_attributes import selected,emit
             if selected(self.model,self.plan,node):
                 before,receiver=self.capture(self.expression(node.value))
@@ -2500,6 +2552,12 @@ class Emitter:
             if domain(wanted) in self.model.INTRINSICS:
                 receiver=self.expression(node.value)
                 return Expression("{let _="+receiver.code+";()}",wanted)
+            from .native_function_metadata import emit as emit_function_metadata
+            metadata=emit_function_metadata(self,node)
+            if metadata is not None:return metadata
+            if hasattr(self.model,'properties'):
+                metadata=self.model.properties.emit_metadata(self,node,wanted)
+                if metadata is not None:return metadata
             receiver = self.expression(node.value)
             from .native_arrays import emit_attribute as array_attribute
             array=array_attribute(self,node,receiver,wanted)
@@ -2711,7 +2769,9 @@ class Emitter:
         from .native_complex_powers import frame as complex_power
         power=complex_power(self,operator,left,right,node,wanted)
         if power is not None:return power
-        from .native_complex import additive as complex_additive
+        from .native_complex import additive as complex_additive,multiplicative as complex_multiplicative
+        value=complex_multiplicative(self,operator,left,right,node,wanted)
+        if value is not None:return value
         value=complex_additive(self,operator,left,right,node,wanted)
         if value is not None:return value
         from .native_float_powers import frame as floating_power
@@ -2978,9 +3038,11 @@ class Emitter:
                 setup.append(before)
                 return value
             try:
-                from .native_variadic import pack_emission
+                from .native_variadic import pack_emission,pack_keyword_emission
                 call_plan=signature.plan(call_arguments,implicit_count=len(arguments),allow_variadic=True)
-                bound=call_plan.capture(argument_value,implicit=arguments,defaults=default_emitter.captured_defaults(callee),pack_positional=lambda members:pack_emission(self,callee,members,node))
+                bound=call_plan.capture(argument_value,implicit=arguments,defaults=default_emitter.captured_defaults(callee),
+                    pack_positional=lambda members:pack_emission(self,callee,members,node),
+                    pack_keyword=lambda members:pack_keyword_emission(self,callee,members,node))
             except CallBindingError:raise ClassUnsupported(node)from None
             from .native_function_cache import cached
             cache_record=cached(self.model,callee)if constructor is None and receiver is None else None
@@ -3059,6 +3121,9 @@ class Emitter:
         if method.name=="sort":
             from .native_class_sorting import emit_method
             return emit_method(self,node)
+        from .native_list_rich_search import emit_method as rich_search
+        searched=rich_search(self,node,method)
+        if searched is not None:return searched
         from .native_sequence_storage import capture_shared
         from .native_sequence_methods import lower
         adapter=self.sequence_adapter(node)
@@ -3119,12 +3184,18 @@ class Emitter:
         return self.encoded("{"+"".join(lines)+f"let {temporary}={result.code};"+exported+temporary+"}",result.kind,self.kind(node),node)
 
     def call(self, node):
+        from .native_from_number import emit as emit_from_number
+        converted=emit_from_number(self,node)
+        if converted is not None:return converted
         from .native_dict_fromkeys import emit as emit_fromkeys
         fromkeys=emit_fromkeys(self,node)
         if fromkeys is not None:return fromkeys
         from .native_itertools_from_iterable import emit as emit_from_iterable
         flattened=emit_from_iterable(self,node)
         if flattened is not None:return flattened
+        from .native_iterator_hints import emit_repeat_method
+        repeat_hint=emit_repeat_method(self,node)
+        if repeat_hint is not None:return repeat_hint
         from .native_text_window_keys import emit_get as emit_window_get
         window=emit_window_get(self,node)
         if window is not None:return window
@@ -3270,11 +3341,17 @@ class Emitter:
             return Expression("{"+"\n".join(setup)+"let class_value="+result.code+";class_value}",wanted,result.constant)
         elif receiver is not None:
             from .native_class_stdio import emit_lines
-            lines=emit_lines(self,node,receiver,wanted)
+            lines=emit_lines(self,node,receiver,wanted,arguments)
             if lines is not None:return Expression("{"+"\n".join(setup)+lines.code+"}",wanted)
             from .native_class_text_predicates import emit as emit_predicate
             predicate=emit_predicate(self,node,receiver,arguments,keywords,wanted)
             if predicate is not None:return Expression("{"+"\n".join(setup)+predicate.code+"}",wanted)
+            from .native_formatting import emit_method as emit_format_method
+            formatted=emit_format_method(self,node,receiver,arguments,keywords,wanted)
+            if formatted is not None:return Expression("{"+"\n".join(setup)+formatted.code+"}",wanted)
+            from .native_class_divmod import emit_method as emit_divmod_method
+            divided=emit_divmod_method(self,node,receiver,arguments,keywords,wanted)
+            if divided is not None:return Expression("{"+"\n".join(setup)+divided.code+"}",wanted)
             from .native_tuple_methods import emit as emit_tuple_method
             tuple_method=emit_tuple_method(self,node,receiver,arguments,wanted)
             if tuple_method is not None:return Expression("{"+"\n".join(setup)+tuple_method.code+"}",wanted)
@@ -4082,6 +4159,8 @@ def _class_layouts(model,emitter):
             shown=(dataclass_display(model,emitter,owner,'self')if dataclass_record(model,owner)is not None else
                    f"format!(\"<{owner.module_name}.{owner.node.name} object at 0x{{:x}}>\",{identity})")
             result.append(f"impl ClassDisplay for ClassHandle_{owner.index}{{fn class_str(&self)->String{{{shown}}}}}")
+        if not owner.allocates:
+            continue
         constructor=owner.methods.get("__init__")
         params=[];args=[]
         from .native_dataclasses import record_of as dataclass_record
@@ -4339,6 +4418,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     pieces.append(item_getter_runtime(model))
     from .native_time_module import runtime as time_runtime
     pieces.append(time_runtime(model))
+    from .native_cmath_module import runtime as cmath_runtime
+    pieces.append(cmath_runtime(model))
     from .native_os_module import runtime as os_runtime
     pieces.append(os_runtime(model))
     from .native_bytes_sequences import runtime as bytes_sequence_runtime
@@ -4357,6 +4438,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
         pieces.append(COMPLEX_RUNTIME)
     from .native_complex_powers import runtime as complex_power_runtime
     pieces.append(complex_power_runtime(model))
+    from .native_complex import multiplicative_runtime as complex_multiplicative_runtime
+    pieces.append(complex_multiplicative_runtime(model))
     from .native_complex_literals import runtime as complex_literal_runtime
     pieces.append(complex_literal_runtime(model))
     if integer=="bigint":
@@ -4383,6 +4466,9 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     if model.sequence_calls or getattr(model,'list_extend_runtime',False)or getattr(model,'list_bound_method_sites',None):
         from .native_typed_lists import HELPERS as sequence_helpers
         pieces.append(sequence_helpers)
+    elif getattr(model,'tuple_index_bounds',False):
+        from .native_list_methods import HELPERS as sequence_bounds
+        pieces.append(_named_helpers(sequence_bounds,{'native_sequence_bound'}))
     from .native_class_globals import runtime as global_runtime
     class_runtime=global_runtime(call_runtime(runtime.joinpath("native_classes.rs").read_text(encoding="utf-8"),model),model,emitters[0])
     if string_mode=="unicode" and not model.string_repr_required:

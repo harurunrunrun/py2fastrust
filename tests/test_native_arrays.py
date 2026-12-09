@@ -210,9 +210,9 @@ for _name in tuple(vars(iterator_tests.IteratorExecutionTests)):
 
 class ArrayGuards(unittest.TestCase):
  def test_unimplemented_array_apis_are_explicit(self):
-  cases=(("from array import array\nprint(array('u','abc'))\n",'Unicode'),
+  # array('I').tounicode() now converts (ValueError at run time; see test_native_unicode_arrays).
+  cases=(("from array import array\nprint(array('u','abc'))\n",'deprecated'),
          ("from array import array\ncode=input()\nprint(array(code))\n",'typecode'),
-         ("from array import array\nrow=array('I')\nprint(row.tounicode())\n",'tounicode'),
          ("from array import array\nrow=array('I',[1])\nrow[:]=array('I',[2])\n",'slice assignment'),
          ("from array import array\nrows=[array('I',[1]),array('H',[1])]\nfor row in rows:del row[0]\n",'deletion'),
          ("from array import array\nrows=[array('I'),array('H')]\nfor row in rows:print(array('I')+row)\n",'alternatives'))

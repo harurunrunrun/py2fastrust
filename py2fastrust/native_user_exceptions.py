@@ -14,7 +14,7 @@ import ast
 
 from .native_exception_values import ExceptionClass, PARENTS
 
-BASES = frozenset({'Exception', 'LookupError', 'IndexError', 'ValueError', 'TypeError', 'RuntimeError'})
+BASES = frozenset({'Exception', 'LookupError', 'IndexError', 'ValueError', 'TypeError', 'RuntimeError', 'StopIteration'})
 
 
 def _empty_body(node):
@@ -35,7 +35,7 @@ def discover(model, unit, node):
     if parent is None:
         if key not in PARENTS:return False
         if key not in BASES:
-            raise ClassUnsupported(base, 'subclassing ' + key + ' needs its special runtime protocol (exception groups, iteration or interpreter control); Exception, LookupError, IndexError, ValueError, TypeError and RuntimeError subclasses are implemented',
+            raise ClassUnsupported(base, 'subclassing ' + key + ' needs its special runtime protocol (exception groups, iteration or interpreter control); Exception, LookupError, IndexError, ValueError, TypeError, RuntimeError and StopIteration subclasses are implemented',
                                    proof='source exception class base')
         parent = ExceptionClass(key)
     if not _empty_body(node):

@@ -1,4 +1,4 @@
-"""copy.copy and copy.deepcopy for builtin lists, tuples and immutable scalars (Lib/copy.py, 3.14).
+"""Typed shallow and deep copies for supported builtin values (Lib/copy.py, 3.14).
 
 Immutable values (int, bool, float, None, str, bytes) are returned as they are.
 copy.copy of a list builds a new list holding the same element objects.
@@ -6,6 +6,8 @@ copy.deepcopy keeps a memo keyed by object identity, as CPython does, so a list
 reached twice inside the copied structure is copied once and stays shared in
 the result, and a self-reference stays a self-reference. Tuples are copied
 field by field. Other containers and objects remain positioned diagnostics.
+Shallow list iterator copies snapshot the position and keep the list handle.
+Shallow zip copies keep the original input iterators and strict flag.
 """
 from .native_types import ListType, TupleType, TupleSequenceType, alternatives
 
@@ -13,12 +15,27 @@ NAMES = frozenset({'copy', 'deepcopy'})
 IMMUTABLE = frozenset({'int', 'bool', 'int_bool', 'float', 'none', 'str', 'bytes'})
 
 
+def _cursor_copy_kind(kind):
+    from .native_class_iterators import iterator_kind
+    from .native_classes import shape
+    if not iterator_kind(kind):
+        return None
+    record = kind.record
+    if record.operation == 'zip':
+        return 'zip'
+    if record.operation == 'source' and isinstance(shape(record.source), ListType):
+        return 'list'
+    return None
+
+
 def _supported(kind, deep):
     from .native_unions import union_kind
     if kind in IMMUTABLE:
         return True
+    if not deep and _cursor_copy_kind(kind) is not None:
+        return True
     if union_kind(kind):
-        return all(part in IMMUTABLE for part in alternatives(kind))
+        return all(part in IMMUTABLE or (not deep and _cursor_copy_kind(part) is not None) for part in alternatives(kind))
     if isinstance(kind, TupleType):
         return all(_supported(field, deep) for field in kind.fields)
     if isinstance(kind, TupleSequenceType):
@@ -46,7 +63,7 @@ class CopyAdapter:
         if mapped is not None:return mapped
         model.contribute(result, arguments[0], node)
         if model.final and kind is not None and not _supported(kind, identity.name == 'deepcopy'):
-            raise ClassUnsupported(node, f'copy.{identity.name}() of this value needs its __reduce_ex__/__deepcopy__ protocol; builtin lists, tuples and immutable scalars are implemented',
+            raise ClassUnsupported(node, f'copy.{identity.name}() of this value needs its __reduce_ex__/__deepcopy__ protocol; this value has no registered copy adapter',
                                    types=(('value', kind),), proof='copy module reduction protocol')
         from types import SimpleNamespace
         return SimpleNamespace(result=result)
@@ -169,6 +186,21 @@ def _list_type(emitter, kind, node):
 
 
 def _shallow(emitter, node, kind, code):
+    from .native_unions import construct, project, union_kind
+    if union_kind(kind) and any(_cursor_copy_kind(part) is not None for part in alternatives(kind)):
+        return project(kind, code, lambda part, value: construct(kind, part, _shallow(emitter, node, part, value)))
+    operation = _cursor_copy_kind(kind)
+    if operation is not None:
+        record = kind.record
+        state = emitter.fresh()
+        if operation == 'list':
+            # listiter.__setstate__ clamps the saved position to the live length.
+            fields = [f'source:{state}.source.clone()',
+                      f'index:{state}.source.as_ref().map_or(0,|list|{state}.index.min(list.borrow().len()))']
+        else:
+            fields = [f'source_{index}:{state}.source_{index}.clone()' for index in range(len(record.input_types))]
+            fields.append(f'strict:{state}.strict')
+        return f'{{let {state}=({code}).borrow();Rc::new(RefCell::new(ClassIteratorState_{record.index}{{' + ','.join(fields) + '}))}'
     if isinstance(kind, ListType):
         _list_type(emitter, kind, node)
         values = emitter.fresh()

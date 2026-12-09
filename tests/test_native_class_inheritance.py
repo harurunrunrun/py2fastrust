@@ -180,7 +180,7 @@ Child().check(5)
         sources = {
             'class A:\n    n = 1\nclass B(A):\n    pass\nB.n = 2\nprint(A.n, B.n)\n': 5,
             'class A:\n    pass\nclass B(A):\n    pass\nA = 3\nprint(B)\n': 3,
-            'class A:\n    __slots__ = ("x",)\nclass B(A):\n    pass\nprint(B())\n': 3,
+            'class A:\n    __slots__ = ("x",)\nclass B(A):\n    __slots__ = ("x",)\nprint(B())\n': 4,
             'class A:\n    def f(self):\n        return 1\nclass B(A):\n    def f(self):\n        g = lambda: super().f()\n        return g()\nprint(B().f())\n': 6,
         }
         for source, line in sources.items():

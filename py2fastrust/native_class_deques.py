@@ -5,7 +5,7 @@ from .call_semantics import FunctionSignature,CallBindingError,normalize_call
 from .native_types import EMPTY,alternatives
 
 CONSTRUCTOR=FunctionSignature.declaration(('iterable','maxlen'),default_names=('iterable','maxlen'))
-METHODS={'append':('value',),'appendleft':('value',),'pop':(),'popleft':(),'clear':(),'copy':(),'extend':('iterable',),'extendleft':('iterable',),'reverse':(),'rotate':('n',),'count':('value',),'index':('value',),'remove':('value',),'insert':('i','x')}
+METHODS={'append':('value',),'appendleft':('value',),'pop':(),'popleft':(),'clear':(),'copy':(),'extend':('iterable',),'extendleft':('iterable',),'reverse':(),'rotate':('n',),'count':('value',),'index':('value','start','stop'),'remove':('value',),'insert':('i','x')}
 
 @dataclass(frozen=True)
 class DequeType:
@@ -40,6 +40,7 @@ class DequeSite:
     name:str
     binding:object=None
     source_type:object=None
+    rich_searches:set=field(default_factory=set)
 
 class Deques:
     def __init__(self,model):
@@ -71,17 +72,25 @@ class Deques:
         from .native_classes import ClassUnsupported
         try:return signature.plan(metadata)
         except CallBindingError as error:raise ClassUnsupported(node,'this deque call needs its C-API signature-error transport: '+str(error),proof='deque captured call binding')from None
+    def _validate_maxlen(self,node,value):
+        from .native_classes import ClassUnsupported,InstanceType,domain,shape
+        from .native_instance_calls import defines_slot
+        builtins={'int','bool','int_bool','none','float','str','bytes','list','tuple','tuple_sequence','range','function'}
+        for kind in alternatives(shape(value)):
+            if kind is None or domain(kind) in builtins:
+                continue
+            if isinstance(kind,InstanceType) and not defines_slot(self.model,kind,'__index__'):
+                continue
+            raise ClassUnsupported(node,'deque maxlen needs this value\'s __index__ protocol; that index conversion adapter is not implemented',types=(('maxlen',kind),),proof='deque maximum length index conversion')
     def construct(self,plan,node,metadata,arguments,keywords,environment,factory):
-        from .native_classes import Cell,shape,ClassUnsupported,domain
+        from .native_classes import Cell,shape
         key=plan.index,id(node)
         if key not in self.allocations:
             record=DequeRecord(len(self.records),node,plan,Cell());self.allocations[key]=record;self.records.append(record)
         record=self.allocations[key];binding=self._binding(node,CONSTRUCTOR,metadata)
         values=iter(arguments+[value for _,value in keywords])
         bound=binding.capture(lambda expression,parameter:next(values),defaults={'iterable':None,'maxlen':Cell('none')}).by_name
-        for kind in alternatives(shape(bound['maxlen'])):
-            if kind is not None and domain(kind)not in {'int','bool','int_bool','none','float','str','bytes','list','tuple','tuple_sequence','range','function'}:
-                raise ClassUnsupported(node,'deque maxlen needs this value\'s __index__ protocol; that index conversion adapter is not implemented',types=(('maxlen',kind),),proof='deque maximum length index conversion')
+        self._validate_maxlen(node,bound['maxlen'])
         site=DequeSite(Cell(record.kind),'construct',binding)
         source=bound['iterable']
         if source is not None:
@@ -96,6 +105,8 @@ class Deques:
         from .native_classes import Cell,shape,ClassUnsupported
         kinds=alternatives(shape(receiver))
         if not kinds or not all(isinstance(kind,DequeType)for kind in kinds):return None
+        from .native_deque_bound_methods import NAMES,acquire
+        if node.attr in NAMES:return acquire(self.model,plan,node,kinds)
         if node.attr!='maxlen':raise ClassUnsupported(node,'deque attribute '+repr(node.attr)+' needs a bound builtin method or deque-specific attribute adapter; only direct supported method calls and readonly maxlen are implemented',proof='stored deque attribute/method protocol')
         return self.model.cell(plan,node,'union',(Cell('int'),Cell('none')))
     def analyze_method(self,plan,node,receiver,arguments,keywords,environment):
@@ -103,16 +114,14 @@ class Deques:
         kinds=alternatives(shape(receiver))
         if not kinds or not all(isinstance(kind,DequeType)for kind in kinds):return None
         name=node.func.attr
-        if name not in METHODS and name!='__init__':raise ClassUnsupported(node,'deque.'+name+' needs its shared deque operation/cursor adapter; this typed frame slice implements append, appendleft, pop, popleft, clear, copy, extend, extendleft, reverse, rotate, count, index (without start/stop), remove and insert',proof='registered deque method protocol')
+        if name not in METHODS and name!='__init__':raise ClassUnsupported(node,'deque.'+name+' needs its shared deque operation/cursor adapter; this typed frame slice implements append, appendleft, pop, popleft, clear, copy, extend, extendleft, reverse, rotate, count, index, remove and insert',proof='registered deque method protocol')
         if name=='__init__':
             # deque_init on an existing deque: new maxlen, cleared contents, then extend.
             binding=self._binding(node,CONSTRUCTOR,normalize_call(node))
             site=DequeSite(receiver,name,binding)
             values=iter(arguments+[value for _,value in keywords])
             bound=binding.capture(lambda expression,parameter:next(values),defaults={'iterable':None,'maxlen':Cell('none')}).by_name
-            for kind in alternatives(shape(bound['maxlen'])):
-                if kind not in {'none','int','bool','int_bool'}:
-                    raise ClassUnsupported(node,'deque maxlen needs this value\'s __index__ protocol; that index conversion adapter is not implemented',types=(('maxlen',kind),),proof='deque maximum length index conversion')
+            self._validate_maxlen(node,bound['maxlen'])
             if bound['iterable']is not None:
                 source=bound['iterable']
                 site.source_type=self.model.iterators.source(plan,node,source,environment=environment)
@@ -120,7 +129,9 @@ class Deques:
                 for kind in kinds:self._contribute(kind.record.element,item,node)
             self.sites[(plan.index,id(node))]=site
             return self.model.cell(plan,node,'none')
-        parameters=METHODS[name];binding=self._binding(node,FunctionSignature.declaration(parameters,positional_only=parameters,default_names=('n',)if name=='rotate'else()),normalize_call(node))
+        parameters=METHODS[name]
+        defaults={'rotate':('n',),'index':('start','stop')}.get(name,())
+        binding=self._binding(node,FunctionSignature.declaration(parameters,positional_only=parameters,default_names=defaults),normalize_call(node))
         site=DequeSite(receiver,name,binding)
         if name in {'extend','extendleft'}:
             source=arguments[0]
@@ -144,10 +155,16 @@ class Deques:
             # deque_count/deque_index/deque_remove compare items with ==; a
             # user __eq__ could mutate the deque during the scan.
             from .native_classes import domain
+            from .native_deque_rich_search import analyze as analyze_rich_search
+            rich=set()
             for kind in kinds:
+                if analyze_rich_search(self.model,plan,node,kind,arguments[0],environment):
+                    rich.add(kind)
+                    continue
                 element=shape(kind.record.element)
                 if element is not None and any(domain(choice)=='object'for choice in alternatives(element)):
                     raise ClassUnsupported(node,'deque.'+name+' over source instances needs __eq__ dispatch with the deque mutation check; builtin element values are implemented',types=(('element',element),),proof='deque search equality protocol')
+            site.rich_searches=rich
             # Sequence searches compare with the identity shortcut (a reused NaN matches itself).
             from .native_float_identity import require
             for kind in kinds:require(self.model,plan,node,('scalar_identity','deque_'+name),kind.record.element,arguments[0])
@@ -229,6 +246,22 @@ class Deques:
         owner=emitter.fresh();code='let '+owner+'=Rc::new(RefCell::new(ClassDeque::<'+emitter.rust_type(shape(record.element))+'>::new('+self._maxlen(emitter,node,bound['maxlen'])+')));'
         if bound['iterable']is not None:code+=self._consume(emitter,node,Expression(owner,wanted),bound['iterable'],site)
         return Expression('{'+code+owner+'}',wanted)
+    def emit_end_operation(self,emitter,node,owner,name,arguments):
+        from .native_classes import Expression,shape
+        from .native_deque_bound_methods import APPEND,POP
+        if name in APPEND:
+            item=emitter.coerce(arguments[0],shape(owner.kind.record.element),node)
+            side='front'if name=='appendleft'else'back'
+            return Expression(emitter.at(f'{owner.code}.borrow_mut().push_{side}({item})',node),'none')
+        if name in POP:
+            side='front'if name=='popleft'else'back'
+            code=emitter.at(f'{owner.code}.borrow_mut().pop_{side}().ok_or_else(||"IndexError: pop from an empty deque".to_owned())',node)
+            return Expression(code,shape(owner.kind.record.element))
+        if name=='rotate':
+            amount=self._rotation(emitter,node,arguments[0])if arguments else'1_isize'
+            rotation=emitter.fresh()
+            return Expression(f'{{let {rotation}={amount};{owner.code}.borrow_mut().rotate({rotation})}}','none')
+        return None
     def emit_method(self,emitter,node):
         from .native_classes import Expression,shape
         from .native_unions import project
@@ -250,18 +283,15 @@ class Deques:
                 return '{'+prefix+code+'()}'
             if site.name in {'extend','extendleft'}:
                 return '{'+prefix+self._consume(emitter,node,Expression(owner,kind),arguments[0],site,left=site.name=='extendleft',extending=True)+'()}'
-            if site.name in {'append','appendleft'}:
-                item=emitter.coerce(arguments[0],shape(kind.record.element),node)
-                code=emitter.at(owner+'.borrow_mut().push_'+('front'if site.name=='appendleft'else'back')+'('+item+')',node);raw='none'
-            elif site.name in {'pop','popleft'}:
-                code=emitter.at(owner+'.borrow_mut().pop_'+('front'if site.name=='popleft'else'back')+'().ok_or_else(||"IndexError: pop from an empty deque".to_owned())',node);raw=shape(kind.record.element)
+            end=self.emit_end_operation(emitter,node,Expression(owner,kind),site.name,arguments)
+            if end is not None:code=end.code;raw=end.kind
             elif site.name=='clear':code=owner+'.borrow_mut().clear()';raw='none'
             elif site.name=='reverse':code=owner+'.borrow_mut().reverse()';raw='none'
-            elif site.name=='rotate':
-                amount=self._rotation(emitter,node,arguments[0])if arguments else'1_isize'
-                rotation=emitter.fresh();prefix+='let '+rotation+'='+amount+';'
-                code=owner+'.borrow_mut().rotate('+rotation+')';raw='none'
             elif site.name in {'count','index','remove'}:
+                if kind in site.rich_searches:
+                    from .native_deque_rich_search import emit as emit_rich_search
+                    value=emit_rich_search(emitter,node,kind,owner,site.name,arguments)
+                    return '{'+prefix+emitter.coerce(value,wanted,node)+'}'
                 queue,item,position=emitter.fresh(),emitter.fresh(),emitter.fresh()
                 element=shape(kind.record.element)
                 from .native_float_identity import search_equal
@@ -269,12 +299,20 @@ class Deques:
                 if site.name=='count':
                     code=('{let '+queue+'='+owner+'.borrow();let mut '+position+'=0_usize;for '+item+' in '+queue+'.iter(){if '+test+'{'+position+'+=1;}}class_from_usize('+position+')}')
                     raw='int'
+                elif site.name=='index':
+                    from .native_sequence_methods import _index_bound
+                    adapter=emitter.sequence_adapter(node)
+                    start,stop=emitter.fresh(),emitter.fresh()
+                    start_value=_index_bound(adapter,arguments[1],'0_i128',node)if len(arguments)>1 else'0_i128'
+                    stop_value='Some('+_index_bound(adapter,arguments[2],None,node)+')'if len(arguments)>2 else'None'
+                    prefix+=f'let {start}={start_value};let {stop}={stop_value};'
+                    found=emitter.at(f'native_deque_search(&**{owner}.borrow(),{start},{stop},|{item}|{test})',node)
+                    code='class_from_usize('+found+')';raw='int'
                 else:
-                    missing=emitter.at('Err::<usize,String>("ValueError: deque.'+site.name+'(x): x not in deque".to_owned())',node)
+                    missing=emitter.at('Err::<usize,String>("ValueError: deque.remove(x): x not in deque".to_owned())',node)
                     found=('{let '+queue+'='+owner+'.borrow();let found='+queue+'.iter().position(|'+item+'|'+test+');found}')
                     found_code='match '+found+'{Some(value)=>value,None=>'+missing+'}'
-                    if site.name=='index':code='class_from_usize('+found_code+')';raw='int'
-                    else:code='{let '+position+'='+found_code+';'+owner+'.borrow_mut().remove_at('+position+')}';raw='none'
+                    code='{let '+position+'='+found_code+';'+owner+'.borrow_mut().remove_at('+position+')}';raw='none'
             elif site.name=='insert':
                 index=emitter.fresh();prefix+='let '+index+'='+self._rotation(emitter,node,arguments[0])+';'
                 value=emitter.coerce(arguments[1],shape(kind.record.element),node)

@@ -378,7 +378,7 @@ class ModuleLinker:
             from .native_builtin_namespace_points import require_replacement
             require_replacement(self.model,module,name,node,context)
         hook=self.unit.global_name(module.name,'__getattr__')
-        if hook in self.model.namespace.incoming and name not in {'__name__','__package__','__doc__','__file__'}:
+        if hook in self.model.namespace.incoming and name not in {'__name__','__package__','__doc__','__file__'}and not _always_bound(module,name):
             from .native_classes import ClassUnsupported
             raise ClassUnsupported(node,"this module defines __getattr__; missing-export lookup needs its Python module fallback-call protocol, which is not implemented on the linked native path")
         if module.native_adapter and key not in self.model.namespace.incoming:
@@ -585,4 +585,30 @@ def _streams_unused(unit):
             if isinstance(node,ast.Name)and node.id in {'print','input','help','breakpoint'}:return False
             if isinstance(node,ast.Attribute)and node.attr in {'stdin','stdout','stderr','__stdin__','__stdout__'}and isinstance(node.ctx,ast.Load):return False
             if isinstance(node,ast.ImportFrom)and node.module=='sys'and any(alias.name in {'stdin','stdout','stderr','__stdin__','__stdout__','*'}for alias in node.names):return False
+    return True
+
+
+def _always_bound(module,name):
+    """Whether a completed import of ``module`` always binds ``name``, so module __getattr__ is never consulted.
+
+    The module body binds it with an unconditional top-level statement, nothing
+    deletes it or edits the namespace dynamically, and the module imports no
+    other source module (no import cycle can read it before that statement).
+    """
+    import sys
+    source=getattr(module,'source_unit',None)
+    if source is None or getattr(source,'tree',None)is None:return False
+    tree=source.tree
+    def binds(statement):
+        if isinstance(statement,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):return statement.name==name
+        if isinstance(statement,ast.Assign):return any(isinstance(target,ast.Name)and target.id==name for target in statement.targets)
+        if isinstance(statement,ast.AnnAssign):return statement.value is not None and isinstance(statement.target,ast.Name)and statement.target.id==name
+        return False
+    if not any(binds(statement)for statement in tree.body):return False
+    for node in ast.walk(tree):
+        if isinstance(node,ast.Delete)and any(isinstance(target,ast.Name)and target.id==name for target in node.targets):return False
+        if isinstance(node,ast.Name)and node.id in {'globals','vars','locals','exec','eval','__import__'}:return False
+        if isinstance(node,ast.Attribute)and node.attr in {'__dict__','modules'}:return False
+        if isinstance(node,ast.Import)and any(alias.name.split('.')[0]not in sys.stdlib_module_names for alias in node.names):return False
+        if isinstance(node,ast.ImportFrom)and(node.level or(node.module or'').split('.')[0]not in sys.stdlib_module_names):return False
     return True

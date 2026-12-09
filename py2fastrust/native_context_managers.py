@@ -124,7 +124,11 @@ class ContextManagers:
                 from .native_classes import ClassUnsupported
                 raise ClassUnsupported(item.context_expr,'the context manager __exit__ result is unresolved, so its exception-suppression behavior has no native control-flow representation',proof='resolved context-manager exit result')
             if exit_kind=='none':return effect if normal is not None else None
-            continuation=self.model.join(normal,entry,node,'with_exception_suppression')
+            # An exceptional exit tests the __exit__ result's truth (a source __bool__/__len__ may run).
+            from .native_source_lengths import analyze_truth
+            suppressed=Environment(entry)
+            analyze_truth(self.model,plan,item.context_expr,record.exit_site.result,suppressed,identity=('context_exit_truth',index))
+            continuation=self.model.join(normal,suppressed,node,'with_exception_suppression')
             # The cleanup call can mutate shared/module bindings on either path.
             self.model.namespace.call_effects(plan,record.exit_member.plan,continuation)
             return continuation
@@ -193,7 +197,7 @@ class ContextManagers:
             dispatch.append('Ok(ClassWithFlow::Break)=>'+_loop_transfer(emitter,False))
             dispatch.append('Ok(ClassWithFlow::Continue)=>'+_loop_transfer(emitter,True))
             from .native_builtin_singletons import has_singleton
-            truth=emitter.truth(Expression(exit_value,exited.kind),item.context_expr)
+            truth=emitter.truth(Expression(exit_value,exited.kind),item.context_expr,identity=('context_exit_truth',index))
             if has_singleton(exited.kind):
                 checked=emitter.fresh()
                 dispatch.append(f'Err(previous)=>{{let {checked}:ClassResult<bool>=(||->ClassResult<bool>{{Ok({truth})}})();match {checked}{{Ok(true)=>(),Ok(false)=>return Err(previous),Err(mut error)=>{{class_with_attach_context(&mut error,previous);return Err(error);}}}}}}')

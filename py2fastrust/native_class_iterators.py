@@ -95,6 +95,7 @@ class Iterators:
         self.model=model
         self.records=[]
         self.sites={}
+        self.repeat_hint_calls=set()
 
     def owns(self,kind):
         return iterator_kind(kind)and 0<=kind.index<len(self.records)and self.records[kind.index]is kind.record
@@ -304,6 +305,11 @@ class Iterators:
             self.demand(plan,node,Cell(record.input_type),environment,active+(record.index,))
             callback=record.callback
             from .native_types import alternatives
+            from .native_source_lengths import analyze_truth
+            # filter tests the item (None predicate) or the predicate result; a source __bool__/__len__ may run.
+            truth=('filter_truth',record.index)
+            if not isinstance(shape(record.element),EmptyType)and any(branch=="none"for branch in alternatives(shape(callback))):
+                analyze_truth(self.model,plan,node,record.element,environment,identity=truth)
             if not isinstance(shape(record.element),EmptyType)and any(branch!="none"for branch in alternatives(shape(callback))):
                 from .native_aot_callables import analyze_values
                 metadata=CallArguments((Argument(record.node),),())
@@ -311,6 +317,7 @@ class Iterators:
                 site=analyze_values(self.model.callable_cells,plan,node,callback,metadata,
                     [record.element],[],inside,identity=("iterator_callback",record.index))
                 record.demands[(plan.index,id(node))]=site
+                analyze_truth(self.model,plan,node,site.result,inside,identity=truth)
                 self.model.replace_environment(environment,self.model.join(environment,inside,node,"iterator_callback"))
         return record.element
 
@@ -610,14 +617,15 @@ class Iterators:
         from .native_classes import Expression,ClassUnsupported,shape
         from .native_unions import project,union_kind
         from .native_aot_callables import emit_values
+        truth=('filter_truth',record.index)
         def branch(kind,code):
-            if kind=="none":return 'Some('+emitter.truth(item,node)+')'
+            if kind=="none":return 'Some('+emitter.truth(item,node,identity=truth)+')'
             site=record.demands.get(demand_key(emitter,node))
             if site is None:raise ClassUnsupported(node,"the deferred predicate has no matching typed demand proof",proof="deferred callable demand site")
             result=emit_values(emitter,node,site,Expression("("+code+").clone()",kind),[Expression(item.code+".clone()",item.kind)],[],shape(site.result))
             temporary=emitter.fresh()
             optional=self._callback_result(emitter,result)
-            return 'match '+optional.code+'{Some('+temporary+')=>Some('+emitter.truth(Expression(temporary,result.kind),node)+'),None=>None}'
+            return 'match '+optional.code+'{Some('+temporary+')=>Some('+emitter.truth(Expression(temporary,result.kind),node,identity=truth)+'),None=>None}'
         if union_kind(callback.kind):return project(callback.kind,callback.code,branch)
         return branch(callback.kind,callback.code)
 

@@ -26,7 +26,7 @@ the named methods described in
 reader aliases and local imports. This does not establish direct coverage of
 the other `sys` APIs listed in the retained inventory below.
 Linked module references also adapt `sys.setrecursionlimit` and
-`sys.getrecursionlimit`, including saved references. Replacing the standard
+`sys.getrecursionlimit`, including saved references and direct imports. Replacing the standard
 stream objects requires an unimplemented stream-object protocol and is rejected.
 
 Canonical `sys.set_int_max_str_digits(maxdigits)` and
@@ -186,9 +186,11 @@ Canonical `array.array` with a literal numeric typecode uses target C-width
 `Vec<T>` storage behind a shared handle. Numeric construction, raw native-endian
 bytes, indexed reads/stores, forward/reverse cursors, slice reads, repetition,
 concatenation and the implemented mutation/conversion methods retain sharing
-and checked conversions. Supported codes are `bBhHiIlLqQfd`; `u`/`w`, varying
-typecodes, slice writes/deletion, buffer exports and unlisted object conversion
-protocols remain specific diagnostics.
+and checked conversions. Supported codes are `bBhHiIlLqQfd` and `w` (Py_UCS4
+storage read as one-character strings, with str initializers, `tounicode`,
+`fromunicode` and the `chr()`/UTF-32 errors of invalid code points); the
+deprecated `u`, varying typecodes, slice writes/deletion, buffer exports and
+unlisted object conversion protocols remain specific diagnostics.
 
 Known failing builtin subscripts have no normal result in native flow analysis.
 Eager tuple construction and ordinary assignment retain the original evaluated
@@ -311,14 +313,50 @@ base's function object called with the subclass receiver, an inherited class
 attribute is the base's namespace slot, and special data names stay per class.
 Zero-argument `super()` in plain methods binds the next class's method to the
 receiver (`super().__init__()` without arguments reaches `object`).
-`isinstance` and its branch narrowing match subclass instances. Writing or
-deleting an inherited class attribute through a subclass, `__slots__` in a
-hierarchy, `super()` in nested scopes or static/class methods, and multiple,
-imported or dynamically selected bases remain positioned conversion errors.
+`isinstance` and its branch narrowing match subclass instances. Literal
+`__slots__` can extend inherited instance storage. Subclasses that inherit an
+instance dictionary can store additional attributes. Duplicate, shadowed or
+class-side slot descriptors, writes or deletes of inherited class attributes through a subclass,
+`super()` in nested scopes or static/class methods, and multiple, imported or
+dynamically selected bases remain positioned conversion errors.
+
+Property descriptors expose their stored `fget`, `fset`, and `fdel` values.
+`__doc__` exposes the explicit constructor value or the original docstring of
+a sealed source getter. Metadata writes and descriptor update methods remain
+positioned conversion errors.
+
+`copy.copy()` creates a separate position for a forward list iterator and
+keeps its list shared. A shallow `zip` copy shares the input iterators and
+retains strict mode.
+Direct and saved builtin iterator `__next__` methods advance the same cursor as
+`next()` and raise `StopIteration` on exhaustion.
+
+Builtin `str` and `bytes` classification predicates can be retained as bound
+methods or called as class descriptors. Invalid arguments raise `TypeError` in
+Python evaluation order. `list.index` accepts integral explicit bounds and
+raises the slice-index `TypeError` for float, complex, str, bytes, and `None`.
+Saved `list.__getitem__` methods retain their list and report invalid builtin
+indices, including floats, at the call site. Builtin int, bool, float and str
+also support explicit `__format__(spec)` calls.
+`tuple.index` and `deque.index` accept optional positional start and stop
+bounds, including negative bounds.
+Deque `append`, `appendleft`, `pop`, `popleft`, and `rotate` can be saved as
+bound methods. Deque `count`, `index`, and `remove` support source equality and
+detect structural mutation during comparison.
+Deque maxlen rejects source instances without `__index__` with a catchable
+`TypeError`. Explicit integer and float `__divmod__` calls use the builtin
+slot, including `NotImplemented` for operands outside that slot.
+`dict.fromkeys` can be saved or called through an instance. Direct calls
+accept fixed tuple expansion and raise CPython's signature errors at runtime.
+Sequence patterns collect starred fixed tuple slices into mutable lists,
+including empty and mixed-type slices.
 
 `__name__`, `__qualname__` and `__module__` of a source class, read through the
 class or through `type(instance)`, are constants of its class statement unless
 the class body binds that name itself.
+Plain source classes also expose their compiler-normalized `__doc__`, and
+`__bases__` and `__mro__` retain the actual class objects of the known
+single-inheritance chain.
 
 Typed source-class namespaces support ordinary nested classes and scalar/list
 class data, including aliases, rebinding, deletion and instance-field precedence.
@@ -662,8 +700,8 @@ and the other entries in the retained inventory below still need direct adapters
 | `pairwise` | Implemented |
 | `permutations` | Implemented |
 | `product` | Implemented |
-| `repeat` | Implemented |
-| `starmap` | Implemented |
+| `repeat` | Shared cursor, str/repr, direct `__length_hint__()` |
+| `starmap` | Typed callbacks with tuple, list, range, str and bytes argument rows |
 | `takewhile` | Implemented |
 | `tee` | Implemented |
 | `zip_longest` | Implemented |
@@ -698,6 +736,18 @@ remain the retained runtime inventory unless documented on the direct path.
 `functools.singledispatch` and `singledispatchmethod` support class and union-type registrations.
 Integration with ABCs from unsupported modules is limited.
 The special functions in `math` do not always match CPython's `libm` results bit for bit.
+
+Dictionary item assignment and `set.add` raise a catchable `TypeError` for
+builtin list keys and elements.
+
+`bytearray.replace` accepts bytes, bytearray and supported array buffers and
+returns an independent bytearray.
+
+The bundled key-free `sortedcontainers.SortedList` supports `+`, `*`,
+their reflected forms, and the in-place forms `+=` and `*=`.
+
+An instance can shadow an ordinary `staticmethod` or `classmethod`
+without replacing the class member.
 
 ## collections
 
@@ -907,6 +957,10 @@ digits and whitespace. Bytes retain ASCII-only numeric rules in either mode.
 Invalid input preserves the original text/bytes repr in the error message.
 Custom `__float__` and `__index__` protocols remain positioned diagnostics.
 
+Direct `float.from_number(value)` and `complex.from_number(value)` accept
+builtin numeric values and the typed source `__float__`/`__complex__` hooks.
+They reject strings and byte buffers with `TypeError` without parsing them.
+
 Linked native instances support `isinstance(value, source_class)` through their
 captured class-definition references. Saved class/builtin aliases, finite class
 arguments and nested classinfo tuples preserve short-circuit behavior, including
@@ -954,6 +1008,11 @@ function; saved methods preserve that class after name rebinding. Fixed,
 positional-only, keyword-only and variadic positional signatures, callback
 passing and positional expansion use the shared native call binder. Bound method
 identity and equality follow the retained function and class identities.
+
+Source functions accept extra explicit keywords through `**kwargs`, including
+keyword names that match positional-only parameters. Each call receives a fresh
+dictionary in insertion order. Invalid source bindings raise a catchable
+`TypeError` after argument evaluation.
 
 Arbitrary decorator replacement, stacked descriptor composition, raw class-body
 `classmethod` descriptor values, classmethod constructor overrides and mutable

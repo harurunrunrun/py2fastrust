@@ -289,6 +289,9 @@ class Operators:
         from .native_source_contains import analyze as analyze_contains
         contained=analyze_contains(self,plan,node,index,operator,left,right,environment)
         if contained is not None:return contained
+        from .native_list_rich_search import analyze_compare as list_rich
+        searched=list_rich(self,plan,node,index,operator,left,right,environment)
+        if searched is not None:return searched
         from .native_classes import Cell,shape,ClassUnsupported,InstanceType,merge
         from .native_union_sequences import branches
         from .native_types import alternatives
@@ -339,6 +342,9 @@ class Operators:
         from .native_source_contains import emit as emit_contains
         contained=emit_contains(self,emitter,node,index,operator,left,right)
         if contained is not None:return contained
+        from .native_list_rich_search import emit_compare as list_rich
+        searched=list_rich(self,emitter,node,index,operator,left,right)
+        if searched is not None:return searched
         from .native_classes import Expression,shape,InstanceType,ClassUnsupported
         from .native_unions import project,union_kind
         from .native_aot_callables import emit_values

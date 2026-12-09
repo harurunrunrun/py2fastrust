@@ -15,10 +15,12 @@ class OperatorCall:
 
 # One-argument identity tests against None (operator.is_none, CPython 3.14).
 NONE_TESTS={'is_none':ast.Is,'is_not_none':ast.IsNot}
+# One-argument arithmetic (PyNumber_Negative/Positive/Invert).
+UNARY={'neg':(ast.USub,'-'),'pos':(ast.UAdd,'+'),'invert':(ast.Invert,'~'),'inv':(ast.Invert,'~')}
 
 
 class OperatorAdapter:
-    NAMES=frozenset(OPERATIONS)|{'itemgetter'}|frozenset(NONE_TESTS)
+    NAMES=frozenset(OPERATIONS)|{'itemgetter','index'}|frozenset(NONE_TESTS)|frozenset(UNARY)
     TYPES=frozenset()
 
     @staticmethod
@@ -27,6 +29,36 @@ class OperatorAdapter:
             from .native_itemgetter import create
             return OperatorCall(*create(model,plan,node,positional,keywords,factory))
         error=None
+        if identity.name=='index':
+            # operator.index(a) is PyNumber_Index: builtin ints (bool included) give an exact int.
+            if keywords:error='TypeError: _operator.index() takes no keyword arguments'
+            elif len(positional)!=1:error=f'TypeError: _operator.index() takes exactly one argument ({len(positional)} given)'
+            if error:return OperatorCall(factory('none'),error)
+            from .native_classes import shape,domain,ClassUnsupported
+            from .native_types import alternatives
+            for kind in alternatives(shape(positional[0]))or():
+                if domain(kind)=='object':
+                    raise ClassUnsupported(node,'operator.index() of a source object needs its __index__ protocol; builtin values are implemented',types=(('value',kind),),proof='operator.index __index__ protocol')
+            return OperatorCall(factory('int'))
+        if identity.name in UNARY:
+            if keywords:error=f'TypeError: _operator.{identity.name}() takes no keyword arguments'
+            elif len(positional)!=1:error=f'TypeError: _operator.{identity.name}() takes exactly one argument ({len(positional)} given)'
+            if error:return OperatorCall(factory('none'),error)
+            from .native_classes import shape,ClassUnsupported,Cell
+            from .native_types import alternatives
+            operator=UNARY[identity.name][0]()
+            custom=model.operators.unary(plan,node,operator,positional[0],environment)
+            if custom is not None:return OperatorCall(custom)
+            result=factory()
+            for kind in alternatives(shape(positional[0]))or():
+                if kind in {'int','bool','int_bool'}:model.contribute(result,Cell('int'),node)
+                elif kind=='float'and not isinstance(operator,ast.Invert):model.contribute(result,Cell('float'),node)
+                elif kind in {'float','str','bytes','none','list','tuple'}:continue
+                else:
+                    raise ClassUnsupported(node,'operator.'+identity.name+'() on this value needs its unary special method; builtin numbers and source classes are implemented',types=(('value',kind),),proof='operator unary protocol')
+            from .native_types import EMPTY
+            if shape(result)is None:model.contribute(result,Cell(EMPTY),node)
+            return OperatorCall(result)
         if identity.name in NONE_TESTS:
             if keywords:error=f'TypeError: _operator.{identity.name}() takes no keyword arguments'
             elif len(positional)!=1:error=f'TypeError: _operator.{identity.name}() takes exactly one argument ({len(positional)} given)'
@@ -45,6 +77,30 @@ class OperatorAdapter:
         if identity.name=='itemgetter':
             from .native_itemgetter import emit_create
             return emit_create(emitter,node,record)
+        if identity.name=='index':
+            from .native_unions import project,union_kind
+            from .native_class_builtins import _type_name
+            def branch(kind,code):
+                value=Expression('('+code+').clone()',kind)
+                if kind in {'int','bool','int_bool'}:return emitter.coerce(Expression(emitter.number(value),'int'),wanted,node)
+                message='format!("TypeError: \'{}\' object cannot be interpreted as an integer",'+_type_name(emitter,value,node)+')'
+                return emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+message+')',node)
+            value=positional[0]
+            return Expression(project(value.kind,value.code,branch)if union_kind(value.kind)else branch(value.kind,value.code),wanted)
+        if identity.name in UNARY:
+            from .native_unions import project,union_kind
+            from .native_class_builtins import _type_name
+            operator,symbol=UNARY[identity.name][0](),UNARY[identity.name][1]
+            custom=emitter.model.operators.emit_unary(emitter,node,operator,positional[0],wanted)
+            if custom is not None:return custom
+            def branch(kind,code):
+                value=Expression('('+code+').clone()',kind)
+                if kind in {'int','bool','int_bool'}or kind=='float'and not isinstance(operator,ast.Invert):
+                    return emitter.unary_builtin(operator,value,node,wanted).code
+                message='format!("TypeError: bad operand type for unary '+symbol+': \'{}\'",'+_type_name(emitter,value,node)+')'
+                return emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+message+')',node)
+            value=positional[0]
+            return Expression(project(value.kind,value.code,branch)if union_kind(value.kind)else branch(value.kind,value.code),wanted)
         if identity.name in NONE_TESTS:
             code=emitter.comparison(NONE_TESTS[identity.name](),positional[0],Expression('()','none'),node)
             return Expression(emitter.coerce(Expression(code,'bool'),wanted,node),wanted)

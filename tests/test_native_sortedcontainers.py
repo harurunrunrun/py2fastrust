@@ -6,6 +6,7 @@ programs must reproduce them in every integer mode and build.
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -73,11 +74,40 @@ class NativeSortedContainersTests(unittest.TestCase):
     def test_builtins_and_query_loop(self):
         self.check('builtins_and_query_loop')
 
+    def test_sorted_list_add_repeat_and_inplace(self):
+        source = """from sortedcontainers import SortedList
+left = SortedList([3, 1])
+right = SortedList([2, 3])
+print(list(left + right), list(left), list(right))
+print(list([5, 0] + left), list(left + [5]))
+print(list(left * 2), list(2 * left), list(left * -2), list(left * 0))
+alias = left
+left += right
+print(left is alias, list(alias))
+left *= 2
+print(left is alias, list(alias), list(right))
+"""
+        package = Path(__file__).resolve().parents[1] / "py2fastrust/vendor/sortedcontainers"
+        reference = subprocess.run(
+            [sys.executable, "-S", "-c", source],
+            env={**os.environ, "PYTHONPATH": str(package)},
+            capture_output=True, text=True, check=True, timeout=60,
+        )
+        self.assertEqual(reference.stdout, (
+            "[1, 2, 3, 3] [1, 3] [2, 3]\n"
+            "[0, 1, 3, 5] [1, 3, 5]\n"
+            "[1, 1, 3, 3] [1, 1, 3, 3] [] []\n"
+            "True [1, 2, 3, 3]\n"
+            "True [1, 1, 2, 2, 3, 3, 3, 3] [2, 3]\n"
+        ))
+        for integer, optimized, code, stdout in run(self, source, ""):
+            with self.subTest(integer=integer, optimized=optimized):
+                self.assertEqual((code, stdout), (0, reference.stdout))
+
     def test_unimplemented_upstream_surface_is_positioned(self):
         sources = {
             'from sortedcontainers import SortedList\ns = SortedList([3, 1], key=lambda v: -v)\nprint(s)\n': 2,
             'from sortedcontainers import SortedList\ns = SortedList([3, 1])\ns.append(4)\n': 3,
-            'from sortedcontainers import SortedList\ns = SortedList([3, 1])\nprint(s + [5])\n': 3,
             'from sortedcontainers import SortedList\ns = SortedList([3, 1, 2])\nprint(s[0:2])\n': 3,
             'from sortedcontainers import SortedList\ns = SortedList([3, 1])\ns.add(4, 5)\n': 3,
         }
