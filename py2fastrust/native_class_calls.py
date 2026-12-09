@@ -10,7 +10,7 @@ from collections import deque
 MAX_NATIVE_CALL_DEPTH = 32
 
 
-def _heights(plans,children,leaves):
+def _heights(plans,children,leaves,weights):
     parents={index:set() for index in plans}
     for parent,targets in children.items():
         if parent in leaves:continue
@@ -23,7 +23,7 @@ def _heights(plans,children,leaves):
     heights={}
     while ready:
         index=ready.popleft()
-        heights[index]=1 if index in leaves else 1+max((heights[child] for child in children[index]),default=0)
+        heights[index]=1 if index in leaves else weights.get(index,1)+max((heights[child] for child in children[index]),default=0)
         for parent in parents[index]:
             remaining[parent]-=1
             if remaining[parent]==0:ready.append(parent)
@@ -65,16 +65,51 @@ def _hybrid_candidate(model,plan):
             and not any(isinstance(node,(ast.Yield,ast.YieldFrom,ast.Await))for node in ast.walk(plan.node)))
 
 
+def _bounded_generator_cycles(model, plans, children, components):
+    """A once-created retained generator's running guard bounds a source call cycle."""
+    import ast
+
+    tree = getattr(getattr(model,'unit',None),'tree',None)
+    if not isinstance(tree,ast.Module):
+        return {}
+    once = {id(node.value) for node in tree.body if isinstance(node,(ast.Assign,ast.AnnAssign))}
+    bounded = {}
+    for component in components:
+        candidates = [index for index in component if getattr(plans[index],'_native_retained_expression',False)]
+        if len(candidates)!=1:
+            continue
+        guarded = candidates[0]
+        expression = plans[guarded].retained_expression
+        if expression.parent is not model.module or id(expression.node) not in once:
+            continue
+        other = component - {guarded}
+        if _cycles(other,{index:children[index]&other for index in other}):
+            continue
+        # A call chain can visit the remaining DAG before the guarded cursor
+        # starts and once again inside its body. Reentry cannot run that body.
+        bounded[component] = 2*len(other)+1
+    return bounded
+
+
 def classify(model):
     plans={plan.index:plan for plan in model.plans if plan.reachable}
     children={index:set(model.call_edges.get(index,())) for index in plans}
+    cyclic=_cycles(plans,children)
+    bounded=_bounded_generator_cycles(model,plans,children,cyclic)
+    weights={}
+    height_edges=dict(children)
+    for component,weight in bounded.items():
+        outside=set().union(*(children[index]-component for index in component))
+        for index in component:
+            height_edges[index]=outside
+            weights[index]=weight
     # Recursive components run as direct Rust calls with a heap-future
     # fallback; plans that typed heap continuations select keep that ABI.
-    components=[component for component in _cycles(plans,children)
+    components=[component for component in cyclic if component not in bounded
                 if all(_hybrid_candidate(model,plans[index])for index in component)]
     while True:
         hybrid=frozenset().union(*components)if components else frozenset()
-        heights=_heights(plans,children,hybrid)
+        heights=_heights(plans,height_edges,hybrid,weights)
         synchronous={index for index,height in heights.items()if height<=MAX_NATIVE_CALL_DEPTH and index not in hybrid}
         kept=[component for component in components
               if all(child in synchronous or child in hybrid for index in component for child in children[index]if child in plans)]

@@ -1066,6 +1066,11 @@ noniterable inputs retain the runtime unpacking TypeError, and map/zip callback
 errors retain their original source frames. Custom iterator protocols remain
 explicit unsupported diagnostics.
 
+Retained generator expressions allocated once at module scope can reject
+reentrant `next()` through a statically bounded callback cycle. They raise
+CPython's `ValueError` at the reentrant call and keep the outer cursor running
+when its callback handles the exception.
+
 Canonical `isinstance` guards refine finite local alternatives for builtin
 types and plain source-class identities. Saved canonical predicates/types and
 literal tuples of type names are supported; same-spelling user functions do

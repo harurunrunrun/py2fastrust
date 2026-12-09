@@ -759,7 +759,11 @@ collected class instances are not implemented for these nested fields and remain
 a named boundary. Admission distinguishes each proved standard-module
 consumer's iterable positions from payload, count, initial, key and other
 arguments. Unknown or rebound callable identities retain the deferred path;
-being a standard-module member alone does not prove eager consumption.
+being a standard-module member alone does not prove eager consumption. For a
+retained expression allocated once by a module-body assignment, a proved
+bounded call cycle can reach that same cursor again. `next()` raises
+`ValueError` while the cursor is running, and a handler inside the callback can
+continue the outer pull.
 Class-namespace creation, async clauses, nested-clause walrus effects,
 `send`/`throw`, cyclic captures and recursive/asynchronous resume callbacks retain
 specific positioned diagnostics. Floating-point compensated
@@ -2082,6 +2086,9 @@ add CPython's optional spelling suggestions to `NameError` messages.
 
 These follow CPython 3.14 on the class-frame path, with CPython's messages:
 
+- Reentering a once-created retained generator cursor with `next()` raises
+  `ValueError: generator already executing` when the native call cycle is
+  statically bounded by that cursor's running guard.
 - Dictionary item assignment and `set.add` with a proved builtin list key
   evaluate their operands and raise the unhashable-list `TypeError` before
   changing the container.

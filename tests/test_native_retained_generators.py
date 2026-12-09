@@ -214,7 +214,6 @@ class RetainedExpressionAnalysisTests(unittest.TestCase):
   cases={
    'send':'g=(x for x in [1])\nprint(g.send(None))',
    'throw':'g=(x for x in [1])\nprint(g.throw(ValueError))',
-   'recursive/asynchronous':'g=(next(g) for x in [1])\nprint(next(g))',
   }
   for expected,source in cases.items():
    with self.subTest(expected=expected):
