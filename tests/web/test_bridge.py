@@ -18,6 +18,7 @@ from py2fastrust.settings import LICENSES
 ROOT = Path(__file__).resolve().parents[2]
 SUPPORTED_NATIVE_PROGRAMS=(
     ('def f(*items):return len(items)\nprint(f(1))\n',{}),
+    ('def f(**items):return len(items)\nprint(f(a=1))\n',{}),
     ('class Item:pass\nn=3\nvalues=[[] for i in range(n)]\n',{}),
     ('from collections import deque\nvalues=deque([1])\n',{'integer':'bigint'}),
     ('values=[1]\nalias=values\n',{}),
@@ -158,19 +159,14 @@ class BridgeTests(unittest.TestCase):
         self.assert_api_parity("print(1)\n", string_mode="unknown")
 
     def test_missing_native_feature_reasons_and_source_details_survive_transport(self):
-        cases=(
-            ('def f(**items):return len(items)\nprint(f(a=1))\n',{},('signature','items','packing')),
-            # Runtime-named imports are outside the fixed-name import contract.
-            ('module=input()\n__import__(module+"<img src=x>")\n',{},("call '__import__'",'argument 1=str','<img src=x>')),
-        )
-        for source,options,tokens in cases:
-            with self.subTest(source=source):
-                result=self.assert_api_parity(source,**options)
-                self.assertIsNone(result['rust_source'])
-                diagnostic=result['diagnostics'][0]
-                self.assertEqual((diagnostic['filename'],diagnostic['code']),('main.py','E006'))
-                self.assertIn('Source:',diagnostic['message'])
-                for token in tokens:self.assertIn(token,diagnostic['message'])
+        # Runtime-named imports are outside the fixed-name import contract.
+        source = 'module=input()\n__import__(module+"<img src=x>")\n'
+        result = self.assert_api_parity(source)
+        self.assertIsNone(result['rust_source'])
+        diagnostic = result['diagnostics'][0]
+        self.assertEqual((diagnostic['filename'], diagnostic['code']), ('main.py', 'E006'))
+        for token in ('Source:', "call '__import__'", 'argument 1=str', '<img src=x>'):
+            self.assertIn(token, diagnostic['message'])
 
     @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
     def test_text_replacement_with_markup_executes_through_the_bridge(self):
