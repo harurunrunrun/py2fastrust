@@ -5,7 +5,7 @@ from .call_semantics import Argument,CallArguments
 
 
 SLOTS=frozenset({'__str__','__repr__'})
-ALIAS_SLOTS=SLOTS|{'__getitem__','__setitem__','__len__','__reversed__','__contains__'}
+ALIAS_SLOTS=SLOTS|{'__getitem__','__setitem__','__len__','__reversed__','__contains__','__format__'}
 
 
 def alias_slot(name):

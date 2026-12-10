@@ -214,7 +214,7 @@ impl ClassRange {
 
 fn class_read(scope:&ClassScope,binary:bool,line:bool,builtin_input:bool)->Result<ClassRead,String> {
     let mut io=scope.io.borrow_mut();
-    if builtin_input&&!io.output.is_empty()&&native_input_needs_flush(){native_flush_output(&mut io.output)?;}
+    if builtin_input&&!io.output.is_empty(){native_flush_output(&mut io.output)?;}
     if binary {return io.input.read_binary(None,line).map(ClassRead::Bytes).map_err(StandardInputError::native_message);}
     let mut value=String::new();io.input.read_text_into(&mut value,None,line).map_err(StandardInputError::native_message)?;
     if builtin_input {

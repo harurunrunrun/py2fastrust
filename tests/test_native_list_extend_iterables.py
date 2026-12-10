@@ -40,6 +40,26 @@ try:
 except ValueError as error:
  print(str(error), values)
 ''', ('',)),
+    'generator_expression_uses_current_named_tuple_binding': ('''from typing import NamedTuple
+class Track(NamedTuple):
+ beats:int
+track=100
+scores=[]
+def observe(value):
+ print(value,scores)
+ return value
+for track in [Track(2),Track(4)]:
+ scores.extend(observe(track.beats + offset) for offset in range(2))
+print(scores)
+''', ('',)),
+    'generator_expression_preserves_partial_extension_and_pep479': ('''values=[1]
+def value(x):
+ print(x,values)
+ if x==3:next(iter(()))
+ return x
+try:values.extend(value(x) for x in (2,3,4))
+except RuntimeError as error:print(str(error),values)
+''', ('',)),
     'source_iteration_then_original_length': ('''values = [1]
 class Items:
  def __iter__(self):
@@ -140,14 +160,6 @@ print(values)
 ''',
 }
 
-# These original CP-first witnesses retain pre-existing suspended raise / try
-# boundaries. Uncaught variants below independently verify failure semantics.
-# Handlers that print str() of the caught error are native; the generator
-# raise inside a suspended frame remains a positioned boundary.
-BOUNDARY_NAMES = frozenset({
-    'generator_failure_retains_partial_extension',
-})
-
 SUPPLEMENTAL = {
     'generator_arithmetic_failure': ('''values = [5]
 def items():
@@ -205,23 +217,13 @@ class ListExtendExecutionTests(unittest.TestCase):
 
 
 class ListExtendBoundaryTests(unittest.TestCase):
-    def test_original_suspended_raise_and_handlers_remain_positioned_boundaries(self):
-        for name in sorted(BOUNDARY_NAMES):
-            source = CASES[name][0]
-            for integer in ('i64', 'i128', 'bigint'):
-                with self.subTest(name=name, integer=integer):
-                    result = transpile(source, TranspileOptions(integer=integer))
-                    self.assertFalse(result.success)
-                    self.assertTrue(any(d.code == 'E006' and d.line > 0
-                        and ('exception handler' in d.message or 'source generator raise' in d.message)
-                        for d in result.diagnostics), result.diagnostics)
-
     def test_custom_hint_never_silently_skips_its_callback(self):
         for integer in ('i64', 'i128', 'bigint'):
             result = transpile(BOUNDARIES['custom_length_hint'], TranspileOptions(integer=integer))
             self.assertFalse(result.success)
-            self.assertTrue(any(d.code == 'E006' and d.line == 3
-                and '__length_hint__' in d.message for d in result.diagnostics), result.diagnostics)
+            self.assertTrue(any(d.code == 'E006' and d.line == 7
+                and 'list.extend' in d.message and '__length_hint__' in d.message
+                for d in result.diagnostics), result.diagnostics)
 
     def test_reverse_cursor_hint_preserves_the_original_positive_case(self):
         source = 'values=[]\nvalues.extend(reversed((1,2,3)))\nprint(values)\n'
@@ -241,8 +243,7 @@ def _case(values):
     return test
 
 for _name in CASES:
-    if _name not in BOUNDARY_NAMES:
-        setattr(ListExtendExecutionTests, 'test_' + _name, _case(CASES[_name]))
+    setattr(ListExtendExecutionTests, 'test_' + _name, _case(CASES[_name]))
 for _name in SUPPLEMENTAL:
     setattr(ListExtendExecutionTests, 'test_' + _name, _case(SUPPLEMENTAL[_name]))
 

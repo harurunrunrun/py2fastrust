@@ -7,13 +7,13 @@ from .native_unions import project, union_kind
 INTEGER_NAMES=frozenset({'gcd','lcm','isqrt','factorial','comb','perm'})
 LOG_NAMES=frozenset({'log','log2','log10'})
 # One-argument libm functions with CPython's math_1 error checks, in the
-# operation order of native_math_unary. cbrt is absent: Rust links its own
-# cbrt, which rounds differently from the platform libm CPython calls.
+# operation order of native_math_unary.
 UNARY_NAMES=('exp','exp2','expm1','sin','cos','tan','asin','acos','atan','sinh','cosh','tanh',
-             'asinh','acosh','atanh','log1p','fabs','degrees','radians','erf','erfc')
-BINARY_NAMES=('atan2','copysign','fmod','pow')
-FLOAT_NAMES=frozenset({'sqrt'})|LOG_NAMES|frozenset(UNARY_NAMES)|frozenset(BINARY_NAMES)
-REAL_NAMES=frozenset({'sqrt','floor','ceil','trunc'})|LOG_NAMES|frozenset(UNARY_NAMES)|frozenset(BINARY_NAMES)
+             'asinh','acosh','atanh','log1p','fabs','erf','erfc','cbrt')
+BINARY_NAMES=('atan2','copysign','fmod','pow','remainder')
+ANGLE_SCALES = {'degrees': '180.0/std::f64::consts::PI', 'radians': 'std::f64::consts::PI/180.0'}
+FLOAT_NAMES=frozenset({'sqrt'})|LOG_NAMES|frozenset(UNARY_NAMES)|frozenset(BINARY_NAMES)|frozenset(ANGLE_SCALES)
+REAL_NAMES=frozenset({'sqrt','floor','ceil','trunc'})|LOG_NAMES|frozenset(UNARY_NAMES)|frozenset(BINARY_NAMES)|frozenset(ANGLE_SCALES)
 PREDICATE_NAMES=frozenset({'isnan','isinf','isfinite'})
 # Euclidean norms with CPython's vector_norm (scaled, compensated, corrected).
 NORM_NAMES=frozenset({'hypot','dist'})
@@ -135,6 +135,9 @@ def _real(generator,value,node,name):
         if _bits(generator):return '('+integer+') as f64'
         return generator.at('('+integer+').ratio(&Int::exact_small(1)).map_err(|_|"OverflowError: int too large to convert to float".to_owned())',node)
     if value.kind=='float':
+        if hasattr(generator, 'model'):
+            from .native_float_identity import raw
+            value = raw(generator, value)
         if name=='sqrt':return value.code
         conversion='native_float_integer'if _bits(generator)else'Int::from_f64'
         return generator.at(conversion+'(('+value.code+').'+name+'())',node)
@@ -170,9 +173,6 @@ def _predicate_argument(generator,value,node,name):
         return project(value.kind,value.code,lambda kind,code:_predicate_argument(generator,_Expression('('+code+').clone()',kind),node,name))
     if not _real_kind(value.kind):
         raise _Unsupported('math.'+name+' needs a native real-number conversion adapter for this captured argument representation; that adapter is not implemented',node=node,types=(('argument',value.kind),),proof='canonical math real-number protocol')
-    if hasattr(generator,'model')and value.kind=='float':
-        from .native_float_identity import raw
-        value=raw(generator,value)
     return _real(generator,value,node,'sqrt')
 
 
@@ -181,11 +181,6 @@ def emit(generator, node, identity, captured_arg_Expressions, kw_map, wanted=Non
     if not accepts(identity):
         return None
     owner = getattr(generator, 'model', generator)
-    if hasattr(generator,'model'):
-        from .native_float_identity import enabled,floating
-        if enabled(owner)and identity.name not in PREDICATE_NAMES and(identity.name in REAL_NAMES or any(floating(value.kind)for value in captured_arg_Expressions)):
-            from .native_classes import ClassUnsupported
-            raise ClassUnsupported(node,'math.'+identity.name+' needs its retained float producer/conversion contract; that identity-sensitive adapter is not implemented',proof='canonical math float identity adapter')
     owner.native_math_functions = getattr(owner, 'native_math_functions', set()) | {identity.name}
     if owner is generator:
         generator.has_native_modules = True
@@ -229,6 +224,9 @@ def emit(generator, node, identity, captured_arg_Expressions, kw_map, wanted=Non
             base=_log_argument(generator,captured_arg_Expressions[1],node,operation)
             divide=generator.at('native_float_div('+numerator+','+denominator+')',node)
             code='{let '+numerator+'='+code+';let '+denominator+'='+base+';'+divide+'}'
+    elif identity.name in ANGLE_SCALES:
+        value = _real(generator, captured_arg_Expressions[0], node, 'sqrt')
+        code = f'({value})*({ANGLE_SCALES[identity.name]})'
     elif identity.name in UNARY_NAMES:
         value=_real(generator,captured_arg_Expressions[0],node,'sqrt')
         code=generator.at('native_math_unary('+value+','+str(UNARY_NAMES.index(identity.name))+')',node)
@@ -236,7 +234,11 @@ def emit(generator, node, identity, captured_arg_Expressions, kw_map, wanted=Non
         first,second=_temporary(generator),_temporary(generator)
         left=_real(generator,captured_arg_Expressions[0],node,'sqrt')
         right=_real(generator,captured_arg_Expressions[1],node,'sqrt')
-        call=generator.at('native_math_binary('+first+','+second+','+str(BINARY_NAMES.index(identity.name))+')',node)
+        if identity.name=='remainder':
+            operation='math_remainder('+first+','+second+').map_err(str::to_owned)'
+        else:
+            operation='native_math_binary('+first+','+second+','+str(BINARY_NAMES.index(identity.name))+')'
+        call=generator.at(operation,node)
         code='{let '+first+':f64='+left+';let '+second+':f64='+right+';'+call+'}'
     elif identity.name in REAL_NAMES:
         value=_real(generator,captured_arg_Expressions[0],node,identity.name)
@@ -275,6 +277,10 @@ def emit(generator, node, identity, captured_arg_Expressions, kw_map, wanted=Non
                                      'Some(' + ('&' if not _bits(generator) else '') + optional + ')')
             code = generator.at(f'native_math_{name}({",".join(arguments)})', node)
         code = '{' + ''.join(lines) + code + '}'
+    if raw_kind == 'float' and hasattr(generator, 'model'):
+        from .native_float_identity import wrap
+        # A successful math result is a new float object, including NaNs.
+        code = wrap(generator, code, node)
     result=_Expression(code,raw_kind)
     if wanted!=raw_kind:
         result = _Expression(generator.coerce(result, wanted, node), wanted)
@@ -393,7 +399,10 @@ def helpers(integer, names=NAMES):
     if set(names)&NORM_NAMES:pieces.append(NORM_HELPERS)
     if 'ulp' in names:pieces.append(ULP_HELPER)
     if set(names)&set(UNARY_NAMES):pieces.append(UNARY_HELPERS)
-    if set(names)&set(BINARY_NAMES):pieces.append(BINARY_HELPERS)
+    if set(names)&(set(BINARY_NAMES)-{'remainder'}):pieces.append(BINARY_HELPERS)
+    if 'remainder' in names:
+        from .native_math_accuracy import shared_runtime
+        pieces.append(shared_runtime(('math_remainder',)))
     if set(names)&LOG_NAMES:
         pieces.append(LOG_HELPERS)
         if integer=='bigint':pieces.append(LOG_INTEGER_HELPERS)
@@ -497,6 +506,10 @@ unsafe extern "C" {
     fn erf(value:f64)->f64;
     fn erfc(value:f64)->f64;
 }
+#[cfg_attr(unix, link(name="m"))]
+unsafe extern "C" {
+    fn cbrt(value:f64)->f64;
+}
 fn native_math_unary(value:f64,operation:u8)->Result<f64,String>{
     // Compile-time folding may round differently from the runtime libm.
     let value=std::hint::black_box(value);
@@ -504,8 +517,7 @@ fn native_math_unary(value:f64,operation:u8)->Result<f64,String>{
         0=>value.exp(),1=>value.exp2(),2=>value.exp_m1(),3=>value.sin(),4=>value.cos(),5=>value.tan(),
         6=>value.asin(),7=>value.acos(),8=>value.atan(),9=>value.sinh(),10=>value.cosh(),11=>value.tanh(),
         12=>unsafe{asinh(value)},13=>unsafe{acosh(value)},14=>unsafe{atanh(value)},15=>value.ln_1p(),
-        16=>value.abs(),17=>value*(180.0/std::f64::consts::PI),18=>value*(std::f64::consts::PI/180.0),
-        19=>unsafe{erf(value)},_=>unsafe{erfc(value)},
+        16=>value.abs(),17=>unsafe{erf(value)},18=>unsafe{erfc(value)},_=>unsafe{cbrt(value)},
     };
     let overflow=matches!(operation,0|1|2|9|10);
     if result.is_nan()&&!value.is_nan()||result.is_infinite()&&value.is_finite()&&!overflow{

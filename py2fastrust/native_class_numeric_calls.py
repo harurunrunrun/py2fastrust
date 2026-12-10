@@ -2,7 +2,7 @@
 import ast
 from itertools import product
 
-from .call_semantics import FunctionSignature,normalize_call
+from .call_semantics import CallBindingError,FunctionSignature,normalize_call
 from .native_types import alternatives,union_type
 from .references import BuiltinIdentity
 
@@ -33,7 +33,10 @@ def _bind(arguments,keywords,default):
 def _exponent_literal(node,call_arguments,integer):
     """Only actual explicit call metadata can establish a literal value proof."""
     if not isinstance(node,ast.Call):return False
-    metadata=normalize_call(node)if call_arguments is None else call_arguments
+    try:
+        metadata=normalize_call(node)if call_arguments is None else call_arguments
+    except CallBindingError:
+        return False
     if (len(metadata.positional)!=len(node.args)or len(metadata.keywords)!=len(node.keywords)
             or any(item.expression is not source for item,source in zip(metadata.positional,node.args))
             or any(item.name!=source.arg or item.expression is not source.value

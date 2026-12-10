@@ -880,6 +880,13 @@ class Solver:
         if isinstance(identity,MethodValue):
             receiver=self.provenance(identity.receiver);name=identity.name
             category={part.category for part in receiver.alternatives if isinstance(part,Allocation)}
+            if (name == 'setdefault' and 1 <= len(args) <= 2 and not keywords
+                    and receiver.alternatives and not (receiver.unknown or receiver.unbound)
+                    and all(isinstance(part, Allocation) and part.category == 'dict'
+                            for part in receiver.alternatives)):
+                default = args[1] if len(args) == 2 else value('none')
+                self.store_index(identity.receiver, args[0], default, context)
+                return self.field_values(identity.receiver, 'value')
             if category=={"list"}and name in {"insert","remove"}:
                 from .native_sequence_plans import LIST_METHODS,bind_error
                 if bind_error(LIST_METHODS[name],len(args),keywords).error:return value("none")
@@ -1199,8 +1206,18 @@ class Solver:
                         (yield evaluate(target[1]));self.iteration_access.unknown()
                 for target in operation.data:(yield Request(delete,(target,)))
             elif op=="branch":
-                self.iteration_access.implicit((yield evaluate(args[0])));yes=(yield Request(self._block,(operation.blocks[0],state,globals,locals,context)));no=(yield Request(self._block,(operation.blocks[1],state,globals,locals,context)))
-                flow.normal=merge([yes.normal,no.normal]);flow.breaks+=yes.breaks+no.breaks;flow.continues+=yes.continues+no.continues;flow.returns=flow.returns.join(yes.returns).join(no.returns)
+                from .native_guard_flow import literal_if_truth
+                self.iteration_access.implicit((yield evaluate(args[0])))
+                known=literal_if_truth(self.graph.nodes[operation.site].test)
+                selected=operation.blocks if known is None else (operation.blocks[0 if known else 1],)
+                branches=[]
+                for block in selected:
+                    branch=(yield Request(self._block,(block,state,globals,locals,context)))
+                    branches.append(branch.normal)
+                    flow.breaks+=branch.breaks
+                    flow.continues+=branch.continues
+                    flow.returns=flow.returns.join(branch.returns)
+                flow.normal=merge(branches)
             elif op in {"for","while"}:
                 if op=="for":source=(yield evaluate(args[0]))
                 header=state.copy()

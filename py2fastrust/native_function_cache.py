@@ -1,4 +1,4 @@
-"""Unbounded functools.cache / lru_cache(maxsize=None) on module functions.
+"""Typed functools.cache and lru_cache on module functions.
 
 The decorated name is bound once to the memoizing wrapper and is only called
 directly, so every call site can consult the wrapper's table before entering
@@ -18,6 +18,7 @@ class CachedFunction:
     name: str
     decorator: ast.expr
     table: str
+    maxsize: int | None
     layout: tuple | None = None
     methods: bool = False
     shapes: dict | None = None
@@ -48,12 +49,35 @@ def _identity(model,plan,target,environment):
     return None
 
 
-def _unbounded(decorator):
-    if not isinstance(decorator,ast.Call):return False
-    none=lambda value:isinstance(value,ast.Constant)and value.value is None
-    if len(decorator.args)==1 and not decorator.keywords:return none(decorator.args[0])
-    return (not decorator.args and len(decorator.keywords)==1
-            and decorator.keywords[0].arg=='maxsize'and none(decorator.keywords[0].value))
+def _capacity(decorator,name):
+    if not isinstance(decorator, ast.Call):
+        return None if name == 'cache' else 128
+    if name == 'cache':
+        raise _unsupported(decorator, 'use functools.cache as a bare decorator')
+    fields = dict(zip(('maxsize', 'typed'), decorator.args))
+    if len(decorator.args) > 2:
+        raise _unsupported(decorator, 'lru_cache accepts at most maxsize and typed')
+    for keyword in decorator.keywords:
+        if keyword.arg not in {'maxsize', 'typed'} or keyword.arg in fields:
+            raise _unsupported(keyword, 'lru_cache needs one explicit value for each of maxsize and typed')
+        fields[keyword.arg] = keyword.value
+    typed = fields.get('typed')
+    if typed is not None and not (isinstance(typed, ast.Constant) and typed.value is False):
+        raise _unsupported(typed, 'lru_cache supports typed=False; typed cache keys are not implemented')
+    size = fields.get('maxsize')
+    if size is None:
+        return 128
+    sign = 1
+    if isinstance(size, ast.UnaryOp) and isinstance(size.op, (ast.UAdd, ast.USub)):
+        sign = -1 if isinstance(size.op, ast.USub) else 1
+        size = size.operand
+    elif isinstance(size, ast.Constant) and size.value is None:
+        return None
+    if isinstance(size, ast.Constant) and isinstance(size.value, int):
+        value = max(0, sign * size.value)
+        if value <= (1 << 63) - 1:
+            return value
+    raise _unsupported(decorator, 'lru_cache maxsize needs a literal integer within signed 64-bit range or None')
 
 
 def validate(model,plan,node,function,environment):
@@ -61,9 +85,11 @@ def validate(model,plan,node,function,environment):
     target=decorator.func if isinstance(decorator,ast.Call)else decorator
     name=_identity(model,plan,target,environment)
     if name is None:
-        raise _unsupported(decorator,'decorator calls can replace the function object at definition time; only canonical functools.cache and lru_cache(maxsize=None) wrappers are implemented natively')
-    if name=='cache'and isinstance(decorator,ast.Call)or name=='lru_cache'and not _unbounded(decorator):
-        raise _unsupported(decorator,'only functools.cache and lru_cache(maxsize=None) are implemented; bounded LRU eviction and typed keys are not')
+        if function.source_decorators:
+            getattr(model, 'native_cached_functions', {}).pop(function.index, None)
+            return
+        raise _unsupported(decorator,'decorator calls can replace the function object at definition time; only canonical functools.cache and lru_cache wrappers are implemented natively')
+    maxsize = _capacity(decorator, name)
     units=getattr(model.unit,'source_units',None)
     owner=model.unit.original_unit(node).tree if units is not None else model.tree
     if not(model.is_module_plan(plan)and node in owner.body):
@@ -96,7 +122,7 @@ def validate(model,plan,node,function,environment):
             raise _unsupported(parent,'cache keys distinguish expanded argument spellings; explicit positional and keyword arguments are implemented')
     sites=getattr(model,'native_cached_functions',None)
     if sites is None:sites=model.native_cached_functions={}
-    sites[function.index]=CachedFunction(key,decorator,'CLASS_CACHE_'+str(function.index))
+    sites[function.index]=CachedFunction(key,decorator,'CLASS_CACHE_'+str(function.index),maxsize)
 
 
 INFO_FIELDS=frozenset({'hits','misses','maxsize','currsize'})
@@ -126,7 +152,9 @@ def method_site(model,node):
 def analyze_method(model,plan,node):
     site=method_site(model,node)
     if site is None:return None
-    return model.cell(plan,node,'none'if site[1]in{'clear','maxsize'}else'int')
+    record = model.native_cached_functions[site[0]]
+    is_none = site[1] == 'clear' or (site[1] == 'maxsize' and record.maxsize is None)
+    return model.cell(plan,node,'none' if is_none else 'int')
 
 
 def emit_method(emitter,node):
@@ -139,7 +167,9 @@ def emit_method(emitter,node):
     if site[1]=='clear':
         clear=table+'.with(|table|table.borrow_mut().clear());'if record.layout is not None else''
         return Expression('{'+clear+table+'_HITS.with(|count|count.set(0));'+table+'_MISSES.with(|count|count.set(0));()}','none')
-    if site[1]=='maxsize':return Expression('()','none')
+    if site[1]=='maxsize':
+        if record.maxsize is None:return Expression('()','none')
+        return Expression(emitter.literal(record.maxsize),'int')
     if site[1]=='currsize':
         size=table+'.with(|table|table.borrow().len())'if record.layout is not None else'0_usize'
         return Expression('class_from_usize('+size+')','int')
@@ -161,7 +191,7 @@ def require_validated(model):
     records=getattr(model,'native_cached_functions',{})
     for plan in model.plans:
         decorator=getattr(plan,'cache_decorator',None)
-        if decorator is not None and plan.index not in records:
+        if decorator is not None and not plan.source_decorators and plan.index not in records:
             raise _unsupported(decorator,'a cached function must be defined once by a top-level module statement; a fresh cache for each execution of a nested or repeated definition is not implemented')
 
 
@@ -239,6 +269,12 @@ def _value_kind(kind):
 def wrap(emitter,node,record,callee,parameters,arguments,call):
     """Look up the captured argument tuple before the call enters a frame."""
     from .native_classes import shape
+    table = record.table
+    hits = f'{table}_HITS.with(|count|count.set(count.get()+1));'
+    misses = f'{table}_MISSES.with(|count|count.set(count.get()+1));'
+    if record.maxsize == 0:
+        record.methods = True
+        return f'{{{misses}{call}}}'
     kinds=[shape(callee.arguments[name])for name in parameters]
     result=shape(callee.result)
     if not all(_key_kind(kind)for kind in kinds):
@@ -256,17 +292,14 @@ def wrap(emitter,node,record,callee,parameters,arguments,call):
         raise _unsupported(node,'calls of this cached function use different native argument layouts; one shared table for several specializations is not implemented')
     record.layout=layout
     key,hit,value=emitter.fresh(),emitter.fresh(),emitter.fresh()
-    table=record.table
     # Typed bindings let Rust infer optional/union argument layouts inside the key projections.
     typed=[emitter.fresh()for _ in arguments]
     bindings=''.join('let '+name+':&'+emitter.rust_type(kind)+'=&('+argument+');'for name,kind,argument in zip(typed,kinds,arguments))
     arguments=['(*'+name+')'for name in typed]
-    bare=_bare(emitter,kinds[0],arguments[0])if shape==(1,())and len(kinds)==1 else'false'
+    bare=_bare(emitter,kinds[0],arguments[0])if shape==(1,())else'false'
     tuple_code='('+str(shape_id)+'_u32,'+bare+','+''.join(_key_value(emitter,kind,argument+'.clone()')+','for kind,argument in zip(kinds,arguments))+')'
-    # infinite_lru_cache_wrapper counts a hit on lookup success and a miss before calling.
-    hits=f'{table}_HITS.with(|count|count.set(count.get()+1));'
-    misses=f'{table}_MISSES.with(|count|count.set(count.get()+1));'
-    return (f'{{let {key}={{{bindings}{tuple_code}}};match {table}.with(|table|table.borrow().get(&{key}).cloned()){{Some({hit})=>{{{hits}{hit}}},'
+    lookup = f'table.borrow().get(&{key}).cloned()' if record.maxsize is None else f'table.borrow_mut().get(&{key})'
+    return (f'{{let {key}={{{bindings}{tuple_code}}};match {table}.with(|table|{lookup}){{Some({hit})=>{{{hits}{hit}}},'
             f'None=>{{{misses}let {value}={call};{table}.with(|table|table.borrow_mut().insert({key},{value}.clone()));{value}}}}}}}')
 
 
@@ -287,14 +320,91 @@ type ClassCacheBuild=std::hash::BuildHasherDefault<ClassCacheHasher>;
 '''
 
 
+BOUNDED = r'''
+type ClassCacheKey<K> = std::rc::Rc<K>;
+struct ClassCacheEntry<K, V> {
+    key: ClassCacheKey<K>,
+    value: V,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+struct ClassBoundedCache<K, V> {
+    indices: std::collections::HashMap<ClassCacheKey<K>, usize, ClassCacheBuild>,
+    entries: Vec<ClassCacheEntry<K, V>>,
+    first: Option<usize>,
+    last: Option<usize>,
+    capacity: u64,
+}
+impl<K: Eq + std::hash::Hash, V: Clone> ClassBoundedCache<K, V> {
+    fn new(capacity: u64) -> Self {
+        Self { indices: std::collections::HashMap::default(), entries: Vec::new(), first: None, last: None, capacity }
+    }
+    fn unlink(&mut self, index: usize) {
+        let prev = self.entries[index].prev;
+        let next = self.entries[index].next;
+        if let Some(prev) = prev { self.entries[prev].next = next; } else { self.first = next; }
+        if let Some(next) = next { self.entries[next].prev = prev; } else { self.last = prev; }
+    }
+    fn append(&mut self, index: usize) {
+        self.entries[index].prev = self.last;
+        self.entries[index].next = None;
+        if let Some(last) = self.last { self.entries[last].next = Some(index); } else { self.first = Some(index); }
+        self.last = Some(index);
+    }
+    fn get(&mut self, key: &K) -> Option<V> {
+        let index = *self.indices.get(key)?;
+        if self.last != Some(index) {
+            self.unlink(index);
+            self.append(index);
+        }
+        Some(self.entries[index].value.clone())
+    }
+    fn insert(&mut self, key: K, value: V) {
+        // A recursive miss may have filled this key while the wrapper called the function.
+        if self.indices.contains_key(&key) { return; }
+        let key = std::rc::Rc::new(key);
+        let entry = ClassCacheEntry { key: key.clone(), value, prev: None, next: None };
+        let index = if self.entries.len() as u64 == self.capacity {
+            let oldest = self.first.unwrap();
+            self.unlink(oldest);
+            self.indices.remove(self.entries[oldest].key.as_ref());
+            self.entries[oldest] = entry;
+            oldest
+        } else {
+            let index = self.entries.len();
+            self.entries.push(entry);
+            index
+        };
+        self.append(index);
+        self.indices.insert(key, index);
+    }
+    fn len(&self) -> usize { self.entries.len() }
+    fn clear(&mut self) {
+        self.indices.clear();
+        self.entries.clear();
+        self.first = None;
+        self.last = None;
+    }
+}
+'''
+
+
 def runtime(source,model):
     tables=[record for record in getattr(model,'native_cached_functions',{}).values()if record.layout is not None or record.methods]
     if not tables:return source
-    pieces=[HASHER]
+    pieces=[HASHER] if any(record.layout is not None for record in tables) else []
+    if any(record.layout is not None and record.maxsize is not None for record in tables):
+        pieces.append(BOUNDED)
     for record in tables:
         if record.layout is not None:
             key,value=record.layout
-            pieces.append(f'thread_local!{{static {record.table}:std::cell::RefCell<std::collections::HashMap<{key},{value},ClassCacheBuild>>=std::cell::RefCell::new(std::collections::HashMap::default());}}\n')
+            if record.maxsize is None:
+                table_type = f'std::collections::HashMap<{key},{value},ClassCacheBuild>'
+                initializer = 'std::collections::HashMap::default()'
+            else:
+                table_type = f'ClassBoundedCache<{key},{value}>'
+                initializer = f'ClassBoundedCache::new({record.maxsize}_u64)'
+            pieces.append(f'thread_local!{{static {record.table}:std::cell::RefCell<{table_type}>=std::cell::RefCell::new({initializer});}}\n')
         pieces.append(f'thread_local!{{static {record.table}_HITS:std::cell::Cell<usize>=std::cell::Cell::new(0);static {record.table}_MISSES:std::cell::Cell<usize>=std::cell::Cell::new(0);}}\n')
     if model.integer=='bigint'and'impl std::hash::Hash for Int 'not in source and'impl std::hash::Hash for Int{'not in source:
         from .native_key_containers import BIG_HASH

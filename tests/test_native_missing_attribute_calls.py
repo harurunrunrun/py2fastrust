@@ -46,6 +46,10 @@ saved(3)
 def argument():print('unexpected');return 3
 owner().missing(argument())
 ''',
+'real_none_callee_with_literal_keywords':'''def argument():print('argument');return 3
+value=None
+value(**{'key': argument()})
+''',
 'real_none_callee_evaluates_arguments':'''def argument():print('argument');return 3
 value=None
 value(argument())
@@ -113,12 +117,8 @@ class MissingAttributeProofTests(unittest.TestCase):
    self.assertTrue(select_frames(unit).required)
    self.assertEqual(ast.dump(unit.tree,include_attributes=True),original)
 
- def test_real_none_and_existing_members_do_not_become_failed_lookup_proofs(self):
-  source='value=None\nvalue(**{})\n'
-  result=transpile(source,TranspileOptions(license='none'))
-  self.assertFalse(result.success)
-  self.assertIn('expansion',result.diagnostics[0].message)
-  source='class Source:\n def __getattr__(self,name):return 1\nprint(Source().missing())\n'
+ def test_existing_members_do_not_become_failed_lookup_proofs(self):
+  source='class Source:\n def __getattribute__(self,name):raise AttributeError(name)\n def __getattr__(self,name):return 1\nprint(Source().missing())\n'
   result=transpile(source,TranspileOptions(license='none'))
   self.assertFalse(result.success)
   self.assertIn('__getattr__',result.diagnostics[0].message)

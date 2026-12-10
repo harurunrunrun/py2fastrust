@@ -2231,6 +2231,7 @@ impl Int {
             rounded.ratio(&scale)
         } else {
             rounded.exact_mul(&scale).ratio(&Self::exact_small(1))
+                .map_err(|_| "OverflowError: rounded value too large to represent".to_owned())
         }
     }
 

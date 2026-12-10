@@ -12,17 +12,19 @@ from .native_types import EmptyType, alternatives
 
 def bind(positional, keywords):
     keywords = list(keywords)
+    count = len(positional) + len(keywords)
+    if count > 2:
+        argument_kind = 'arguments' if positional else 'keyword arguments'
+        return None, f'TypeError: groupby() takes at most 2 {argument_kind} ({count} given)'
+    if not positional and not any(name == 'iterable' for name, _ in keywords):
+        return None, "TypeError: groupby() missing required argument 'iterable' (pos 1)"
     values = dict(zip(('iterable', 'key'), positional))
-    if len(positional) > 2:
-        return None, f'TypeError: groupby() takes at most 2 arguments ({len(positional)} given)'
     for name, value in keywords:
         if name not in {'iterable', 'key'}:
             return None, f"TypeError: groupby() got an unexpected keyword argument '{name}'"
         if name in values:
             return None, f"TypeError: argument for groupby() given by name ('{name}') and position ({1 if name == 'iterable' else 2})"
         values[name] = value
-    if 'iterable' not in values:
-        return None, "TypeError: groupby() missing required argument 'iterable' (pos 1)"
     return (values['iterable'], values.get('key')), None
 
 
@@ -88,16 +90,38 @@ def shape_of(cell):
     return shape(cell)
 
 
-def _key_equal(emitter, node, kind, left, right):
+def _key_equal(emitter, node, record, left, right):
     import ast
-    from .native_classes import Expression
+    from .native_classes import Expression, InstanceType
+    from .native_float_identity import scalar_comparison
+    from .native_unions import project
+    from .native_value_classes import identity_equal
+    kind = _keys(record)
     if isinstance(kind, EmptyType):
         return 'match ' + left + '{}'
+    first, second = Expression(left + '.clone()', kind), Expression(right + '.clone()', kind)
     if kind == 'float':
-        from .native_float_identity import scalar_comparison
-        same = scalar_comparison(emitter, ast.Eq(), Expression(left + '.clone()', kind), Expression(right + '.clone()', kind), node, identity=True)
-        if same is not None:return same
-    return emitter.comparison(ast.Eq(), Expression(left + '.clone()', kind), Expression(right + '.clone()', kind), node)
+        same = scalar_comparison(emitter, ast.Eq(), first, second, node, identity=True)
+        if same is not None:
+            return same
+    site = ('groupby_key_equal', record.index)
+    compared = emitter.model.operators.emit_comparison(emitter, node, site, ast.Eq(), first, second)
+    if compared is None:
+        return emitter.comparison(ast.Eq(), first, second, node)
+
+    def identical(first_kind, first_code, second_kind, second_code):
+        if first_kind == second_kind and isinstance(first_kind, InstanceType):
+            return identity_equal(emitter.model, first_kind, first_code, second_code)
+        if first_kind == second_kind == 'float':
+            return scalar_comparison(emitter, ast.Eq(), Expression(first_code, 'float'),
+                                     Expression(second_code, 'float'), node, identity=True) or 'false'
+        return 'false'
+
+    same = project(kind, left, lambda first_kind, first_code:
+                   project(kind, right, lambda second_kind, second_code:
+                           identical(first_kind, first_code, second_kind, second_code)))
+    before, value = emitter.capture(compared)
+    return '((' + same + ')||{' + before + emitter.truth(value, node, identity=site) + '})'
 
 
 def _step(registry, emitter, node, outer, handle, active, label):
@@ -157,15 +181,27 @@ class GroupbyState:
 
     @staticmethod
     def demand(registry, plan, node, record, environment, active):
-        from .native_classes import Cell
+        import ast
+        from .native_classes import Cell, Environment
+        from .native_source_lengths import analyze_truth
         item = registry.demand(plan, node, Cell(record.input_types[0]), environment, active + (record.index,))
         _demand_key(registry, plan, node, record, item, environment)
+        model = registry.model
+        if model.operators._has_comparison(_keys(record)):
+            inside = Environment(environment)
+            site = ('groupby_key_equal', record.index)
+            result = model.operators.comparison(plan, node, site, ast.Eq(), record.keys, record.keys, inside)
+            if result is not None:
+                analyze_truth(model, plan, node, result, inside, identity=site)
+                model.exceptions.require(node)
+                model.replace_environment(environment, model.join(environment, inside, node, 'groupby_key_equal'))
         return record.element
 
     @staticmethod
     def may_call(registry, record, seen):
         from .native_classes import shape
-        return shape(record.callback) != 'none' or registry.may_call(record.input_types[0], seen | {record.index})
+        return (shape(record.callback) != 'none' or registry.model.operators._has_comparison(_keys(record))
+                or registry.may_call(record.input_types[0], seen | {record.index}))
 
     @staticmethod
     def fields(emitter, record):
@@ -180,11 +216,9 @@ class GroupbyState:
     @staticmethod
     def pull(registry, emitter, node, value, active):
         from .native_classes import Expression, shape
-        from .native_types import EMPTY
         record = value.kind.record
-        item_kind = _keys(record)
         handle, current, target, label = emitter.fresh(), emitter.fresh(), emitter.fresh(), 'groupby_' + emitter.fresh()
-        equal = _key_equal(emitter, node, item_kind, target, current)
+        equal = _key_equal(emitter, node, record, target, current)
         # groupby_next: clear currgrouper, then skip to the next key.
         code = ("'" + label + ':{let ' + handle + '=' + value.code + '.clone();' + handle + '.borrow_mut().current=0;'
                 + 'loop{let (' + current + ',' + target + ')={let state=' + handle + '.borrow();(state.currkey.clone(),state.tgtkey.clone())};'
@@ -221,16 +255,16 @@ class GrouperState:
         from .native_classes import Expression, shape
         record = value.kind.record
         outer = record.parent
-        kind = shape(outer.keys)
         parent, target, current, label = emitter.fresh(), emitter.fresh(), emitter.fresh(), 'grouper_' + emitter.fresh()
-        equal = _key_equal(emitter, node, kind, target, current)
+        equal = _key_equal(emitter, node, outer, target, current)
         # _grouper_next: only the current grouper reads; fetch on demand,
         # then return currvalue while its key still equals this group's key.
         code = ("'" + label + ':{let (' + parent + ',' + target + ')={let state=' + value.code + '.borrow();'
                 + 'if state.parent.borrow().current!=state.id{break \'' + label + ' None;}(state.parent.clone(),state.tgtkey.clone())};'
                 + 'if ' + parent + '.borrow().currvalue.is_none(){' + _step(registry, emitter, node, outer, parent, active + (record.index,), label) + '}'
                 + 'let ' + current + '=' + parent + '.borrow().currkey.clone().unwrap();'
-                + 'if !(' + equal + '){break \'' + label + ' None;}let taken=' + parent + '.borrow_mut().currvalue.take();taken}')
+                + 'if !(' + equal + '){break \'' + label + ' None;}'
+                + 'let(taken,_key)={let mut state=' + parent + '.borrow_mut();(state.currvalue.take(),state.currkey.take())};taken}')
         return Expression(code, shape(record.element))
 
 

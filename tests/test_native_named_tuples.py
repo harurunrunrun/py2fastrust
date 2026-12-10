@@ -17,6 +17,25 @@ CASES = {'fields_repr': 'from typing import NamedTuple\n'
                      ' dst:int=2\n'
                      ' cap:int=3\n'
                      'print(Edge(1),Edge(cap=9,src=4),Edge(dst=7,src=5))\n',
+ 'type_uses_original_class': 'from typing import NamedTuple\n'
+                             'class Route(NamedTuple):\n'
+                             ' cost:int\n'
+                             'class Other(NamedTuple):\n'
+                             ' cost:int\n'
+                             'def mark(value):\n'
+                             ' print("evaluated")\n'
+                             ' return value\n'
+                             'saved=Route\n'
+                             'value=saved(3)\n'
+                             'Route=Other\n'
+                             'print(type(mark(value)) is saved,type(value) is Route)\n'
+                             'print(type(type(value)) is type)\n'
+                             'print(type(type(value)(4)) is saved)\n',
+ 'type_result_constructor': 'from typing import NamedTuple\n'
+                            'class Route(NamedTuple):\n'
+                            ' cost:int\n'
+                            'value=Route(3)\n'
+                            'print(type(value)(4).cost)\n',
  'nested_edge': 'from typing import NamedTuple\n'
                 'class Graph:\n'
                 ' class Edge(NamedTuple):\n'
@@ -91,6 +110,51 @@ CASES = {'fields_repr': 'from typing import NamedTuple\n'
                    ' y:str\n'
                    'p=Point(1,"a")\n'
                    'print(Point._fields,p._fields)\n',
+ 'field_defaults': 'from typing import NamedTuple\n'
+                   'class Job(NamedTuple):\n'
+                   ' platform:int=5\n'
+                   ' worker:str="a"\n'
+                   'class Required(NamedTuple):\n'
+                   ' value:int\n'
+                   'defaults=Job._field_defaults\n'
+                   'print(defaults,defaults is Job._field_defaults,Required._field_defaults)\n'
+                   'defaults["platform"]=7\n'
+                   'print(Job(),Job._field_defaults)\n',
+ 'field_defaults_mutable_alias': 'from typing import NamedTuple\n'
+                                 'class Record(NamedTuple):\n'
+                                 ' items:list=[1]\n'
+                                 'items=Record._field_defaults["items"]\n'
+                                 'items.append(2)\n'
+                                 'print(Record().items,Record().items is items)\n',
+ 'field_descriptor_reads': 'from typing import NamedTuple\n'
+                            'class Shipment(NamedTuple):\n'
+                            ' label:str\n'
+                            ' priority:int\n'
+                            'class Other(NamedTuple):\n'
+                            ' label:str\n'
+                            ' priority:int\n'
+                            'get_priority=Shipment.priority\n'
+                            'print(get_priority.__get__(Shipment("a",3)),get_priority.__get__(("b",4),Other))\n'
+                            'print(get_priority,get_priority.__doc__,get_priority is Shipment.priority)\n'
+                            'print(get_priority is Other.priority,get_priority.__get__(None,Shipment) is get_priority)\n',
+ 'field_descriptor_errors': 'from typing import NamedTuple\n'
+                             'class Shipment(NamedTuple):\n'
+                             ' label:str\n'
+                             ' priority:int\n'
+                             'descriptor=Shipment.priority\n'
+                             'def args():\n'
+                             ' print("evaluated")\n'
+                             ' return 99\n'
+                             'try:descriptor.__get__(args())\n'
+                             'except TypeError as err:print(err)\n'
+                             'try:descriptor.__get__(("only",))\n'
+                             'except IndexError as err:print(err)\n'
+                             'try:descriptor.__get__(None)\n'
+                             'except TypeError as err:print(err)\n'
+                             'try:descriptor.__get__(instance=args())\n'
+                             'except TypeError as err:print(err)\n'
+                             'try:descriptor.__get__()\n'
+                             'except TypeError as err:print(err)\n',
  'mutable_field_alias': 'from typing import NamedTuple\n'
                         'class Record(NamedTuple):\n'
                         ' items:list\n'
@@ -186,6 +250,41 @@ CASES = {'fields_repr': 'from typing import NamedTuple\n'
                           'def make(x):return Pair(x,x+1)\n'
                           'a=make(4)\n'
                           'print(a,a.x,a.y)\n',
+ 'finite_fields': 'from typing import NamedTuple\n'
+                  'class Tracked(NamedTuple):\n'
+                  ' amount:int\n'
+                  'class Priced(NamedTuple):\n'
+                  ' label:int\n'
+                  ' amount:str\n'
+                  'def read(record):return record.amount\n'
+                  'print(read(Tracked(2)),read(Priced(1,"text")))\n'
+                  'for flag in (0,1):\n'
+                  ' record=Tracked(3) if flag==0 else Priced(9,"choice")\n'
+                  ' print(record.amount)\n',
+ 'finite_mutable_fields': 'from typing import NamedTuple\n'
+                           'class First(NamedTuple):\n'
+                           ' items:list\n'
+                           'class Other(NamedTuple):\n'
+                           ' label:int\n'
+                           ' items:list\n'
+                           'left=[1]\n'
+                           'right=[2]\n'
+                           'for flag in (False,True):\n'
+                           ' selected=First(left) if flag else Other(8,right)\n'
+                           ' selected.items.append(3)\n'
+                           'print(left,right)\n',
+ 'finite_nullable_fields': 'from typing import NamedTuple\n'
+                            'class First(NamedTuple):\n'
+                            ' x:int\n'
+                            'class Second(NamedTuple):\n'
+                            ' label:int\n'
+                            ' x:int\n'
+                            'def read(record):\n'
+                            ' try:print(record.x)\n'
+                            ' except AttributeError as error:print(error)\n'
+                            'read(First(1))\n'
+                            'read(Second(2,3))\n'
+                            'read(None)\n',
  'nested_tuple_field': 'from typing import NamedTuple\n'
                        'class Point(NamedTuple):\n'
                        ' x:int\n'
@@ -205,17 +304,20 @@ CASES = {'fields_repr': 'from typing import NamedTuple\n'
                        'from typing import NamedTuple\n'
                        'class Item(NamedTuple):\n'
                        ' payload:UnknownType\n'
-                       'print(Item(3))\n'}
-
-BOUNDARIES = {'identity': 'from typing import NamedTuple\n'
+                       'print(Item(3))\n',
+ 'identity': 'from typing import NamedTuple\n'
              'class Item(NamedTuple):\n'
              ' value:int\n'
              'x=Item(1)\n'
              'print(x is x)\n',
- 'functional_factory': 'from typing import NamedTuple\n'
-                       'Point=NamedTuple("Point",[("x",int)])\n'
-                       'print(Point(1))\n',
- 'observable_annotation_call': 'from typing import NamedTuple\n'
+ 'constructor_starred': 'from typing import NamedTuple\n'
+                        'class Pair(NamedTuple):\n'
+                        ' x:int\n'
+                        ' y:int\n'
+                        'args=(3,8)\n'
+                        'print(Pair(*args))\n'}
+
+BOUNDARIES = {'observable_annotation_call': 'from typing import NamedTuple\n'
                                'def marker():\n'
                                ' print("annotation")\n'
                                ' return int\n'
@@ -243,7 +345,6 @@ BOUNDARIES = {'identity': 'from typing import NamedTuple\n'
                          ' x:int\n'
                          'Point._fields=("changed",)\n'
                          'print(Point._fields)\n',
- 'arbitrary_base': 'class Base:pass\nclass Other:pass\nclass Child(Base,Other):pass\nprint(Child())\n',
  'effectful_annotation_subscript': 'from typing import NamedTuple\n'
                                    'def marker():\n'
                                    ' print("annotation")\n'
@@ -259,15 +360,31 @@ BOUNDARIES = {'identity': 'from typing import NamedTuple\n'
                     'd={p:3}\n'
                     'print(d[(1,2)],next(iter(d)).x)\n'
                     'd[(1,2)]=7\n'
-                    'print(d,len(d),isinstance(next(iter(d)),Point))\n',
- 'constructor_starred': 'from typing import NamedTuple\n'
-                        'class Pair(NamedTuple):\n'
-                        ' x:int\n'
-                        ' y:int\n'
-                        'args=(3,8)\n'
-                        'print(Pair(*args))\n'}
+                    'print(d,len(d),isinstance(next(iter(d)),Point))\n'}
 
 class NamedTupleProtocolTests(unittest.TestCase):
+    def test_field_missing_from_an_alternative_has_a_positioned_diagnostic(self):
+        source=('from typing import NamedTuple\n'
+                'class First(NamedTuple):\n x:int\n'
+                'class Second(NamedTuple):\n y:int\n'
+                'value=First(1) if int(input()) else Second(2)\n'
+                'print(value.x)\n')
+        result=transpile(source)
+        self.assertFalse(result.success)
+        self.assertEqual(result.diagnostics[0].line,7)
+        self.assertIn("NamedTuple field 'x'",result.diagnostics[0].message)
+        self.assertIn('First[int] | Second[int]',str(result.diagnostics[0]))
+
+    def test_nested_record_type_needs_a_per_value_holder(self):
+        source=("from typing import NamedTuple\nclass Outer:\n class Route(NamedTuple):\n  cost:int\n"
+                "print(type(Outer.Route(3)) is Outer.Route)\n")
+        result=transpile(source)
+        self.assertFalse(result.success)
+        self.assertEqual(result.diagnostics[0].line,5)
+        self.assertIn('NamedTuple actual class-definition holder',result.diagnostics[0].message)
+        self.assertIn('Route[int]',str(result.diagnostics[0]))
+        self.assertNotIn('unresolved NamedTupleType',str(result.diagnostics[0]))
+
     def test_unsupported_protocols_are_positioned_and_named(self):
         for name,source in BOUNDARIES.items():
             with self.subTest(case=name):
@@ -287,13 +404,6 @@ class NamedTupleProtocolTests(unittest.TestCase):
         for unit,dump,nodes in original:
             self.assertEqual(ast.dump(unit.tree,include_attributes=True),dump)
             self.assertEqual(tuple(ast.walk(unit.tree)),nodes)
-
-    def test_nominal_kind_has_python_facing_diagnostic(self):
-        result=transpile(BOUNDARIES['identity'])
-        self.assertFalse(result.success)
-        self.assertIn('Item[int]',str(result.diagnostics[0]))
-        self.assertNotIn('unresolved NamedTupleType',str(result.diagnostics[0]))
-
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class NamedTupleExecutionTests(unittest.TestCase):

@@ -219,16 +219,6 @@ class ClassNamespaceCapabilityTests(unittest.TestCase):
             self.assertIn('__doc__',result.diagnostics[0].message)
             self.assertGreater(result.diagnostics[0].line,0)
 
-    def test_special_class_data_cannot_silently_change_python_layout_protocols(self):
-        source='class Box:\n __slots__=()\n def __init__(self):self.value=1\nBox()\n'
-        for mode in ('i64','i128','bigint'):
-            result=transpile(source,TranspileOptions(integer=mode))
-            self.assertFalse(result.success)
-            self.assertEqual(result.diagnostics[0].code,'E006')
-            # Empty slots leave no room for 'value'; CPython raises AttributeError there.
-            self.assertIn('__slots__',result.diagnostics[0].message)
-            self.assertEqual(result.diagnostics[0].line,3)
-
     def test_generation_is_deterministic_across_python_hash_seeds(self):
         source=CASES['class_name_not_in_globals']['main.py']
         script=('import hashlib;from py2fastrust import transpile,TranspileOptions;'
@@ -306,6 +296,40 @@ class ClassNamespaceCapabilityTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class ClassNamespaceExecutionTests(unittest.TestCase):
     exercise=support.NativeLinkedModuleTests.exercise
+
+    def test_empty_slots_reject_unknown_attribute(self):
+        self.exercise({'main.py': 'class Box:\n __slots__=()\n def __init__(self):self.value=1\nBox()\n'})
+
+    def test_conditional_fields_keep_branch_values_and_module_fallback(self):
+        from test_native_exception_handlers import compare
+
+        source = '''reward = 11
+class Seats:
+    if int(input()):
+        reward = 7
+        if reward > 0:
+            bonus = reward + 1
+    snapshot = reward
+print(Seats.snapshot)
+try:
+    print(Seats.reward, Seats.bonus)
+except AttributeError as exc:
+    print(str(exc))
+'''
+        for data in ('0\n', '1\n'):
+            with self.subTest(data=data):
+                compare(self, source, data)
+
+    def test_conditional_class_body_without_attribute_observer(self):
+        from test_native_exception_handlers import compare
+
+        compare(self, '''class Seats:
+    if True:
+        score = 2
+    else:
+        score = 3
+    print(score)
+''', '')
 
 
 def _execution(files):

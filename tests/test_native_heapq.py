@@ -14,9 +14,8 @@ from py2fastrust import transpile,TranspileOptions
 
 class HeapProofTests(unittest.TestCase):
     def test_unsupported_public_stream_selection_and_payloads_are_explicit(self):
-        sources=["import heapq\nprint(list(heapq.merge([1],[2])))\n",
-                 "import heapq\nh=[1,'x']\nheapq.heapify(h)\n",
-                 "import heapq\nh=[]\nxs=[1]\nout=heapq.heappushpop(h,xs)\nprint(xs,out)\n"]
+        sources=["import heapq\nprint(list(heapq.merge([1],[2],key=abs)))\n",
+                 "import heapq\nh=[1,'x']\nheapq.heapify(h)\n"]
         for source in sources:
             for mode in ('i64','i128','bigint'):
                 with self.subTest(mode=mode,source=source):
@@ -63,6 +62,47 @@ class HeapExecutionTests(unittest.TestCase):
     def test_fixed_tuple_float_payloads_have_native_identity_comparisons(self):
         self.compare('import heapq\nh=[(1.0,),(2.0,)]\nheapq.heapify(h)\nprint(h)\n')
 
+    def test_mixed_integer_float_order_without_rounding(self):
+        self.compare('''import heapq
+h = [2.5, 1, False, -1.5, 9007199254740993, 9007199254740992.0]
+heapq.heapify(h)
+print(h)
+print(heapq.heappushpop(h, 0.25), h)
+print(heapq.heapreplace(h, -3), h)
+while h:
+    value = heapq.heappop(h)
+    print(value, type(value).__name__)
+''')
+
+    def test_float_list_heap_keys_keep_nan_identity_and_lexicographic_order(self):
+        self.compare('''import heapq
+nan = float('nan')
+other_nan = float('nan')
+heap = [[nan, 2.0], [nan, 1.0], [other_nan, 3.0], [0.0]]
+heapq.heapify(heap)
+print(heap)
+while heap:
+    print(heapq.heappop(heap))
+heap = [[-0.0, 2.0], [0.0, 1.0], [4.0], [4.0, -1.0]]
+heapq.heapify_max(heap)
+print(heapq.heapreplace_max(heap, [1.0]), heap)
+''')
+
+    def test_bigint_frame_heap_preserves_exact_order_and_unordered_nan(self):
+        self.compare('''import heapq
+h = [1 << 1000, float('inf'), float('nan'), -(1 << 1000), -0.5]
+try:
+    heapq.heapify_max(h)
+    print(h)
+    print(heapq.heapreplace_max(h, 1.5), h)
+    print(heapq.heappush_max(h, False), h)
+    while h:
+        value = heapq.heappop_max(h)
+        print(value, type(value).__name__)
+except TypeError as error:
+    print(str(error))
+''', modes=('bigint',))
+
     def test_original_top_selection_sources_execute(self):
         self.compare('from heapq import nlargest\nprint(nlargest(2,[1,2]))\n')
         self.compare('import heapq\nheapq.nsmallest(2,[1,2])\n')
@@ -77,6 +117,34 @@ print(heapq.heappushpop(h,4),h)
 print(heapq.heapreplace(h,-9),h)
 while h:print(heapq.heappop(h),end='|')
 print()
+''')
+
+    def test_builtin_list_keys_use_lexicographic_order(self):
+        self.compare('''import heapq
+h=[[2],[1]]
+heapq.heapify(h)
+print(heapq.heappop(h))
+''')
+
+    def test_heap_list_keys_keep_live_aliases_across_core_operations(self):
+        self.compare('''from heapq import heapify, heappush, heappop, heapreplace, heappushpop, heapify_max, heappop_max
+first=[3,2]
+other=[6]
+last=[3,2,0]
+rows=[last,other,first]
+heapify(rows)
+print(heappop(rows) is first,rows)
+alias=last
+alias[0]=5
+two=[2]
+heappush(rows,two)
+print(heappop(rows) is two,rows)
+replacement=[8]
+print(heapreplace(rows,replacement) is last,rows)
+heapify_max(rows)
+print(heappop_max(rows) is replacement,rows)
+empty=[]
+print(heappushpop(empty,first) is first,empty)
 ''')
 
     def test_314_max_heap_operations_and_layout(self):

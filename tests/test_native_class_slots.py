@@ -49,12 +49,10 @@ print(x.score + x.extra, y.score + y.bonus + y.extra)
         compare(self, 'class Q:\n    __slots__ = "a"\nq = Q()\ntry:\n    print(q.a)\nexcept AttributeError as error:\n    print("AttributeError", error)\nq.a = 5\nprint(q.a)\nprint(Q().a)\n', '')
 
     def test_other_slot_protocols_are_positioned(self):
-        cases = [('class A:\n    __slots__ = ("x",)\n    def __init__(self):\n        self.y = 1\nA()\n', 4),
-                 ('class A:\n    __slots__ = ("x",)\n    x = 3\n', 2),
+        cases = [('class A:\n    __slots__ = ("x",)\n    x = 3\n', 2),
                  ('names = ("x",)\nclass A:\n    __slots__ = names\n', 3),
                  ('class A:\n    __slots__ = ("__x",)\n', 2),
                  ('class A:\n    __slots__ = ()\nprint(A.__slots__)\n', 3),
-                 ('class A:\n    __slots__ = ("x",)\nclass B(A):\n    __slots__ = ()\nB().extra = 1\n', 5),
                  ('class A:\n    __slots__ = ("x",)\nclass B(A):\n    pass\nprint(B.x)\n', 5),
                  ('class A:\n    __slots__ = ("x",)\nclass B(A):\n    x = 3\nprint(B().x)\n', 3)]
         for source, line in cases:

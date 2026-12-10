@@ -10,6 +10,7 @@ class Row:
     cursor:object=None
     element:object=None
     positional:bool=False
+    noniterable:bool=False
 
 
 @dataclass
@@ -19,6 +20,7 @@ class Update:
     source:object=None
     cursor:object=None
     rows:dict=field(default_factory=dict)
+    pair_branches:dict=field(default_factory=dict)
     error:str|None=None
 
 
@@ -99,18 +101,20 @@ def _closed_inner(model,kind):
     return False
 
 
-def _rows(model,plan,node,site,item,owners,environment):
+def analyze_pairs(model,plan,node,item,owners,environment):
+    """Infer key and value layouts for the reached dictionary pair entries."""
     from .native_classes import Cell,shape,ClassUnsupported
     from .native_class_iterators import default_noniterable
     choices=alternatives(shape(item))
+    rows = {}
     for kind in choices:
         if kind is None:
             if model.final:raise ClassUnsupported(node,'dict.update pair element representation remains unresolved',proof='resolved dictionary update pair')
             continue
         if isinstance(kind,EmptyType):continue
         actual=item if len(choices)==1 else model.namespace.representation(kind,[item],node)
-        if isinstance(kind,TupleType)and not getattr(kind,'_native_named_tuple',False):
-            row=Row(fields=tuple(actual.root().args));site.rows[kind]=row
+        if isinstance(kind,TupleType):
+            row=Row(fields=tuple(actual.root().args));rows[kind]=row
             if len(row.fields)==2:_contribute(model,node,owners,*row.fields)
             continue
         if list_type(kind):
@@ -120,22 +124,26 @@ def _rows(model,plan,node,site,item,owners,environment):
                 row=Row(fields=members,positional=True)
             else:
                 member=model.item(actual,node);row=Row(element=member)
-            site.rows[kind]=row
+            rows[kind]=row
             if row.fields is None:_contribute(model,node,owners,row.element,row.element)
             elif len(row.fields)==2:_contribute(model,node,owners,*row.fields)
             continue
         if isinstance(kind,TupleSequenceType):
-            row=Row(element=model.item(actual,node));site.rows[kind]=row
+            row=Row(element=model.item(actual,node));rows[kind]=row
             _contribute(model,node,owners,row.element,row.element)
             continue
         if default_noniterable(model,kind):
-            raise ClassUnsupported(node,'dict.update encountered a noniterable pair element; Python 3.14 adds a per-element exception note, and that separate exception-note protocol is not implemented',types=(('pair element',kind),),proof='dictionary update pair conversion exception notes')
+            model.exceptions.require(node)
+            model.native_dict_update_pair_notes=True
+            rows[kind]=Row(noniterable=True)
+            continue
         if not _closed_inner(model,kind):
             raise ClassUnsupported(node,'dict.update inner pair iteration requires its full materialization, hint callbacks and TypeError exception-note protocol; that custom pair provider has no proved native conversion capability',types=(('pair element',kind),),proof='closed dictionary update pair materialization')
         cursor=model.iterators.source(plan,node,actual,identity=('dict_update_inner',kind),environment=environment)
         member=model.iterators.demand(plan,node,Cell(cursor),environment)
-        row=Row(cursor=cursor,element=member);site.rows[kind]=row
+        row=Row(cursor=cursor,element=member);rows[kind]=row
         _contribute(model,node,owners,member,member)
+    return rows
 
 
 def analyze_values(model,plan,node,receiver,arguments,keywords,environment,*,identity=None):
@@ -150,21 +158,31 @@ def analyze_values(model,plan,node,receiver,arguments,keywords,environment,*,ide
     require_origin(model,node,choices)
     if error:return site
     if arguments:
-        site.source=arguments[0];sources=alternatives(shape(site.source))
-        mapped=[kind for kind in sources if mapping_kind(kind)and kind.record.category=='dict']
-        if mapped and len(mapped)==len(sources):
-            for source in mapped:
-                if model.final and not proved(source,model):
-                    raise ClassUnsupported(node,'dict.update mapping source has an unproved constructor/copy origin',proof='closed dictionary update mapping source')
-                _contribute(model,node,choices,source.record.key,source.record.value)
-        else:
-            if mapped:raise ClassUnsupported(node,'dict.update joined mapping and pair-iterable sources need a per-source acquisition phase not implemented by this adapter',proof='dictionary update source protocol alternatives')
+        from .native_mapping_proxy import backing_cell
+        site.source=backing_cell(model,arguments[0],node);sources=alternatives(shape(site.source))
+        mapped = {kind for kind in sources if mapping_kind(kind) and kind.record.category == 'dict'}
+        for source in sources:
+            if source not in mapped:
+                continue
+            if model.final and not proved(source,model):
+                raise ClassUnsupported(node,'dict.update mapping source has an unproved constructor/copy origin',proof='closed dictionary update mapping source')
+            _contribute(model,node,choices,source.record.key,source.record.value)
+
+        def pairs(value, source_kinds, cursor_identity):
             from .native_class_iterators import default_noniterable
-            if model.final and not all(default_noniterable(model,kind)or iterable_origin(kind,model)for kind in sources):
-                raise ClassUnsupported(node,'dict.update source may expose a custom keys or dynamic mapping protocol; treating it as a pair iterable is not implemented',types=(('source',shape(site.source)),),proof='canonical mapping-versus-pairs update protocol')
-            site.cursor=model.iterators.source(plan,node,site.source,identity=('dict_update_outer',identity),environment=environment)
-            item=model.iterators.demand(plan,node,Cell(site.cursor),environment)
-            _rows(model,plan,node,site,item,choices,environment)
+            if model.final and not all(default_noniterable(model,kind) or iterable_origin(kind,model) for kind in source_kinds):
+                raise ClassUnsupported(node,'dict.update source may expose a custom keys or dynamic mapping protocol; treating it as a pair iterable is not implemented',types=(('source',shape(value)),),proof='canonical mapping-versus-pairs update protocol')
+            cursor = model.iterators.source(plan,node,value,identity=cursor_identity,environment=environment)
+            item = model.iterators.demand(plan,node,Cell(cursor),environment)
+            return cursor, analyze_pairs(model,plan,node,item,choices,environment)
+
+        if not mapped:
+            site.cursor, site.rows = pairs(site.source, sources, ('dict_update_outer', identity))
+        else:
+            for kind in sources:
+                if kind not in mapped:
+                    source = model.namespace.representation(kind, [site.source], node)
+                    site.pair_branches[kind] = pairs(source, (kind,), ('dict_update_outer', identity, kind))
     for name,value in keywords:_contribute(model,node,choices,Cell('str'),value)
     return site
 
@@ -208,12 +226,14 @@ def _length_error(emitter,node,index,count):
     return emitter.at('Err::<(),String>(format!("ValueError: dictionary update sequence element #{} has length {}; 2 is required",'+index+','+count+'))',node)+';'
 
 
-def _row(emitter,node,site,owner,value,index):
+def _row(emitter,node,rows,owner,value,index):
     from .native_classes import Expression,shape
     from .native_unions import project
     def leaf(kind,code):
         if isinstance(kind,EmptyType):return 'native_empty::<()>('+code+');'
-        row=site.rows[kind]
+        row=rows[kind]
+        if row.noniterable:
+            return f'let _=&({code});class_dict_update_bad_row({index},{node.lineno},{emitter.location_code()})?;'
         if row.fields is not None:
             if len(row.fields)!=2:return _length_error(emitter,node,index,str(len(row.fields)))
             if list_type(kind):
@@ -253,21 +273,45 @@ def _row(emitter,node,site,owner,value,index):
     return project(value.kind,value.code,lambda kind,code:'{'+leaf(kind,code)+'}')+';'
 
 
+def emit_pairs(emitter, node, owner, source, cursor, rows):
+    """Consume rows in order and validate each pair before inserting it."""
+    from .native_classes import Expression
+    index = emitter.fresh()
+
+    def insert(e, value):
+        step = (index + '.checked_add(1).ok_or_else(||native_error("OverflowError: dictionary update pair index".to_owned(),'
+                + str(node.lineno) + ',' + e.location_code() + '))?')
+        return _row(e, node, rows, owner, value, index) + index + '=' + step + ';'
+
+    setup = 'let mut ' + index + '=0usize;'
+    if getattr(source.kind, '_native_class_generator', False):
+        return setup + emitter.model.generators.consume(emitter, node, 'dictionary_pairs', source, [], {}, 'none',
+                                                        append_item=insert).code + ';'
+    before, iterator = emitter.capture(emitter.model.iterators.construct(emitter, node, source, kind=cursor))
+    pulled = emitter.model.iterators.pull(emitter, node, iterator)
+    item = emitter.fresh()
+    return (before + setup + 'loop{let Some(' + item + ')=(' + pulled.code + ')else{break;};'
+            + insert(emitter, Expression(item, pulled.kind)) + '}')
+
+
 def _consume(emitter,node,site,owner,source):
     from .native_classes import Expression,shape
-    from .native_class_mappings import mapping_kind
     from .native_unions import project
-    if site.cursor is None:
-        def merge(kind,code):
-            other,read,info,key,val=(emitter.fresh()for _ in range(5))
-            copied=preparation(emitter,node,owner.code,'prepare_mapping_info',info)
-            before='let '+other+'=('+code+').clone();'
-            body='let '+info+'={'+other+'.borrow().entries.mapping_seed()};'+copied if emitter.model.mappings.views.positions_enabled()else''
-            body+='let '+read+'='+other+'.borrow();for ('+key+','+val+')in '+read+'.entries.iter(){'+_insert(emitter,node,owner,Expression(key+'.clone()',shape(kind.record.key)),Expression(val+'.clone()',shape(kind.record.value)))+'}'
-            return before+'if Rc::as_ptr(&'+owner.code+')as *const ()!=Rc::as_ptr(&'+other+')as *const (){'+body+'}'
-        return project(source.kind,source.code,lambda kind,code:'{'+merge(kind,code)+'}')+';'
-    before,iterator=emitter.capture(emitter.model.iterators.construct(emitter,node,source,kind=site.cursor));pulled=emitter.model.iterators.pull(emitter,node,iterator);item,index=(emitter.fresh()for _ in range(2))
-    return before+'let mut '+index+'=0usize;loop{let Some('+item+')=('+pulled.code+')else{break;};'+_row(emitter,node,site,owner,Expression(item,pulled.kind),index)+index+'='+index+'.checked_add(1).ok_or_else(||native_error("OverflowError: dictionary update pair index".to_owned(),'+str(node.lineno)+','+emitter.location_code()+'))?;}'
+    if site.cursor is not None:
+        return emit_pairs(emitter,node,owner,source,site.cursor,site.rows)
+
+    def merge(kind,code):
+        if kind in site.pair_branches:
+            cursor, rows = site.pair_branches[kind]
+            return emit_pairs(emitter,node,owner,Expression('('+code+').clone()',kind),cursor,rows)
+        other,read,info,key,val=(emitter.fresh()for _ in range(5))
+        copied=preparation(emitter,node,owner.code,'prepare_mapping_info',info)
+        before='let '+other+'=('+code+').clone();'
+        body='let '+info+'={'+other+'.borrow().entries.mapping_seed()};'+copied if emitter.model.mappings.views.positions_enabled()else''
+        body+='let '+read+'='+other+'.borrow();for ('+key+','+val+')in '+read+'.entries.iter(){'+_insert(emitter,node,owner,Expression(key+'.clone()',shape(kind.record.key)),Expression(val+'.clone()',shape(kind.record.value)))+'}'
+        return before+'if Rc::as_ptr(&'+owner.code+')as *const ()!=Rc::as_ptr(&'+other+')as *const (){'+body+'}'
+
+    return project(source.kind,source.code,lambda kind,code:'{'+merge(kind,code)+'}')+';'
 
 
 def emit_values(emitter,node,site,owner,arguments,keywords,wanted):
@@ -280,7 +324,9 @@ def emit_values(emitter,node,site,owner,arguments,keywords,wanted):
     setup,owner=emitter.capture(owner)
     def update(kind,code):
         stable=emitter.fresh();target=Expression(stable,kind);body='let '+stable+'=('+code+').clone();'
-        if arguments:body+=_consume(emitter,node,site,target,arguments[0])
+        if arguments:
+            from .native_mapping_proxy import backing
+            body+=_consume(emitter,node,site,target,backing(emitter,arguments[0],node))
         if keywords:body+=preparation(emitter,node,stable,'prepare_keywords',str(len(keywords)))
         from .native import _string
         for name,value in keywords:body+=_insert(emitter,node,target,Expression('NativeText::from('+_string(name)+')','str'),value)

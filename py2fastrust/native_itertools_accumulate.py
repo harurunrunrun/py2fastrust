@@ -42,8 +42,33 @@ def _bind(positional,keywords):
     return [values['iterable'],values.get('func'),values.get('initial')],None
 
 
+def _may_start_with_item(record):
+    from .native_classes import shape
+
+    return 'none' in alternatives(shape(record.initial))
+
+
+def _contribute_seed(registry,record,item,node):
+    from .native_classes import shape
+
+    seed=record.initial.root()
+    if seed.tag is None:return
+    if not _may_start_with_item(record):
+        registry._contribute(record.element,seed,node)
+        return
+    registry._contribute(record.element,item,node)
+    if seed.tag=='union':
+        for branch in seed.args:
+            if shape(branch) not in (None,'none'):
+                registry._contribute(record.element,branch,node)
+    elif seed.tag!='none':
+        for kind in alternatives(shape(seed)):
+            if kind not in (None,'none'):
+                registry._contribute(record.element,registry.model.cell_for_kind(kind),node)
+
+
 def analyze(model,plan,node,identity,positional,keywords,environment,*,factory):
-    from .native_classes import Cell,shape
+    from .native_classes import Cell
     from .native_itertools import ToolCall
     values,error=bind(positional,keywords)
     if error:return ToolCall(factory('none'),error=error)
@@ -58,9 +83,7 @@ def analyze(model,plan,node,identity,positional,keywords,environment,*,factory):
     registry._contribute(record.callback,values[1]if values[1]is not None else Cell('none'),node)
     registry._contribute(record.initial,values[2]if values[2]is not None else Cell('none'),node)
     record.input_types=(registry.source(plan,node,values[0],('accumulate',0),environment=environment),)
-    registry._contribute(record.element,registry.item(record.input_types[0]),node)
-    for kind in alternatives(shape(record.initial)):
-        if kind is not None and kind!='none':registry._contribute(record.element,model.cell_for_kind(kind),node)
+    _contribute_seed(registry,record,registry.item(record.input_types[0]),node)
     return ToolCall(factory(record.kind),record)
 
 
@@ -71,14 +94,22 @@ def emit(emitter,node,identity,call,positional,keywords):
     record=call.iterator;record.emitted=True
     callback=values[1]if values[1]is not None else Expression('()','none')
     initial=values[2]if values[2]is not None else Expression('()','none')
-    def branch(kind,code):
-        owned='('+code+').clone()'if union_kind(initial.kind)else code
-        return 'None'if kind=='none'else'Some('+emitter.coerce(Expression(owned,kind),shape(record.element),node)+')'
-    initial_code=project(initial.kind,initial.code,branch)if union_kind(initial.kind)else branch(initial.kind,initial.code)
     total=emitter.fresh()
+    wanted=shape(record.element)
+    total_type=emitter.rust_type(wanted)
+    if _may_start_with_item(record):
+        def branch(kind,code):
+            owned='('+code+').clone()'if union_kind(initial.kind)else code
+            return 'None'if kind=='none'else'Some('+emitter.coerce(Expression(owned,kind),wanted,node)+')'
+        initial_code=project(initial.kind,initial.code,branch)if union_kind(initial.kind)else branch(initial.kind,initial.code)
+        total_type='Option<'+total_type+'>'
+        pending=total+'.is_some()'
+    else:
+        initial_code=emitter.coerce(initial,wanted,node)
+        pending='true'
     source=emitter.model.iterators.construct(emitter,node,values[0],kind=record.input_types[0])
-    code='{'+f'let {total}:Option<{emitter.rust_type(shape(record.element))}>={initial_code};'
-    code+=f'Rc::new(RefCell::new(ClassIteratorState_{record.index}{{source:{source.code},callback:{callback.code},pending:{total}.is_some(),total:{total}}}))'+'}'
+    code='{'+f'let {total}:{total_type}={initial_code};'
+    code+=f'Rc::new(RefCell::new(ClassIteratorState_{record.index}{{source:{source.code},callback:{callback.code},pending:{pending},total:{total}}}))'+'}'
     return Expression(code,record.kind)
 
 
@@ -93,8 +124,8 @@ class AccumulateState:
         from .native_classes import Cell,Environment,shape
         from .native_aot_callables import analyze_values
         item=registry.demand(plan,node,Cell(record.input_types[0]),environment,active+(record.index,))
-        registry._contribute(record.element,item,node)
-        if isinstance(shape(item),EmptyType)or shape(item)is None:return record.element
+        _contribute_seed(registry,record,item,node)
+        if isinstance(shape(item),EmptyType)or shape(item)is None or shape(record.element)is None:return record.element
         for kind in alternatives(shape(record.callback)):
             if kind is None:continue
             if kind=='none':
@@ -122,8 +153,10 @@ class AccumulateState:
     @staticmethod
     def fields(emitter,record):
         from .native_classes import shape
+        total=emitter.rust_type(shape(record.element))
+        if _may_start_with_item(record):total='Option<'+total+'>'
         return (f'source:{emitter.rust_type(record.input_types[0])},pending:bool,'
-                f'total:Option<{emitter.rust_type(shape(record.element))}>,callback:{emitter.rust_type(shape(record.callback))}')
+                f'total:{total},callback:{emitter.rust_type(shape(record.callback))}')
 
     @staticmethod
     def pull(registry,emitter,node,value,active):
@@ -135,7 +168,10 @@ class AccumulateState:
         label='accumulate_pull_'+emitter.fresh()
         nested=registry.pull(emitter,node,Expression(source,record.input_types[0]),active+(record.index,))
         code="'"+label+':{'
-        code+='{let mut '+state+'='+value.code+'.borrow_mut();if '+state+'.pending{'+state+'.pending=false;break \''+label+' '+state+'.total.clone();}}'
+        optional_total=_may_start_with_item(record)
+        initial=state+'.total.clone()'
+        if not optional_total:initial='Some('+initial+')'
+        code+='{let mut '+state+'='+value.code+'.borrow_mut();if '+state+'.pending{'+state+'.pending=false;break \''+label+' '+initial+';}}'
         code+='let '+source+'={'+value.code+'.borrow().source.clone()};'
         code+='let Some('+item+')=('+nested.code+')else{break \''+label+' None;};'
         if isinstance(nested.kind,EmptyType):return Expression('{'+code+'match '+item+'{}}}',wanted)
@@ -147,6 +183,12 @@ class AccumulateState:
             return emit_values(emitter,node,site,Expression("("+code+").clone()",kind),[Expression(previous+'.clone()',wanted),Expression(item,nested.kind)],[],wanted).code
         operation=project(shape(record.callback),callback,branch)if union_kind(shape(record.callback))else branch(shape(record.callback),callback)
         optional=registry._callback_result(emitter,Expression(operation,wanted))
-        code+='let '+result+'=if let Some('+previous+')='+previous+'{let Some(value)=('+optional.code+')else{break \''+label+' None;};value}else{'+emitter.coerce(Expression(item,nested.kind),wanted,node)+'};'
-        code+=value.code+'.borrow_mut().total=Some('+result+'.clone());Some('+result+')}'
+        step='let Some(value)=('+optional.code+')else{break \''+label+' None;};value'
+        stored=result+'.clone()'
+        if optional_total:
+            code+='let '+result+'=if let Some('+previous+')='+previous+'{'+step+'}else{'+emitter.coerce(Expression(item,nested.kind),wanted,node)+'};'
+            stored='Some('+stored+')'
+        else:
+            code+='let '+result+'={'+step+'};'
+        code+=value.code+'.borrow_mut().total='+stored+';Some('+result+')}'
         return Expression('{'+code+'}',wanted)

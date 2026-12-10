@@ -50,22 +50,29 @@ def domain(kind):
     if getattr(kind,'_native_property',False):return 'property'
     if getattr(kind,'_native_builtin_type',False):return 'builtin_type'
     if getattr(kind,"_native_bound_mapping_method",False):return "function"
-    if getattr(kind,'_native_item_getter',False):return 'function'
-    if getattr(kind,'_native_list_item_method',False):return 'function'
+    if getattr(kind,'_native_item_getter',False)or getattr(kind,'_native_operator_selector',False):return 'function'
+    if getattr(kind,'_native_partial',False) or getattr(kind,'_native_wraps_factory',False):return 'function'
+    if getattr(kind,'_native_identity_call',False):return 'function'
+    if getattr(kind,'_native_sequence_item_method',False):return 'function'
     if getattr(kind,'_native_random_method',False):return 'function'
     if getattr(kind,'_native_list_bound_method',False):return 'function'
-    if getattr(kind,'_native_text_predicate',False):return 'function'
+    if getattr(kind,'_native_int_bit_method',False) or getattr(kind,'_native_round_method',False):return 'function'
+    if getattr(kind,'_native_text_method',False):return 'function'
     if getattr(kind,'_native_iterator_next',False):return 'function'
     if getattr(kind,'_native_bound_deque_method',False):return 'function'
     if getattr(kind,'_native_fromkeys_method',False):return 'function'
     if getattr(kind,'_native_bytearray',False):return 'bytearray'
+    if getattr(kind,'_native_memoryview',False):return 'memoryview'
     if getattr(kind,'_native_array',False):return 'array'
     if getattr(kind,'_native_slice_object',False):return 'slice'
     if getattr(kind,'_native_random',False):return 'random'
+    if getattr(kind,'_native_topology_sorter',False):return 'topology_sorter'
     if getattr(kind,'_native_exception_class',False):return 'exception_class'
     if getattr(kind,'_native_exception_value',False):return 'exception_value'
+    if getattr(kind,'_native_caught_exception',False):return 'caught_exception'
+    if getattr(kind,'_native_context_metadata',False):return kind._native_kind_tag
     if getattr(kind,"_native_builtin_singleton",False):return "builtin_singleton"
-    if getattr(kind,'_native_cmp_key',False):return 'cmp_key'
+    if getattr(kind,'_native_cmp_key',False)or getattr(kind,'_native_cmp_wrapper',False):return 'cmp_key'
     if getattr(kind,'_native_class_deque',False):return 'deque'
     if getattr(kind,'_native_mapping_view',False):return 'dict_view'
     if getattr(kind,"_native_class_mapping",False):return kind.record.category
@@ -260,10 +267,17 @@ class ClassPlan:
     source_unit: object = None
     module_name: str = "__main__"
     canonical_name: str | None = None
-    # Single source-class inheritance: the statically proved base ClassPlan,
-    # and whether any source class names this one as its base.
     base: object = None
+    secondary_bases: tuple = ()
+    source_mro: tuple = ()
     subclassed: bool = False
+    multiple_subclass: bool = False
+    abc_root: bool = False
+    typed_dict: bool = False
+    abc_hierarchy: bool = False
+    abstract_definitions: set = field(default_factory=set)
+    abstract_methods: tuple = ()
+    abc_guarded_members: set = field(default_factory=set)
 
 
 @dataclass(eq=False)
@@ -289,6 +303,7 @@ class FunctionPlan:
     source_unit: object = None
     module_name: str = "__main__"
     definition_key: object = None
+    reached_noncall_return: bool | None = None
 
     @property
     def runtime_parameters(self):
@@ -308,6 +323,7 @@ class Environment(dict):
         super().__init__(values)
         known=getattr(values,"definite",None)if definite is None else definite
         self.definite=set(self)if known is None else set(known)
+        self.analysis_index=getattr(values,"analysis_index",None)
         if hasattr(values,"enclosing_global_names"):
             self.enclosing_global_names=values.enclosing_global_names
 
@@ -315,8 +331,9 @@ class Environment(dict):
 class Model:
     BUILTINS = {"type","input", "property", "print", "range", "len", "int", "bool", "str", "float",
                 "list", "map", "enumerate", "filter", "iter", "next", "any", "all", "sum", "min", "max", "abs", "id"}
-    DATA = {'int_bool', 'function', 'exception_value', 'range', 'dict', 'object', 'exception_class', 'union', 'globals_dict', 'complex', 'float', 'bool', 'dict_view', 'str', 'tuple_sequence', 'none', 'bytes', 'bytearray', 'array', 'tuple', 'builtin_singleton', 'list', 'int', 'set', 'wide'}
-    INTRINSICS = {"sys", "stdin", "stdin_buffer", "stdin_file", "stderr", "reader_text", "reader_bytes", "read_text", "read_bytes", "stdout", "write_text", "flush_text", "write_error", "flush_error"}
+    DATA = {'int_bool', 'function', 'exception_value', 'range', 'dict', 'object', 'exception_class', 'union', 'globals_dict', 'complex', 'float', 'bool', 'dict_view', 'str', 'tuple_sequence', 'none', 'bytes', 'bytearray', 'memoryview', 'array', 'tuple', 'builtin_singleton', 'list', 'int', 'set', 'wide', 'topology_sorter'}
+    from .native_class_stdio import CALLABLES as STREAM_CALLABLES
+    INTRINSICS = {"sys", "stdin", "stdin_buffer", "stdin_file", "stderr", "stdout", "stdout_buffer"} | STREAM_CALLABLES
 
     def __init__(self, tree, filename, integer, trusted_imports, unit=None, string_mode="ascii"):
         self.tree, self.filename, self.integer = tree, filename, integer
@@ -372,6 +389,7 @@ class Model:
         self.lambda_cells=LambdaCells(self)
         self.lexical=self.create_lexical_cells()
         self.callable_cells=self.create_callable_cells()
+        self.character_builtin_calls={}
         from .native_class_iterators import Iterators
         self.iterators=Iterators(self)
         from .native_source_generators import prepare as prepare_source_generators
@@ -566,11 +584,11 @@ class Model:
         self.records[(plan.index, id(node))] = result
         return result
 
-    def field(self, owner, name, node, writing=False):
-        if name in owner.methods:
+    def field(self, owner, name, node, writing=False, *, property_fallback=False):
+        if name in owner.methods and not property_fallback:
             registry=getattr(self,'class_namespaces',None)
             member=registry.lookup(owner,name)if registry is not None else None
-            if not(writing and member is not None and member.descriptor in {'function','staticmethod','classmethod'}
+            if not(writing and member is not None and member.descriptor in {'function','staticmethod','classmethod','cached_property'}
                    and not registry.special_name(name)):
                 if writing:
                     raise ClassUnsupported(node,"shadowing this decorated/special method requires its instance descriptor replacement protocol",proof="special instance method replacement")
@@ -590,10 +608,14 @@ class Model:
         admitted_descriptor=(owner is not None and registry is not None and
                              registry.member(owner,self.unit.name_for(node)).descriptor!="function")
         cache_decorator=None
-        if getattr(node,"decorator_list",())and not admitted_descriptor:
+        source_decorators=False
+        if getattr(node,"decorator_list",())and not admitted_descriptor and (owner is None or node not in owner.abstract_definitions):
             from .native_function_cache import candidate
+            from .native_source_decorators import module_scope
             cache_decorator=candidate(node)if owner is None else None
-            if cache_decorator is None:
+            source_decorators=(owner is None and hasattr(self, 'module_linker')
+                               and module_scope(self.unit, node))
+            if cache_decorator is None and not source_decorators:
                 raise ClassUnsupported(node.decorator_list[0],"decorator calls can replace the method/function object at definition time; that native decorated-callable capture is not implemented on the class path",operation=f"decorator of function {name!r}")
         from .native_lazy_typing import inert_type_params
         if getattr(node,"type_params",())and not inert_type_params(node):
@@ -601,6 +623,7 @@ class Model:
         arguments = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
         plan = FunctionPlan(node, len(self.plans), owner)
         plan.cache_decorator=cache_decorator
+        plan.source_decorators=source_decorators
         self.bind_plan_origin(plan,node)
         if self.unit is not None:
             signature=self.unit.signature_for(node)
@@ -617,15 +640,19 @@ class Model:
         plan.keyword_only=list(signature.keyword_only)
         for name in signature.parameters:plan.arguments[name]=Cell()
         plan.declared=set(signature.local_names)
+        from .native_function_instances import module_instanced
+        instance_defaults=module_instanced(self,node)
         defaults=[(slot.name,slot.expression)for slot in signature.defaults]
+        from .native_function_defaults import retains_defaults
+        observed=owner is None and isinstance(node,ast.FunctionDef) and retains_defaults(self,node)
         for name, value in defaults:
             literal = value.operand if isinstance(value, ast.UnaryOp) and isinstance(value.op, (ast.UAdd, ast.USub)) else value
             plan.defaults[name] = value
             constant=(isinstance(literal,ast.Constant)and type(literal.value)in {int,bool,float,complex,str,type(None)}
                       and (not isinstance(value,ast.UnaryOp)or type(literal.value)in {int,bool,float,complex}))
-            if not constant:
+            if not constant or observed:
                 plan.default_cells[name]=Cell()
-                self.namespace.defaults[(plan.index,name)]=plan.default_cells[name]
+                if not instance_defaults:self.namespace.defaults[(plan.index,name)]=plan.default_cells[name]
                 continue
             # These are total, immutable literal defaults. Capture their value
             # once at definition planning, including unused methods.
@@ -698,26 +725,41 @@ class Model:
             if isinstance(value, ast.arg) and value.arg in names:
                 if self.unit is None or binding_owners.get(self.unit.ordinal(value))==0:raise ClassUnsupported(value)
 
-    def discover_class(self,node,key,*,parent=None,base=None):
+    def discover_class(self,node,key,*,parent=None,base=None,abc_root=False,typed_dict_root=False,
+                       secondary_bases=(),source_mro=()):
         """Register one original class AST under its canonical definition key."""
         registry=getattr(self,"class_namespaces",None)
-        if node.bases and registry is None or node.keywords or node.decorator_list and(registry is None or parent is not None)or node.type_params:
+        typed_dict=typed_dict_root or (base is not None and base.typed_dict)
+        if node.bases and registry is None or node.keywords and not typed_dict or node.decorator_list and(registry is None or parent is not None)or node.type_params:
             raise ClassUnsupported(node)
-        owner=ClassPlan(node,len(self.classes),canonical_name=key,base=base)
+        owner=ClassPlan(node,len(self.classes),canonical_name=key,base=base,abc_root=abc_root,typed_dict=typed_dict,
+                        secondary_bases=secondary_bases,source_mro=source_mro)
+        if typed_dict:
+            from .native_typed_dict import plan as plan_typed_dict
+            plan_typed_dict(owner)
+        if abc_root or base is not None and base.abc_hierarchy:
+            from .native_abc import plan as plan_abc
+            plan_abc(self, self.unit.original_unit(node), owner)
         if node.decorator_list:
+            from .native_source_class_decorators import dataclass_candidate
             from .native_dataclasses import plan as plan_dataclass
-            plan_dataclass(self,owner)
-        ancestor=base
-        while ancestor is not None:
-            ancestor.subclassed=True;ancestor.used=True
-            ancestor=ancestor.base
+            if dataclass_candidate(self,owner):plan_dataclass(self,owner)
+            elif node.bases or node.keywords:
+                raise ClassUnsupported(node,'ordinary class decorators require a stable ordinary source instance layout',
+                                       proof='decorated source class layout')
+            else:owner.source_decorators=True
+        from .native_class_inheritance import _ancestors
+        for ancestor in _ancestors(owner):
+            ancestor.subclassed=True
+            ancestor.used=True
+            if source_mro:ancestor.multiple_subclass=True
         if self.unit is not None:
             owner.source_unit=self.unit.original_unit(node)if hasattr(self.unit,"original_unit")else self.unit
             owner.module_name=owner.source_unit.name
         self.classes[key]=owner
         registry=getattr(self,"class_namespaces",None)
         if registry is not None:registry.register(owner,parent)
-        if node.bases and base is None:registry.named_tuples.plan(owner)
+        if node.bases and base is None and not(abc_root or typed_dict):registry.named_tuples.plan(owner)
         from .native_annotations import class_body_statement,class_body_effect
         for member in node.body:
             if isinstance(member,ast.Pass)or isinstance(member,ast.Expr)and isinstance(member.value,ast.Constant)and(type(member.value.value)is str or member.value.value is Ellipsis):
@@ -730,22 +772,33 @@ class Model:
             if registry is not None and registry.class_statement(member):continue
             if not isinstance(member,ast.FunctionDef):
                 if isinstance(member,ast.If):
-                    raise ClassUnsupported(member,'conditional class-body publication needs optional class-slot binding and fallback semantics; that class publication control flow is not implemented',proof='conditional class namespace publication')
+                    raise ClassUnsupported(member,'this class-body conditional contains a statement that needs an unimplemented publication protocol; ordinary assignments, deletion and expressions are supported',proof='conditional class namespace publication')
                 raise ClassUnsupported(member)
             from .native_class_operators import SUPPORTED_SLOTS
-            if member.name.startswith("__")and member.name.endswith("__")and member.name not in {"__init__","__enter__","__exit__","__call__","__copy__","__bytes__","__next__","__int__","__float__","__complex__","__abs__","__round__","__ceil__","__floor__","__trunc__"}|SUPPORTED_SLOTS:
+            from .native_source_attribute_hooks import SLOTS as ATTRIBUTE_HOOKS
+            if member.name.startswith("__")and member.name.endswith("__")and member.name not in {"__init__","__new__","__enter__","__exit__","__call__","__copy__","__bytes__","__next__","__int__","__float__","__complex__","__abs__","__round__","__ceil__","__floor__","__trunc__","__get__","__hash__","__set_name__"}|SUPPORTED_SLOTS|ATTRIBUTE_HOOKS:
                 protocol="truth-value"if member.name in {"__bool__","__len__"}else"special-method"
                 raise ClassUnsupported(member,f"class {node.name!r} defines {member.name}; native {protocol} protocol dispatch for this override is not implemented",operation=f"special method {node.name+'.'+member.name!r}",proof=f"Python {member.name} protocol dispatch")
             name=self.unit.name_for(member)if self.unit is not None else mangle(member.name,node.name)
             if name in owner.methods:
+                if registry is not None and registry.register_property_accessor(owner,name,member):
+                    continue
                 raise ClassUnsupported(member,'source class function '+repr(member.name)+' is defined more than once; preserving each class-body function publication and its captured aliases/defaults requires a versioned class-function plan that is not implemented',proof='versioned class function publication')
             receiver_kind=registry.receiver_kind(owner,member)if registry is not None else None
             owner.methods[name]=self.function(member,owner,receiver_kind=receiver_kind)
             if registry is not None:registry.register_method(owner,name,owner.methods[name])
-        if base is not None:
-            # Attribute lookup continues in the base class: an inherited method
-            # is the base's one function object, called with this receiver.
-            for name,method in base.methods.items():owner.methods.setdefault(name,method)
+        if source_mro:
+            covered=set(registry.own_names[owner.index])
+            for ancestor in source_mro:
+                declarations=registry.own_names[ancestor.index]
+                for name,method in ancestor.methods.items():
+                    if name in declarations and name not in covered:owner.methods[name]=method
+                covered.update(declarations)
+        elif base is not None:
+            # A class namespace entry wins before descriptor binding is decided.
+            for name,method in base.methods.items():
+                if name not in registry.own_names[owner.index]:
+                    owner.methods.setdefault(name,method)
         from .native_source_display import plan_aliases as plan_display_aliases
         plan_display_aliases(self,owner)
         if (registry is not None or any(name not in method.default_literals for method in owner.methods.values()for name in method.defaults)
@@ -776,11 +829,14 @@ class Model:
                       for key,state in sorted(self.loop_feedback.items())),
                 self.class_namespaces.named_tuples.snapshot()if hasattr(self,'class_namespaces')else(),
                 tuple(tuple(shape(value)for value in record.arguments)for record in self.exceptions.records),position_snapshot(self),
-                tuple((key,member.descriptor)for key,member in sorted(self.class_namespaces.members.items()))if hasattr(self,'class_namespaces')else(),initialized_module_snapshot(self),property_snapshot(self),implicit_identity_snapshot(self))
+                tuple((key,member.descriptor,member.property_slot_written,member.property_slot_deleted,member.data_slot_optional)for key,member in sorted(self.class_namespaces.members.items()))if hasattr(self,'class_namespaces')else(),initialized_module_snapshot(self),property_snapshot(self),implicit_identity_snapshot(self))
 
     def analyze_body(self,plan,environment):
         if getattr(plan,'_native_atexit_callback',False):
             return self.atexit_callbacks.analyze_body(plan,environment)
+        if getattr(plan,'_native_exit_display',False):
+            from .native_exit_display import analyze_body
+            return analyze_body(self,plan)
         if getattr(plan,'_native_retained_expression',False):
             return self.retained_generators.analyze_body(plan,environment)
         if isinstance(plan.node,ast.Lambda):
@@ -789,7 +845,14 @@ class Model:
             environment=Environment(environment)
             self.contribute(plan.result,self.expression(plan,plan.node.body,environment),plan.node.body)
             return None
-        result=self.block(plan,plan.node.body,environment)
+        from .native_guard_flow import AnalysisPending
+        previous_return = plan.reached_noncall_return
+        plan.reached_noncall_return = False
+        try:
+            result=self.block(plan,plan.node.body,environment)
+        except AnalysisPending:
+            plan.reached_noncall_return = previous_return
+            raise
         if getattr(plan,'source_generator',None)is not None:return None
         if result is not None:
             # Normal completion is a real result producer, including during
@@ -806,6 +869,8 @@ class Model:
     def run(self):
         if self.unit is not None:
             nodes={self.unit.ordinal(node):node for node in self.iter_nodes()}
+            from .native_module_annotations import guard_bindings
+            guard_bindings(self,nodes)
             for binding in self.unit.bindings:
                 if (self.module_owner(binding.owner)and binding.role in {"store","delete"}
                         and binding.name in self.global_symbols and not self.namespace.eligible(binding.name)):
@@ -824,23 +889,30 @@ class Model:
                     # No permitted operation can ever create this attribute.
                     # The getter always raises before its phantom result is used.
                     merge(value.cell, Cell("int"), owner.node)
+        from .native_types import EMPTY
+        loop_elements={element.root()for element in getattr(self,'native_pending_list_loop_elements',())}
         for value in self.records.values():
             value = value.root()
             if value.tag == "list" and value.args[0].root().tag is None:
                 # A closed empty allocation has no observable element kind.
                 # Any append, store, argument or return flow has already added
                 # its element constraints before this default is selected.
-                merge(value.args[0],Cell("int"),self.tree)
+                element=value.args[0].root()
+                merge(element,Cell(EMPTY if element in loop_elements else 'int'),self.tree)
         # Defaulting previously uninhabited storage adds type facts. Directional
         # consumers must reach a new fixed point before result validation.
         self.infer_until_stable()
         for plan in self.plans[1:]:
             if plan.reachable and plan.result.root().tag is None:
-                if all(isinstance(value.value, ast.Call) for value in ast.walk(plan.node)
-                       if isinstance(value, ast.Return) and value.value is not None):
-                    merge(plan.result, Cell("none"), plan.node)
-                else:
+                blocks_default = plan.reached_noncall_return
+                if blocks_default is None:
+                    # A pending body analysis cannot prove a return site dead.
+                    blocks_default = any(isinstance(value, ast.Return) and value.value is not None
+                                         and not isinstance(value.value, ast.Call)
+                                         for value in ast.walk(plan.node))
+                if blocks_default:
                     raise ClassUnsupported(plan.node)
+                merge(plan.result, Cell("none"), plan.node)
         self.specializations.enable()
         if self.specializations.enabled:
             # Native body instances can create fresh empty allocations after
@@ -852,10 +924,9 @@ class Model:
                 pending={value.root().args[0].root()for value in self.records.values()
                          if value.root().tag=='list'and value.root().args[0].root().tag is None}
                 if not pending:break
-                from .native_types import EMPTY
                 for element in pending:merge(element,Cell(EMPTY),self.tree)
         self.final = True
-        self.reached_statements=set()if hasattr(self,'type_guard_cells')or getattr(self,'loop_reachability_used',False)or self.exceptions.raises or getattr(self,'native_abrupt_calls_used',False)or getattr(self,'native_exit_used',False)or getattr(self,'source_generators_used',False)or getattr(self,'native_abrupt_values_used',False)else None
+        self.reached_statements=set()if hasattr(self,'type_guard_cells')or getattr(self,'literal_if_reachability_used',False)or getattr(self,'loop_reachability_used',False)or self.exceptions.raises or getattr(self,'native_abrupt_calls_used',False)or getattr(self,'native_exit_used',False)or getattr(self,'source_generators_used',False)or getattr(self,'native_abrupt_values_used',False)else None
         self.module.visible_definitions = set()
         self.block(self.module, self.tree.body, dict(self.global_symbols))
         for plan in self.plans[1:]:
@@ -868,12 +939,15 @@ class Model:
         self.exceptions.validate()
         from .native_properties import validate as validate_properties
         validate_properties(self)
+        from .native_template_strings import validate as validate_templates
+        validate_templates(self)
         from .native_class_storage import validate_instance_graph
         validate_instance_graph(self)
+        from .native_class_constructor_calls import requires_result_check
         for owner in self.classes.values():
             if owner.used:
                 initializer=owner.methods.get("__init__")
-                if initializer is not None and shape(initializer.result)!="none":raise ClassUnsupported(initializer.node)
+                if owner.allocates and requires_result_check(initializer):self.exceptions.require(initializer.node)
                 for value in owner.fields.values():
                     self.storage(value.cell, owner.node, field_value=True)
         for plan in self.plans:
@@ -885,7 +959,9 @@ class Model:
         for record in self.mappings.records:self.mappings.validate(record.kind,record.node,frozenset())
         for record in self.mappings.views.records:self.mappings.views.validate(record.kind,record.node,frozenset())
         for name in self.namespace.active:self.storage(self.namespace.cells[name],self.tree)
-        for (index,name),value in self.namespace.defaults.items():self.storage(value,self.plans[index].defaults[name])
+        for (index,name),value in self.namespace.defaults.items():
+            plan=self.plans[index]
+            self.storage(value,plan.defaults.get(name,plan.node))
         self.lexical.validate()
         return self
 
@@ -894,9 +970,16 @@ class Model:
         validate(cell,node,self.integer,field_value=field_value,model=self)
 
     def expression(self, plan, node, environment):
+        if isinstance(node,(ast.List,ast.Dict)):
+            from .native_self_containers import allocation
+            recursive=allocation(self,plan,node)
+            if recursive is not None:return recursive
         if isinstance(node,(ast.Yield,ast.YieldFrom)):
             from .native_source_generators import analyze_yield
             return analyze_yield(self,plan,node,environment)
+        if isinstance(node,ast.TemplateStr):
+            from .native_template_strings import analyze
+            return analyze(self,plan,node,environment)
         if isinstance(node,ast.JoinedStr):
             from .native_formatting import analyze_joined
             return analyze_joined(self,plan,node,environment)
@@ -911,6 +994,9 @@ class Model:
             from .native_diagnostics import comprehension_context,operation_name
             raise ClassUnsupported(node,"the class-aware native path has no comprehension scope/iteration/materialization implementation yet; it must preserve comprehension-local bindings, evaluation order and each allocated element's identity",operation=operation_name(node)+" on the class-aware path",types=comprehension_context(node),proof="comprehension scope and alias-preserving element storage")
         if isinstance(node, ast.Constant):
+            from .native_runtime_generic_alias import ELLIPSIS
+            if node.value is Ellipsis and (plan.index,id(node)) in getattr(self,'generic_ellipsis_sites',()):
+                return self.cell(plan,node,ELLIPSIS)
             from .literal_semantics import Literal
             literal=Literal.from_ast(node)
             if literal is None:
@@ -955,7 +1041,7 @@ class Model:
                 if known:
                     result = known[0]
                     for value in known[1:]:
-                        joined=self.namespace.join_values(result,value,node,name)
+                        joined=self.namespace.join_values(result,value,node,name,context=plan.index)
                         result=merge(result,value,node)if joined is None else joined
                     return self.remember(plan,node,result)
                 from .native_guard_flow import unbound_local
@@ -992,24 +1078,43 @@ class Model:
             if cache_field is not None:return cache_field
             receiver=self.expression(plan,node.value,environment)
             return self.attribute_value(plan,node,receiver,environment)
+        if isinstance(node, ast.Slice):
+            from .native_slice_objects import analyze_literal
+            return analyze_literal(self,plan,node,environment)
         if isinstance(node, ast.Subscript):
-            from .native_frame_slices import slice_object_index
-            if isinstance(node.slice, ast.Slice) or slice_object_index(self,plan,node,environment):
+            if isinstance(node.slice, ast.Slice):
                 from .native_frame_slices import analyze
                 return analyze(self,plan,node,environment)
             owner = self.expression(plan, node.value, environment).root()
             from .native_abrupt_values import subscript_operand
             abrupt=subscript_operand(self,plan,node,owner,1)
             if abrupt is not None:return abrupt
-            from .native_source_items import source_owner,check_key
-            if source_owner(self,owner)is not None:check_key(node)
+            from .native_runtime_generic_alias import analyze as generic_alias,candidate,mark_ellipsis
+            if candidate(shape(owner)):mark_ellipsis(self,plan,node.slice)
             index = self.expression(plan, node.slice, environment).root()
             abrupt=subscript_operand(self,plan,node,index,2)
             if abrupt is not None:return abrupt
+            from .native_self_containers import analyze_item as recursive_item
+            recursive=recursive_item(self,plan,node,owner,index)
+            if recursive is not None:return recursive
+            alias=generic_alias(self,plan,node,owner,index)
+            if alias is not None:return alias
+            if domain(shape(index))=='slice':
+                from .native_frame_slices import analyze
+                return analyze(self,plan,node,environment,owner=owner,key=index)
+            from .native_source_list_index import analyze as source_list_index
+            source_index=source_list_index(self,plan,node,owner,index,environment)
+            if source_index is not None:return source_index
             captured=self.subscript_item(plan,node,owner,index,environment)
             if captured is not None:return captured
             indexed=self.deques.indexes.analyze_read(plan,node,owner,index)
             if indexed is not None:return indexed
+            from .native_user_containers import analyze_subscript as user_container_item
+            wrapped=user_container_item(self,plan,node,owner,index,environment)
+            if wrapped is not None:return wrapped
+            from .native_chain_map import analyze_item as chain_map_item
+            mapped=chain_map_item(self,plan,node,owner)
+            if mapped is not None:return mapped
             mapped=self.mappings.analyze_item(plan,node,owner,index,environment)
             if mapped is not None:return mapped
             from .native_list_positions import read as positional_read
@@ -1054,6 +1159,9 @@ class Model:
                 self.condition(plan,node.operand,environment)
                 return self.cell(plan, node, "bool")
             value = self.expression(plan, node.operand, environment)
+            from .native_fractions import analyze_unary as fraction_unary
+            fraction=fraction_unary(self,plan,node,value)
+            if fraction is not None:return fraction
             custom=self.operators.unary(plan,node,node.op,value,environment)
             if custom is not None:return custom
             from .native_counter_algebra import analyze_unary as counter_unary
@@ -1112,12 +1220,10 @@ class Model:
             visit(0,environment)
             return result
         if isinstance(node, ast.IfExp):
-            self.condition(plan, node.test, environment)
             result = self.cell(plan, node)
-            yes=Environment(environment)
-            no=Environment(environment)
-            self.contribute(result,self.expression(plan,node.body,yes),node)
-            self.contribute(result,self.expression(plan,node.orelse,no),node)
+            yes,no=self._expression_branches(plan,node.test,environment)
+            if yes is not None:self.contribute(result,self.expression(plan,node.body,yes),node)
+            if no is not None:self.contribute(result,self.expression(plan,node.orelse,no),node)
             self.replace_environment(environment,self.join(yes,no,node))
             return result
         if isinstance(node, ast.Call):
@@ -1134,6 +1240,12 @@ class Model:
         environment.clear();environment.update(joined)
         environment.definite=set(joined.definite)
 
+    def _expression_branches(self,plan,test,environment):
+        self.condition(plan,test,environment)
+        from .native_guard_flow import branches
+        narrowed=branches(self,plan,test,environment)
+        return (Environment(environment),Environment(environment))if narrowed is None else narrowed
+
     def condition(self,plan,node,environment):
         """Infer consumed truth without a mutable value-result union cell."""
         if isinstance(node,ast.BoolOp):
@@ -1144,10 +1256,9 @@ class Model:
                 self._condition_join(environment,before,after,node)
             return self.cell(plan,node,"bool")
         if isinstance(node,ast.IfExp):
-            self.condition(plan,node.test,environment)
-            yes=Environment(environment);no=Environment(environment)
-            self.condition(plan,node.body,yes)
-            self.condition(plan,node.orelse,no)
+            yes,no=self._expression_branches(plan,node.test,environment)
+            if yes is not None:self.condition(plan,node.body,yes)
+            if no is not None:self.condition(plan,node.orelse,no)
             self._condition_join(environment,yes,no,node)
             return self.cell(plan,node,"bool")
         if isinstance(node,ast.UnaryOp)and isinstance(node.op,ast.Not):
@@ -1159,6 +1270,9 @@ class Model:
         return value
 
     def binary(self, plan, node, operator, left, right, *, identity=None, environment=None):
+        from .native_int_enum import EnumMember
+        if isinstance(shape(left),EnumMember):left=self.cell_for_kind('int')
+        if isinstance(shape(right),EnumMember):right=self.cell_for_kind('int')
         if any(isinstance(shape(value),EmptyType)for value in(left,right)):
             from .native_types import EMPTY
             return self.cell(plan,node,EMPTY,identity=identity)
@@ -1170,6 +1284,18 @@ class Model:
         return self.binary_builtin(plan,node,operator,left,right,identity=identity,environment=environment)
 
     def binary_builtin(self, plan, node, operator, left, right, *, identity=None, environment=None):
+        from .native_runtime_type_union import analyze as type_union
+        combined=type_union(self,plan,node,operator,left,right,identity)
+        if combined is not None:return combined
+        from .native_decimal import analyze_binary as analyze_decimal_binary
+        decimal=analyze_decimal_binary(self,plan,node,operator,left,right,identity=identity)
+        if decimal is not None:return decimal
+        from .native_fractions import analyze_binary as fraction_binary
+        fraction=fraction_binary(self,plan,node,operator,left,right,identity)
+        if fraction is not None:return fraction
+        from .native_dict_view_intersection import analyze as view_intersection
+        viewed=view_intersection(self,plan,node,operator,left,right,identity)
+        if viewed is not None:return viewed
         from .native_set_algebra import analyze as set_algebra
         algebra=set_algebra(self,plan,node,operator,left,right,identity)
         if algebra is not None:return algebra
@@ -1177,7 +1303,7 @@ class Model:
         counted=counter_algebra(self,plan,node,operator,left,right,identity)
         if counted is not None:return counted
         from .native_percent_format import analyze as percent_format
-        formatted=percent_format(self,plan,node,operator,left,right,identity)
+        formatted=percent_format(self,plan,node,operator,left,right,identity,environment)
         if formatted is not None:return formatted
         from .native_dict_merge import analyze as dict_merge
         merged=dict_merge(self,plan,node,operator,left,right,identity)
@@ -1286,6 +1412,8 @@ class Model:
                 pack_positional=lambda members:pack_analysis(self,callee,members,node),
                 pack_keyword=lambda members:pack_keyword_analysis(self,callee,members,node)).by_name
         except CallBindingError:raise ClassUnsupported(node)from None
+        from .native_vendored_guards import check_values
+        check_values(self,callee,node,bound)
         callee=self.specializations.select(callee,bound,create=True)
         self.activate_frame(caller,node,callee,environment)
         for name, value in bound.items():
@@ -1298,8 +1426,18 @@ class Model:
         return project_result(self,caller,node,callee,bound)
 
     def call(self, plan, node, environment):
-        from .native_source_generators import guard_call as source_generator_guard_call
-        source_generator_guard_call(self,plan,node,environment)
+        from .native_self_containers import analyze_call as recursive_call
+        recursive=recursive_call(self,plan,node,environment)
+        if recursive is not None:return recursive
+        self.character_builtin_calls.pop((plan.index,id(node)),None)
+        from .native_instance_namespace import analyze_call as instance_vars
+        view=instance_vars(self,plan,node,environment)
+        if view is not None:return view
+        from .native_literal_keyword_calls import analyze as literal_keywords, applies
+        if applies(node):return literal_keywords(self,plan,node,environment)
+        from .native_instance_attributes import analyze as analyze_attribute_builtin
+        reflection=analyze_attribute_builtin(self,plan,node,environment)
+        if reflection is not None:return reflection
         from .native_dict_fromkeys import analyze as analyze_fromkeys
         fromkeys=analyze_fromkeys(self,plan,node,environment)
         if fromkeys is not None:return self.remember(plan,node,fromkeys)
@@ -1401,6 +1539,9 @@ class Model:
             receiver=self.callable_cells.receivers.get((plan.index,id(node)))
             if receiver is None:receiver=self.expression(plan,function.value,environment)
             receiver=receiver.root()
+            from .native_named_tuple_helpers import analyze as record_helper
+            helper=record_helper(self,plan,node,receiver,environment)
+            if helper is not None:return helper
         arguments = [self.expression(plan,value,environment) for value in node.args]
         keywords = [(value.arg,self.expression(plan,value.value,environment)) for value in node.keywords]
         if isinstance(function,ast.Name) and(self.resolved_name(plan,function) not in environment
@@ -1408,14 +1549,14 @@ class Model:
             if function.id in self.classes:
                 if function.id not in (plan.visible_definitions or ()):
                     raise ClassUnsupported(node)
-                owner = self.classes[function.id]
+                from .native_class_layout_specialization import select as select_layout
+                owner = select_layout(self,plan,node,self.classes[function.id])
                 owner.used = True
                 owner.allocates = True
-                result = self.cell(plan,node,"object",(owner.node.name,))
+                result = self.cell(plan,node,"object",(self.class_key(owner),))
                 initializer = owner.methods.get("__init__")
                 if initializer:
                     self.bind_call(plan,node,initializer,[result]+arguments,keywords,environment)
-                    merge(initializer.result,Cell("none"),initializer.node)
                     return self.remember(plan,node,result)
                 if arguments or keywords:
                     raise ClassUnsupported(node)
@@ -1428,16 +1569,21 @@ class Model:
             if isinstance(identity,BuiltinIdentity):
                 from .native_class_builtins import analyze
                 result=analyze(self,plan,node,identity,arguments,keywords,environment)
-                if result is not None:return result
+                if result is not None:
+                    if identity.name in {'ascii','chr'}:
+                        self.character_builtin_calls[(plan.index,id(node))]=identity
+                    return result
         if isinstance(function,ast.Name):
             callable_ = environment.get(self.resolved_name(plan,function))
             if callable_ is None:callable_=self.lexical.read(plan,function,environment)
-            if callable_ is not None and callable_.root().tag in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text","write_error","flush_error"}:
+            if callable_ is not None and callable_.root().tag in self.STREAM_CALLABLES:
                 callable_=callable_.root()
                 self.remember(plan,function,callable_)
                 from .native_class_stdio import analyze as analyze_reader
                 return analyze_reader(self,plan,node,callable_.tag,arguments,keywords)
         if receiver is not None:
+            from .native_user_containers import data_cell,method_receiver
+            if method_receiver(shape(receiver),node,arguments):receiver=data_cell(receiver).root()
             from .native_finite_list_methods import analyze as finite_list_method
             finite=finite_list_method(self,plan,node,receiver,arguments,keywords)
             if finite is not None:return finite
@@ -1447,12 +1593,18 @@ class Model:
             from .native_bytearray import analyze_method as bytearray_method
             bytearray=bytearray_method(self,plan,node,receiver,arguments,keywords,environment)
             if bytearray is not None:return bytearray
+            from .native_memoryview import analyze_method as memoryview_method
+            view=memoryview_method(self,plan,node,receiver)
+            if view is not None:return view
             from .native_arrays import analyze_method as array_method
             array=array_method(self,plan,node,receiver,arguments,keywords,environment)
             if array is not None:return array
             from .native_random import analyze_method as random_method
             randomized=random_method(self,plan,node,receiver,arguments,keywords,environment)
             if randomized is not None:return randomized
+            from .native_graphlib import analyze_method as topology_method
+            topology=topology_method(self,plan,node,receiver,arguments,keywords)
+            if topology is not None:return topology
             from .native_text_join import analyze as analyze_join
             joined=analyze_join(self,plan,node,receiver,arguments,keywords,environment)
             if joined is not None:return joined
@@ -1482,6 +1634,9 @@ class Model:
             from .native_class_text_ops import analyze as analyze_text_operation
             text_operation=analyze_text_operation(self,plan,node,receiver,arguments,keywords,environment)
             if text_operation is not None:return text_operation
+            from .native_chain_map import analyze_method as chain_map_method
+            mapped=chain_map_method(self,plan,node,receiver,arguments,keywords)
+            if mapped is not None:return mapped
             mapped=self.mappings.analyze_method(plan,node,receiver,arguments,keywords,environment)
             if mapped is not None:return mapped
             if receiver.tag == "object":
@@ -1530,7 +1685,15 @@ class Model:
             if receiver.tag == "str" and function.attr == "join" and len(arguments) == 1 and not keywords:
                 merge(self.item(arguments[0],node),Cell("str"),node)
                 return self.cell(plan,node,"str")
-            if receiver.tag in {"int","bool","int_bool","wide"} and function.attr in {"bit_length","bit_count"} and not arguments and not keywords:
+            if receiver.tag in {"int","bool","int_bool","wide"} and function.attr in {"bit_length","bit_count"}:
+                if any(key is None for key, _ in keywords):
+                    raise ClassUnsupported(node, 'integer bit methods with expanded keyword mappings require dynamic argument binding',
+                                           proof='keyword mapping expansion')
+                if arguments or keywords:
+                    from .native_types import EMPTY
+
+                    self.exceptions.require(node)
+                    return self.cell(plan, node, EMPTY)
                 return self.cell(plan,node,"int")
             if receiver.tag == "sys" and function.attr in {"setrecursionlimit","getrecursionlimit"} and not keywords:
                 if len(arguments) != (1 if function.attr == "setrecursionlimit" else 0):
@@ -1550,9 +1713,24 @@ class Model:
         raise ClassUnsupported(node)
 
     def attribute_value(self,plan,node,receiver,environment):
+        from .native_user_containers import analyze_attribute as user_data
+        data=user_data(self,plan,node,receiver)
+        if data is not None:return data
+        from .native_singledispatch import analyze_attribute as singledispatch_attribute
+        dispatch=singledispatch_attribute(self,plan,node,receiver)
+        if dispatch is not None:return dispatch
+        from .native_fractions import analyze_attribute as fraction_field
+        fraction=fraction_field(self,plan,node,receiver)
+        if fraction is not None:return fraction
         from .native_abrupt_values import attribute_operand
         abrupt=attribute_operand(self,plan,node,receiver)
         if abrupt is not None:return abrupt
+        from .native_new_type import analyze_attribute as new_type_attribute
+        metadata=new_type_attribute(self,plan,node,receiver)
+        if metadata is not None:return metadata
+        from .native_round_descriptors import acquire as acquire_round
+        rounded=acquire_round(self,plan,node,receiver)
+        if rounded is not None:return rounded
         from .native_type_objects import analyze_attribute
         typed=analyze_attribute(self,plan,node,receiver)
         if typed is not None:return typed
@@ -1562,6 +1740,15 @@ class Model:
         from .native_range_protocols import analyze_attribute as range_attribute
         part=range_attribute(self,plan,node,receiver)
         if part is not None:return part
+        from .native_time_module import analyze_attribute as time_attribute
+        part=time_attribute(self,plan,node,receiver)
+        if part is not None:return part
+        from .native_template_strings import analyze_attribute as template_attribute
+        part=template_attribute(self,plan,node,receiver)
+        if part is not None:return part
+        from .native_mapping_proxy import from_view
+        proxy=from_view(self,plan,node,receiver)
+        if proxy is not None:return proxy
         from .native_slice_objects import analyze_attribute as slice_attribute
         part=slice_attribute(self,plan,node,receiver)
         if part is not None:return part
@@ -1572,27 +1759,40 @@ class Model:
         if hasattr(self,'properties'):
             metadata=self.properties.analyze_metadata(plan,node,receiver)
             if metadata is not None:return metadata
+        from .native_int_enum import attribute as enum_attribute
+        enum=enum_attribute(self,plan,node,receiver)
+        if enum is not None:return enum
+        from .native_list_method_callables import acquire as acquire_sequence_item_method
+        method=acquire_sequence_item_method(self,plan,node,receiver)
+        if method is not None:return method
         from .native_arrays import attribute as array_attribute
         array=array_attribute(self,plan,node,receiver)
         if array is not None:return array
+        from .native_context_exceptions import analyze_attribute as context_metadata
+        context_value=context_metadata(self,plan,node,receiver)
+        if context_value is not None:return context_value
+        from .native_caught_exceptions import analyze_attribute as exception_metadata
+        metadata=exception_metadata(self,plan,node,receiver)
+        if metadata is not None:return metadata
         if any(getattr(kind,'_native_exception_class',False)or getattr(kind,'_native_exception_value',False)for kind in alternatives(shape(receiver))):
             raise ClassUnsupported(node,'exception attribute '+repr(node.attr)+' needs exception argument, traceback or descriptor metadata; that exception-object attribute protocol is not implemented',types=(('receiver',shape(receiver)),),proof='exception object attribute and metadata protocol')
         if hasattr(self,'class_namespaces'):
             value=self.class_namespaces.named_tuples.analyze_attribute(plan,node,receiver,environment)
             if value is not None:return value
-        if getattr(shape(receiver),'_native_cmp_key',False):
-            raise ClassUnsupported(node,'functools.KeyWrapper attribute '+repr(node.attr)+' requires exposed wrapper-object storage; this native adapter currently supports captured comparison-key factories in sorted and list.sort',types=(('receiver',shape(receiver)),),proof='exposed comparison-key object attributes')
+        from .native_cmp_wrappers import analyze_attribute as wrapper_attribute
+        wrapped=wrapper_attribute(self,plan,node,receiver)
+        if wrapped is not None:return wrapped
         from .native_mapping_method_callables import acquire as acquire_mapping_method
         method=acquire_mapping_method(self,plan,node,receiver)
-        if method is not None:return method
-        from .native_list_method_callables import acquire as acquire_list_method
-        method=acquire_list_method(self,plan,node,receiver)
         if method is not None:return method
         from .native_random_method_callables import acquire as acquire_random_method
         method=acquire_random_method(self,plan,node,receiver)
         if method is not None:return method
         from .native_list_bound_methods import acquire as acquire_list_bound_method
         method=acquire_list_bound_method(self,plan,node,receiver)
+        if method is not None:return method
+        from .native_int_bit_methods import acquire as acquire_bit_method
+        method=acquire_bit_method(self,plan,node,receiver)
         if method is not None:return method
         from .native_class_text_predicates import acquire as acquire_text_predicate
         method=acquire_text_predicate(self,plan,node,receiver)
@@ -1607,6 +1807,9 @@ class Model:
         if default is not None:return default
         deque=self.deques.analyze_attribute(plan,node,receiver)
         if deque is not None:return deque
+        from .native_function_annotations import analyze as analyze_annotations
+        annotations=analyze_annotations(self,plan,node,shape(receiver),environment)
+        if annotations is not None:return annotations
         from .native_annotations import metadata_access
         metadata_access(node,shape(receiver))
         from .native_finite_attributes import analyze
@@ -1622,9 +1825,10 @@ class Model:
             owner = self.classes[receiver.args[0]]
             name = self.resolved_name(plan,node)
             return self.remember(plan, node, self.field(owner, name, node))
-        intrinsic = {("sys","stdin"):"stdin", ("sys","stdout"):"stdout", ("sys","stderr"):"stderr", ("stdout","write"):"write_text", ("stdout","flush"):"flush_text", ("stderr","write"):"write_error", ("stderr","flush"):"flush_error", ("stdin","buffer"):"stdin_buffer",
-                     ("stdin","readline"):"reader_text", ("stdin","read"):"read_text",
-                     ("stdin_buffer","readline"):"reader_bytes", ("stdin_buffer","read"):"read_bytes"}.get((receiver.tag,node.attr))
+        from .native_class_stdio import member as stream_member
+        stream = {("sys","stdin"):"stdin", ("sys","stdout"):"stdout", ("sys","stderr"):"stderr",
+                  ("stdin","buffer"):"stdin_buffer", ("stdout","buffer"):"stdout_buffer"}.get((receiver.tag,node.attr))
+        intrinsic = stream or stream_member(receiver.tag,node.attr)
         if intrinsic:
             return self.cell(plan, node, intrinsic)
         from .native_class_stdout import guard_attribute
@@ -1641,9 +1845,18 @@ class Model:
         return False
 
     def subscript_item(self,plan,node,owner,index,environment):
+        from .native_instance_namespace import analyze_get as instance_vars
+        item=instance_vars(self,plan,node,owner)
+        if item is not None:return item
+        from .native_globals_view import analyze_subscript as global_item
+        member=global_item(self,plan,node,owner,environment)
+        if member is not None:return member
         from .native_bytearray import indexed as bytearray_index
         bytearray=bytearray_index(self,plan,node,owner,index,environment)
         if bytearray is not None:return bytearray
+        from .native_memoryview import analyze_index as memoryview_index
+        view=memoryview_index(self,plan,node,owner,index)
+        if view is not None:return view
         from .native_arrays import indexed
         array=indexed(self,plan,node,owner,index,environment)
         if array is not None:return array
@@ -1709,7 +1922,11 @@ class Model:
             from .native_finite_attributes import analyze
             if analyze(self,plan,node,owner,value=value)is not None:return
             if owner.tag == "object":
-                field_ = self.field(self.classes[owner.args[0]],self.resolved_name(plan,node),node,writing=True)
+                from .native_class_slots import analyze_missing_store
+                definition = self.classes[owner.args[0]]
+                name = self.resolved_name(plan,node)
+                if analyze_missing_store(self,plan,node,definition,name):return
+                field_ = self.field(definition,name,node,writing=True)
                 self.contribute(field_,value,node)
                 self.remember(plan,node,field_)
                 return
@@ -1717,25 +1934,34 @@ class Model:
                 return
         if isinstance(node,ast.Subscript):
             owner = self.expression(plan,node.value,environment).root()
+            from .native_array_slice_assignment import analyze as array_slice_store
             if isinstance(node.slice,ast.Slice):
+                if array_slice_store(self,plan,node,owner,environment):return
                 from .native_bytearray import analyze_slice_store as bytearray_slice_store
                 if bytearray_slice_store(self,plan,node,owner,value,environment):return
                 from .native_list_slice_assignment import analyze as analyze_slice_store
                 if analyze_slice_store(self,plan,node,owner,value,environment):return
-            from .native_source_items import source_owner,check_key
-            if source_owner(self,owner)is not None:check_key(node)
-            if getattr(owner.tag,'_native_array',False)and isinstance(node.slice,ast.Slice):
-                raise ClassUnsupported(node,'array slice assignment needs a same-type buffer splice/extended-slice write adapter; native array slice mutation is not implemented',proof='native array slice assignment')
             index=self.expression(plan,node.slice,environment)
+            from .native_self_containers import analyze_item as recursive_item
+            if recursive_item(self,plan,node,owner,index,value) is not None:return
+            if array_slice_store(self,plan,node,owner,environment,index=index):return
             from .native_bytearray import indexed as bytearray_store
             if bytearray_store(self,plan,node,owner,index,environment,value)is not None:return
+            from .native_memoryview import analyze_index as memoryview_store
+            if memoryview_store(self,plan,node,owner,index,value)is not None:return
             from .native_arrays import indexed as array_store
             if array_store(self,plan,node,owner,index,environment,value)is not None:return
             from .native_source_items import analyze as source_item_store
             if source_item_store(self,plan,node,owner,index,environment,value)is not None:return
             if self.deques.indexes.analyze_store(plan,node,owner,index,value):return
+            from .native_user_containers import UserContainer,data_cell
+            wrapper=shape(owner)
+            if isinstance(wrapper,UserContainer) and wrapper.record.name!='UserString' and not isinstance(node.slice,ast.Slice):
+                owner=data_cell(owner).root()
             if self.mappings.analyze_store(plan,node,owner,index,value,environment):return
             if owner.tag == "list":
+                from .native_index_protocol import guard_unimplemented_source_index
+                guard_unimplemented_source_index(self,node,index,'list indexed assignment')
                 self.contribute(owner.args[0],value,node)
                 from .native_list_positions import store as positional_store
                 positional_store(self,owner,node.slice,value,node)
@@ -1777,9 +2003,10 @@ class Model:
         if right is None:
             return left
         result = Environment(left,definite=left.definite&right.definite)
+        if result.analysis_index is None:result.analysis_index=getattr(right,'analysis_index',None)
         for name,value in right.items():
             if name in result:
-                joined=self.namespace.join_values(result[name],value,node,name,role)
+                joined=self.namespace.join_values(result[name],value,node,name,role,context=result.analysis_index)
                 result[name]=merge(result[name],value,node)if joined is None else joined
             else:
                 result[name] = value
@@ -1796,32 +2023,41 @@ class Model:
             from .native_function_body_binding_reads import begin as begin_initialized_module_calls
             begin_initialized_module_calls(self,plan)
         environment = Environment(environment)
+        environment.analysis_index=plan.index
         for node in statements:
             if environment is None:
                 break
             if self.final and self.reached_statements is not None:
                 self.reached_statements.add((plan.index,id(node)))
-            if isinstance(node,(ast.Import,ast.ImportFrom))and self.import_statement(plan,node,environment):
-                continue
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                imported = self.import_statement(plan, node, environment)
+                if imported is None:return None
+                if imported:continue
             if isinstance(node,(ast.ClassDef,ast.FunctionDef)):
                 from .native_user_exceptions import is_definition
                 if is_definition(self,node):continue
+                from .native_int_enum import bind as bind_enum
+                if bind_enum(self,plan,node,environment):continue
                 defined=self.functions.definitions.get(node)if isinstance(node,ast.FunctionDef)else None
                 if getattr(defined,'cache_decorator',None)is not None:
                     from .native_function_cache import validate as validate_cache
                     validate_cache(self,plan,node,defined,environment)
                 if self.lexical.define(plan,node,environment):
-                    self.namespace.define(plan,node,environment)
+                    continue
+                registry=getattr(self,'class_namespaces',None)
+                if registry is not None and registry.bind_local_definition(plan,node,environment):
                     continue
                 if not self.is_module_plan(plan) and (plan.class_body is None or not isinstance(node,(ast.FunctionDef,ast.ClassDef))):
                     raise ClassUnsupported(node)
-                expected=(self.classes.get(self.definition_name(node))if isinstance(node,ast.ClassDef)else
-                          plan.class_body.methods.get(self.resolved_name(plan,node))if plan.class_body is not None else self.functions.definitions.get(node))
+                if isinstance(node,ast.ClassDef):expected=self.classes.get(self.definition_name(node))
+                elif plan.class_body is not None:
+                    expected=(registry.method_definition(plan,node)if registry is not None else
+                              plan.class_body.methods.get(self.resolved_name(plan,node)))
+                else:expected=self.functions.definitions.get(node)
                 if expected is None or expected.node is not node:
                     raise ClassUnsupported(node)
-                registry=getattr(self,"class_namespaces",None)
                 if registry is not None:registry.prepare_definition(plan,node,environment)
-                self.namespace.define(plan,node,environment)
+                if self.namespace.define(plan,node,environment) is False:return None
                 if registry is not None:registry.definition_event(plan,node,environment)
                 if self.is_module_plan(plan):plan.visible_definitions.add(self.definition_name(node))
                 continue
@@ -1873,6 +2109,9 @@ class Model:
                 else:
                     for target in node.targets:
                         self.target(plan,target,value,environment)
+                    from .native_class_slots import failed_store
+                    if len(node.targets) == 1 and failed_store(self,plan,node.targets[0]):
+                        environment = None
             elif isinstance(node,ast.AnnAssign):
                 from .native_annotations import metadata_target
                 from .native_dataclasses import analyze_field_statement
@@ -1882,7 +2121,10 @@ class Model:
                     value=self.expression(plan,node.value,environment)
                     from .native_abrupt_values import empty,mark
                     if empty(value):mark(self);environment=None
-                    else:self.target(plan,node.target,value,environment)
+                    else:
+                        self.target(plan,node.target,value,environment)
+                        from .native_class_slots import failed_store
+                        if failed_store(self,plan,node.target):environment=None
                 else:
                     from .native_annotations import target_inputs
                     for expression in target_inputs(node.target):self.expression(plan,expression,environment)
@@ -1904,6 +2146,8 @@ class Model:
                 value = self.binary(plan,node,node.op,left,right,environment=environment)
                 from .native_source_items import captured_store as source_item_store
                 from .native_bytearray import captured_store as bytearray_store
+                from .native_memoryview import captured_store as memoryview_store
+                from .native_array_slice_assignment import captured_store as array_slice_store
                 from .native_arrays import captured_store as array_store
                 from .native_list_slice_assignment import captured_store as slice_store
                 from .native_properties import captured_store as property_store
@@ -1911,6 +2155,8 @@ class Model:
                         and not property_store(self,plan,node.target,value,environment)
                         and not slice_store(self,plan,node.target,value,environment)
                         and not bytearray_store(self,plan,node.target,value,environment)
+                        and not memoryview_store(self,plan,node.target,value)
+                        and not array_slice_store(self,plan,node.target,environment)
                         and not array_store(self,plan,node.target,value,environment)
                         and not source_item_store(self,plan,node.target,value,environment)):
                     self.target(plan,node.target,value,environment)
@@ -1933,7 +2179,10 @@ class Model:
                 from .native_match import analyze as analyze_match
                 environment=analyze_match(self,plan,node,environment)
             elif isinstance(node,(ast.Try,getattr(ast,'TryStar',ast.Try))):
-                from .native_exception_handlers import analyze as analyze_try
+                if getattr(plan,'source_generator',None) is not None:
+                    from .native_source_generators import analyze_finally as analyze_try
+                else:
+                    from .native_exception_handlers import analyze as analyze_try
                 environment=analyze_try(self,plan,node,environment)
             elif isinstance(node,ast.If):
                 self.condition(plan,node.test,environment)
@@ -1960,12 +2209,29 @@ class Model:
                         self.iterators.source(plan,node,value.root().args[0],environment=environment)
                 start=Environment(environment)
                 key=plan.index,id(node)
-                from .native_loop_flow import header as loop_header
+                from .native_loop_flow import first_iteration,header as loop_header
+                nonempty=isinstance(node,ast.For) and first_iteration(self,plan,node.iter,environment)
+                if nonempty:self.loop_reachability_used=True
                 header=loop_header(self,start,self.loop_feedback.get(key),node)
                 if isinstance(node,ast.For):
-                    self.target(plan,node.target,self.iterators.demand(plan,node,value,header),header)
+                    member=self.iterators.demand(plan,node,value,header)
+                    source_kind=shape(value)
+                    member_kind=shape(member)
+                    pending=not self.final and member_kind is None and(source_kind is None or isinstance(source_kind,ListType))
+                    if pending and isinstance(source_kind,ListType):
+                        self.__dict__.setdefault('native_pending_list_loop_elements',set()).add(member.root())
+                    if pending or isinstance(source_kind,ListType)and isinstance(member_kind,EmptyType):
+                        self.loop_reachability_used=True
+                        environment=self.block(plan,node.orelse,header)
+                        continue
+                    self.target(plan,node.target,member,header)
                 else:
                     self.condition(plan,node.test,header)
+                    from .native_loop_else import tests_none
+                    if tests_none(self,plan,node) is False:
+                        self.loop_reachability_used=True
+                        environment=self.block(plan,node.orelse,header)
+                        continue
                     start=Environment(header)
                 self.loop_depth += 1
                 self.loop_edges.append([])
@@ -1977,7 +2243,7 @@ class Model:
                 feedback=body
                 for edge in continues:feedback=self.join(feedback,edge,node,"loop_feedback")
                 if feedback is not None:self.loop_feedback[key]=Environment(feedback)
-                environment = None if known is True else self.join(start,feedback,node,"loop_exit")
+                environment = None if known is True else self.join(None if nonempty else start,feedback,node,"loop_exit")
                 if node.orelse and environment is not None:
                     environment = self.block(plan,node.orelse,environment)
                 for edge in edges:
@@ -1985,6 +2251,8 @@ class Model:
             elif isinstance(node,ast.Return):
                 if self.is_module_plan(plan):
                     raise ClassUnsupported(node)
+                if node.value is not None and not isinstance(node.value, ast.Call):
+                    plan.reached_noncall_return = True
                 value = Cell("none") if node.value is None else self.expression(plan,node.value,environment)
                 if getattr(plan,'source_generator',None)is not None:
                     from .native_source_generators import analyze_return
@@ -2068,29 +2336,67 @@ class Emitter:
         return render_type(kind,self.rust_leaf)
 
     def rust_leaf(self,value,recurse):
+        from .native_self_containers import SelfContainer
+        if isinstance(value,SelfContainer):return value.rust_type(self)
+        from .native_user_containers import UserContainer
+        if isinstance(value,UserContainer):return 'Rc<'+value.record.rust+'>'
+        from .native_runtime_generic_alias import RuntimeGenericAlias,ELLIPSIS
+        if isinstance(value,RuntimeGenericAlias):return 'Rc<'+recurse(value.arguments)+'>'
+        if value==ELLIPSIS:return '()'
+        from .native_int_enum import EnumClass,EnumMember
+        from .native_contextlib import ManagerType
+        if isinstance(value,ManagerType):return value.rust_type(self)
+        if isinstance(value,EnumClass):return '()'
+        if isinstance(value,EnumMember):return value.rust
+        if getattr(value,'_native_functional_named_tuple',False):return value.rust
+        if hasattr(value,'_native_singledispatch_owner'):return value.rust
+        from .native_decimal import DECIMAL
+        if value == DECIMAL:return 'NativeDecimal'
         from .native_float_identity import enabled as float_identity_enabled
         if value=='float'and float_identity_enabled(self.model):return 'NativeIdentityFloat'
+        if getattr(value,'_native_fraction',False):return 'Rc<NativeFraction>'
+        from .native_stdlib_string import StringFormatter
+        if isinstance(value,StringFormatter):return value.rust
+        from .native_instance_namespace import InstanceNamespace
+        if isinstance(value,InstanceNamespace):return self.rust_type(value.owner)
         if getattr(value,'_native_property',False):return 'Rc<ClassProperty_'+str(value.record.index)+'>'
         if getattr(value,'_native_builtin_type',False):return value.rust
+        if getattr(value,'_native_runtime_type_union',False):return value.rust
         if getattr(value,"_native_bound_mapping_method",False):return value.rust
         if getattr(value,'_native_item_getter',False):return value.rust
-        if getattr(value,'_native_list_item_method',False):return self.rust_type(value.receiver)
+        if getattr(value,'_native_operator_selector',False):return value.rust_type(self)
+        if (getattr(value,'_native_partial',False) or getattr(value,'_native_partial_method',False)
+                or getattr(value,'_native_wraps_factory',False)):return value.rust_type(self)
+        if getattr(value,'_native_identity_call',False):return value.rust
+        if getattr(value,'_native_sequence_item_method',False):return self.rust_type(value.receiver)
         if getattr(value,'_native_random_method',False):return value.rust
         if getattr(value,'_native_list_bound_method',False):return self.rust_type(value.receiver)
-        if getattr(value,'_native_text_predicate',False):return self.rust_type(value.receiver) if value.bound else '()'
+        if getattr(value,'_native_int_bit_method',False) or getattr(value,'_native_round_method',False):
+            return self.rust_type(value.receiver) if value.receiver is not None else '()'
+        if getattr(value,'_native_text_method',False):return self.rust_type(value.receiver) if value.bound else '()'
         if getattr(value,'_native_iterator_next',False):return self.rust_type(value.receiver)
         if getattr(value,'_native_bound_deque_method',False):return self.rust_type(value.receiver)
         if getattr(value,'_native_fromkeys_method',False):return '()'
         if getattr(value,'_native_bytearray',False):return value.rust
+        if getattr(value,'_native_memoryview',False):return value.rust
         if getattr(value,"_native_array",False):return value.rust
         if getattr(value,'_native_slice_object',False):return value.rust
+        if getattr(value,'_native_module_spec',False):return 'usize'
+        if getattr(value,'_native_template_string',False):return 'Rc<'+value.rust+'>'
         if getattr(value,'_native_random',False):return value.rust
+        if getattr(value,'_native_time_metadata',False):return value.rust
+        if getattr(value,'_native_topology_sorter',False):return value.rust
         if getattr(value,'_native_exception_class',False):return 'ClassExceptionClass'+value.rust_name
         if getattr(value,'_native_exception_value',False):return 'Rc<ClassExceptionValue'+str(value.record.index)+'>'
+        if getattr(value,'_native_caught_exception',False):return 'Rc<NativeError>'
+        if getattr(value,'_native_context_metadata',False):return value.rust
         if getattr(value,"_native_builtin_singleton",False):return "NativeNotImplemented"
         if getattr(value,'_native_cmp_key',False):return 'Rc<NativeCmpKey_'+str(value.record.index)+'>'
+        if getattr(value,'_native_cmp_wrapper',False):return 'Rc<'+value.rust+'>'
         if getattr(value,"_native_erased_argument",False):return "()"
         if getattr(value,'_native_class_deque',False):return self.model.deques.rust_type(self,value)
+        from .native_chain_map import ChainMapType
+        if isinstance(value,ChainMapType):return value.rust_type(self)
         if getattr(value,'_native_mapping_view',False):return self.model.mappings.views.rust_type(value)
         if getattr(value,"_native_class_mapping",False):return self.model.mappings.rust_type(value)
         if getattr(value,"_native_class_generator",False):return f"ClassIterator_{value.record.outer.index}"
@@ -2218,12 +2524,20 @@ class Emitter:
         return raw(self,value)
 
     def number(self, value):
-        return self.numeric.number(self.scalar(value))
+        from .native_int_enum import as_int as enum_integer
+        return self.numeric.number(self.scalar(enum_integer(value)))
 
     def literal(self, value):
         return self.numeric.literal(value)
 
     def condition(self,node,environment=None):
+        if isinstance(node,ast.IfExp):
+            from .native_guard_flow import only_arm
+            selected=only_arm(self,node)
+            if selected is not None:
+                setup,test=self.capture(self.condition(node.test))
+                result=self.condition(selected)
+                return Expression('{'+setup+'let _='+test.code+';'+result.code+'}','bool')
         from .native_conditions import lower
         result=lower(self,node)
         return Expression(result.code,"bool",result.constant)
@@ -2246,10 +2560,28 @@ class Emitter:
         return Expression("{"+setup+f"let {result}={truth};{result}"+"}","bool")
 
     def truth(self, value, node=None,*,identity=None):
+        from .native_self_containers import SelfContainer,length
+        if isinstance(value.kind,SelfContainer):return '('+length(value)+')!=0'
+        from .native_user_containers import data_value
+        value=data_value(value)
+        from .native_runtime_generic_alias import RuntimeGenericAlias,ELLIPSIS
+        if isinstance(value.kind,RuntimeGenericAlias) or value.kind==ELLIPSIS:return 'true'
+        from .native_int_enum import EnumClass,as_int as enum_integer
+        if isinstance(value.kind,EnumClass):return 'true'
+        value=enum_integer(value)
+        from .native_decimal import DECIMAL
+        if value.kind == DECIMAL:return '('+value.code+').nonzero()'
+        if getattr(value.kind,'_native_fraction',False):return f'!({value.code}).numerator.is_zero()'
         from .native_source_lengths import emit_truth
         source_truth=emit_truth(self,node,value,identity=identity)
         if source_truth is not None:return source_truth
+        if getattr(value.kind,'_native_identity_call',False)or getattr(value.kind,'_native_context_metadata',False):return 'true'
+        if getattr(value.kind,'_native_runtime_type_union',False):return 'true'
+        if getattr(value.kind,'_native_module_spec',False):return 'true'
         if getattr(value.kind,'_native_bytearray',False):return "{let result=!"+value.code+".0.borrow().is_empty();result}"
+        if getattr(value.kind,'_native_memoryview',False):
+            from .native_memoryview import length
+            return '('+length(self,node,value)+')!=0'
         if getattr(value.kind,"_native_array",False):return "{let result=!"+value.code+".0.borrow().is_empty();result}"
         if getattr(value.kind,'_native_exception_class',False)or getattr(value.kind,'_native_exception_value',False):return 'true'
         if getattr(value.kind,"_native_builtin_singleton",False):
@@ -2257,12 +2589,15 @@ class Emitter:
             return truth(self,value,node)
         if value.kind=="wide":return f"!({value.code}).is_zero()"
         if getattr(value.kind,'_native_class_deque',False):return self.model.deques.truth(self,value)
+        from .native_chain_map import ChainMapType,truth as chain_map_truth
+        if isinstance(value.kind,ChainMapType):return chain_map_truth(value)
         if getattr(value.kind,'_native_mapping_view',False):return self.model.mappings.views.truth(self,value)
         if isinstance(value.kind,EmptyType):return f"native_empty::<bool>({value.code})"
         if union_kind(value.kind):return project(value.kind,value.code,
             lambda kind,code:self.truth(Expression(code,kind),node))
         tag = domain(value.kind)
         if tag=='builtin_type' or tag=='slice':return 'true'
+        if getattr(value.kind,'_native_template_string',False):return 'true'
         if tag in {"dict","set"}:return self.model.mappings.truth(self,value)
         if tag in {"int","bool","int_bool"}:
             return self.numeric.truth(self.scalar(value))
@@ -2295,21 +2630,48 @@ class Emitter:
         raise ClassUnsupported(self.plan.node)
 
     def show(self, value, node, representation=False):
+        from .native_self_containers import SelfContainer, show_list
+        if isinstance(value.kind, SelfContainer) and value.kind.category == 'list':
+            return show_list(self, value)
+        from .native_user_containers import data_value
+        value=data_value(value)
+        from .native_runtime_generic_alias import RuntimeGenericAlias,ELLIPSIS,show as show_generic_alias
+        if isinstance(value.kind,RuntimeGenericAlias):return show_generic_alias(self,value,node)
+        if value.kind==ELLIPSIS:return '"Ellipsis".to_owned()'
+        from .native_int_enum import show as show_enum
+        enum=show_enum(self,value,representation)
+        if enum is not None:return enum
+        from .native_decimal import DECIMAL
+        if value.kind == DECIMAL:
+            text='('+value.code+').text()'
+            return "format!(\"Decimal('{}')\","+text+")" if representation else text
+        if getattr(value.kind,'_native_fraction',False):
+            from .native_fractions import show as show_fraction
+            return show_fraction(self,value,node,representation)
         from .native_integer_digit_limits import show as show_limited_integer
         limited=show_limited_integer(self,value,node,representation)
         if limited is not None:return limited
         if getattr(value.kind,'_native_builtin_type',False):
             from .native_type_objects import show
             return show(value.kind)
+        if getattr(value.kind,'_native_runtime_type_union',False):
+            from .native_runtime_type_union import show
+            return show(value.kind)
         if getattr(value.kind,'_native_slice_object',False):
             from .native_slice_objects import show as show_slice
             return show_slice(self,value)
         if getattr(value.kind,'_native_item_getter',False):
             from .native_itemgetter import show as show_item_getter
-            return show_item_getter(value.kind)
+            return show_item_getter(self,value,node)
+        if getattr(value.kind,'_native_cmp_key',False) or getattr(value.kind,'_native_cmp_wrapper',False):
+            raise ClassUnsupported(node,'displaying functools.KeyWrapper requires its address-bearing object representation',
+                                   types=(('value',value.kind),),proof='functools.KeyWrapper display identity')
+        if getattr(value.kind,'_native_identity_call',False):
+            from .native_new_type import display
+            return display(value)
         if getattr(value.kind,"_native_bound_mapping_method",False):
             raise ClassUnsupported(node,"displaying a captured builtin mapping method requires its receiver address representation; that method display observer is not implemented",types=(("value",value.kind),),proof="builtin mapping method display identity")
-        if any(getattr(value.kind,flag,False)for flag in ('_native_iterator_next','_native_text_predicate','_native_bound_deque_method','_native_fromkeys_method')):
+        if any(getattr(value.kind,flag,False)for flag in ('_native_iterator_next','_native_text_method','_native_bound_deque_method','_native_fromkeys_method')):
             raise ClassUnsupported(node,'displaying this captured builtin method needs its original method wrapper or descriptor representation',types=(('value',value.kind),),proof='builtin method display identity')
         from .native_source_display import show as source_show
         source=source_show(self,value,node,representation)
@@ -2317,12 +2679,15 @@ class Emitter:
         if getattr(value.kind,'_native_exception_class',False)or getattr(value.kind,'_native_exception_value',False):
             from .native_exception_values import show
             return show(self,value,node,representation)
+        if getattr(value.kind,'_native_caught_exception',False):
+            from .native_caught_exceptions import show
+            return show(value)
         if getattr(value.kind,'_native_named_tuple',False):
             from .native_named_tuples import show
             return show(self,value,node)
         if getattr(value.kind,"_native_builtin_singleton",False):return _string(value.kind.name)+".to_owned()"
         if getattr(value.kind,'_native_class_deque',False):return self.model.deques.show(self,value,node)
-        if getattr(value.kind,'_native_mapping_view',False):return self.model.mappings.views.show(self,value,node)
+        if getattr(value.kind,'_native_mapping_view',False):return self.model.mappings.views.show(self,value,node,representation)
         if isinstance(value.kind,EmptyType):return f"native_empty::<String>({value.code})"
         if value.kind=="wide":return self.at(f"wide_decimal_text(&({value.code}))",node)
         if union_kind(value.kind):return project(value.kind,value.code,
@@ -2434,6 +2799,9 @@ class Emitter:
         singleton=read_singleton(self,node)
         if singleton is not None:return singleton
         wanted = self.kind(node)
+        if isinstance(node,ast.TemplateStr):
+            from .native_template_strings import emit
+            return emit(self,node,wanted)
         if isinstance(node,ast.JoinedStr):
             from .native_formatting import emit_joined
             return emit_joined(self,node)
@@ -2443,6 +2811,8 @@ class Emitter:
             from .native_class_comprehensions import emit
             return emit(self,node)
         if isinstance(node,ast.Constant):
+            from .native_runtime_generic_alias import ELLIPSIS
+            if wanted==ELLIPSIS:return Expression('()',wanted)
             from .native_wide_ints import constant as wide_constant,literal as wide_literal
             exact=wide_constant(self.model,node)if type(node.value)is int else None
             if exact is not None:
@@ -2487,6 +2857,9 @@ class Emitter:
             raw=shape(self.model.constructors[(self.plan.index,id(node))])
             values=[self.coerce(self.expression(value),kind,value)for value,kind in zip(node.elts,raw.fields)]
             return self.encoded(tuple_code(values),raw,wanted,node)
+        if isinstance(node,(ast.List,ast.Dict)):
+            from .native_self_containers import SelfContainer,emit_allocation
+            if isinstance(wanted,SelfContainer):return emit_allocation(self,node,wanted)
         if isinstance(node,ast.List):
             if any(isinstance(value,ast.Starred)for value in node.elts):
                 from .native_starred_displays import emit as starred_display
@@ -2504,26 +2877,55 @@ class Emitter:
             from .native_abrupt_values import emit_attribute
             abrupt=emit_attribute(self,node,wanted)
             if abrupt is not None:return abrupt
+            from .native_context_exceptions import emit_attribute as context_metadata
+            context_value=context_metadata(self,node,wanted)
+            if context_value is not None:return context_value
+            from .native_caught_exceptions import emit_attribute as exception_metadata
+            metadata=exception_metadata(self,node,wanted)
+            if metadata is not None:return metadata
             from .native_complex_values import emit_attribute as complex_attribute
             part=complex_attribute(self,node)
             if part is not None:return self.encoded(part.code,part.kind,wanted,node)
             from .native_range_protocols import emit_attribute as range_attribute
             part=range_attribute(self,node)
             if part is not None:return self.encoded(part.code,part.kind,wanted,node)
+            from .native_time_module import emit_attribute as time_attribute
+            part=time_attribute(self,node)
+            if part is not None:return self.encoded(part.code,part.kind,wanted,node)
+            if any(getattr(kind,'_native_template_string',False) for kind in alternatives(self.kind(node.value))):
+                from .native_template_strings import emit_attribute as template_attribute
+                result=template_attribute(self,node,self.expression(node.value),wanted)
+                if result is not None:return result
+            from .native_int_enum import EnumClass,EnumMember,emit_attribute as enum_attribute
+            if isinstance(self.kind(node.value),(EnumClass,EnumMember)):
+                enum=enum_attribute(self,node,self.expression(node.value))
+                if enum is not None:return self.encoded(enum.code,enum.kind,wanted,node)
+            from .native_cmp_wrappers import emit_attribute as wrapper_attribute
+            wrapped=wrapper_attribute(self,node,wanted)
+            if wrapped is not None:return wrapped
+            from .native_mapping_proxy import emit_attribute as proxy_attribute
+            proxy=proxy_attribute(self,node)
+            if proxy is not None:return proxy
             from .native_slice_objects import emit_attribute as slice_attribute
             part=slice_attribute(self,node)
             if part is not None:return Expression(self.coerce(part,wanted,node),wanted)
             from .native_mapping_method_callables import read as read_mapping_method
             method=read_mapping_method(self,node,wanted)
             if method is not None:return method
-            from .native_list_method_callables import read as read_list_method
-            method=read_list_method(self,node,wanted)
+            from .native_list_method_callables import read as read_sequence_item_method
+            method=read_sequence_item_method(self,node,wanted)
             if method is not None:return method
             from .native_random_method_callables import read as read_random_method
             method=read_random_method(self,node,wanted)
             if method is not None:return method
             from .native_list_bound_methods import read as read_list_bound_method
             method=read_list_bound_method(self,node,wanted)
+            if method is not None:return method
+            from .native_round_descriptors import read as read_round
+            rounded=read_round(self,node,wanted)
+            if rounded is not None:return rounded
+            from .native_int_bit_methods import read as read_bit_method
+            method=read_bit_method(self,node,wanted)
             if method is not None:return method
             from .native_class_text_predicates import read as read_text_predicate
             method=read_text_predicate(self,node,wanted)
@@ -2552,6 +2954,9 @@ class Emitter:
             if domain(wanted) in self.model.INTRINSICS:
                 receiver=self.expression(node.value)
                 return Expression("{let _="+receiver.code+";()}",wanted)
+            from .native_function_annotations import emit as emit_annotations
+            annotations=emit_annotations(self,node)
+            if annotations is not None:return annotations
             from .native_function_metadata import emit as emit_function_metadata
             metadata=emit_function_metadata(self,node)
             if metadata is not None:return metadata
@@ -2559,6 +2964,18 @@ class Emitter:
                 metadata=self.model.properties.emit_metadata(self,node,wanted)
                 if metadata is not None:return metadata
             receiver = self.expression(node.value)
+            from .native_user_containers import UserContainer,data_value
+            if node.attr=='data' and isinstance(receiver.kind,UserContainer):
+                return data_value(receiver)
+            from .native_singledispatch import emit_attribute as singledispatch_attribute
+            dispatch=singledispatch_attribute(self,node,receiver,wanted)
+            if dispatch is not None:return dispatch
+            from .native_fractions import emit_attribute as fraction_field
+            fraction=fraction_field(self,node,receiver)
+            if fraction is not None:return fraction
+            from .native_new_type import emit_attribute as new_type_attribute
+            metadata=new_type_attribute(self,node,receiver,wanted)
+            if metadata is not None:return metadata
             from .native_arrays import emit_attribute as array_attribute
             array=array_attribute(self,node,receiver,wanted)
             if array is not None:
@@ -2574,13 +2991,31 @@ class Emitter:
             code=self.at(f"class_get_{owner.index}_{index}(&({receiver.code}))",node)
             from .native_class_loop_fields import read
             return Expression(read(self,node,code,wanted),wanted)
+        if isinstance(node,ast.Slice):
+            from .native_slice_objects import emit_literal
+            return emit_literal(self,node)
         if isinstance(node,ast.Subscript):
-            if isinstance(node.slice,ast.Slice)or domain(self.kind(node.slice))=='slice':
-                from .native_frame_slices import emit
-                return emit(self,node,wanted)
+            from .native_self_containers import SelfContainer,emit_item
+            if isinstance(self.kind(node.value),SelfContainer):
+                before,owner=self.capture(self.expression(node.value))
+                after,index=self.capture(self.expression(node.slice))
+                selected=emit_item(self,node,owner,index)
+                return Expression('{'+before+after+selected.code+'}',selected.kind)
+            from .native_runtime_generic_alias import emit as generic_alias
+            alias=generic_alias(self,node,wanted)
+            if alias is not None:return alias
             from .native_abrupt_values import emit_subscript
             abrupt=emit_subscript(self,node,wanted)
             if abrupt is not None:return abrupt
+            if isinstance(node.slice,ast.Slice)or domain(self.kind(node.slice))=='slice':
+                from .native_frame_slices import emit
+                return emit(self,node,wanted)
+            from .native_instance_namespace import emit_get as instance_vars
+            item=instance_vars(self,node,wanted)
+            if item is not None:return item
+            from .native_source_list_index import emit as source_list_index
+            source_index=source_list_index(self,node,wanted)
+            if source_index is not None:return source_index
             from .native_bytes_field_views import subscript as bytes_field_item
             item=bytes_field_item(self,node,wanted)
             if item is not None:return item
@@ -2596,17 +3031,31 @@ class Emitter:
             setup,owner = self.capture(loaded)
             if borrowed is not None:setup,owner="",Expression(borrowed,owner.kind)
             index_setup,index = self.capture(self.expression(node.slice))
+            from .native_globals_view import emit_subscript as global_item
+            member=global_item(self,node,owner,index,wanted)
+            if member is not None:return Expression('{'+setup+index_setup+member.code+'}',wanted)
             from .native_bytearray import emit_index as bytearray_index
             indexed=bytearray_index(self,node,owner,index,wanted)
             if indexed is not None:return Expression('{'+setup+index_setup+indexed.code+'}',wanted)
+            if getattr(owner.kind,'_native_memoryview',False):
+                from .native_memoryview import emit_index
+                indexed=emit_index(self,node,owner,index)
+                return Expression('{'+setup+index_setup+self.coerce(indexed,wanted,node)+'}',wanted)
             from .native_arrays import emit_index as array_index
             indexed=array_index(self,node,owner,index,wanted)
             if indexed is not None:return Expression('{'+setup+index_setup+indexed.code+'}',wanted)
             from .native_source_items import emit as source_item
             indexed=source_item(self,node,owner,index,wanted)
             if indexed is not None:return Expression('{'+setup+index_setup+indexed.code+'}',wanted)
-            if getattr(owner.kind,"_native_class_mapping",False)or union_kind(owner.kind)and any(getattr(part,"_native_class_mapping",False)for part in alternatives(owner.kind)):
-                value=self.model.mappings.emit_get(self,node,owner,index,wanted)
+            from .native_user_containers import emit_subscript as user_container_item
+            indexed=user_container_item(self,node,owner,index,wanted)
+            if indexed is not None:return Expression('{' + setup + index_setup + indexed.code + '}',wanted)
+            from .native_chain_map import emit_item as chain_map_item
+            indexed=chain_map_item(self,node,owner,index,wanted)
+            if indexed is not None:return Expression('{'+setup+index_setup+indexed.code+'}',wanted)
+            from .native_mapping_proxy import proxy as mapping_proxy
+            if any(getattr(part,"_native_class_mapping",False)or mapping_proxy(part)for part in alternatives(owner.kind)):
+                value=self.model.mappings.emit_item(self,node,owner,index,wanted)
                 return Expression('{'+setup+index_setup+value.code+'}',wanted)
             if all(domain(kind)=="deque"for kind in alternatives(owner.kind)):
                 value=self.model.deques.indexes.emit(self,node,owner,index,wanted)
@@ -2656,6 +3105,11 @@ class Emitter:
             return Expression("{"+setup+result.code+"}",wanted,result.constant)
         if isinstance(node,ast.IfExp):
             setup,test = self.capture(self.condition(node.test))
+            from .native_guard_flow import only_arm
+            selected=only_arm(self,node)
+            if selected is not None:
+                result=self.expression(selected)
+                return Expression('{'+setup+'let _='+test.code+';'+self.coerce(result,wanted,selected)+'}',wanted)
             yes = self.coerce(self.expression(node.body),wanted,node.body)
             no = self.coerce(self.expression(node.orelse),wanted,node.orelse)
             return Expression("{"+setup+"if "+self.truth(test)+"{"+yes+"}else{"+no+"}}",wanted)
@@ -2688,7 +3142,9 @@ class Emitter:
                 # None needs no temporary; an unread unit binding would later be
                 # dropped and leave a block holding only its tail expression.
                 setup,right = ("",value)if value.code=="()"else self.capture(value)
-                test = self.comparison(node.ops[index],left,right,node)
+                from .native_call_identity import comparison as identity_comparison
+                test = identity_comparison(self,node,index,node.ops[index],left,right)
+                if test is None:test = self.comparison(node.ops[index],left,right,node)
                 # Without setup statements a block would only wrap its tail
                 # expression, which rustc reports as unnecessary braces.
                 if not setup:return f"(({test})&&({tail(index+1,right)}))"
@@ -2704,6 +3160,9 @@ class Emitter:
         raise ClassUnsupported(node)
 
     def unary_builtin(self,operator,value,node,wanted):
+        from .native_fractions import emit_unary as fraction_unary
+        fraction=fraction_unary(self,node,operator,value,wanted)
+        if fraction is not None:return fraction
         if(union_kind(value.kind)and isinstance(operator,(ast.UAdd,ast.USub))
            and all(choice in {"int","bool","int_bool","float"}for choice in alternatives(value.kind))):
             return Expression(project(value.kind,value.code,lambda kind,code:
@@ -2742,9 +3201,23 @@ class Emitter:
         return self.binary_builtin(operator,left,right,node,wanted,identity=identity)
 
     def binary_builtin(self, operator, left, right, node, wanted, *, identity=None):
+        from .native_int_enum import as_int as enum_integer
+        left,right=enum_integer(left),enum_integer(right)
+        from .native_runtime_type_union import emit as type_union
+        combined=type_union(self,node,operator,left,right,wanted)
+        if combined is not None:return combined
+        from .native_decimal import emit_binary as emit_decimal_binary
+        decimal=emit_decimal_binary(self,operator,left,right,node,wanted)
+        if decimal is not None:return decimal
+        from .native_fractions import emit_binary as fraction_binary
+        fraction=fraction_binary(self,node,operator,left,right,wanted)
+        if fraction is not None:return fraction
         from .native_class_tuple_concat import emit as tuple_concat
         concatenated=tuple_concat(self,operator,left,right,node,wanted)
         if concatenated is not None:return concatenated
+        from .native_dict_view_intersection import emit as view_intersection
+        viewed=view_intersection(self,operator,left,right,node,wanted,identity)
+        if viewed is not None:return viewed
         from .native_set_algebra import emit as set_algebra
         algebra=set_algebra(self,operator,left,right,node,wanted)
         if algebra is not None:return algebra
@@ -2825,10 +3298,16 @@ class Emitter:
         return self.comparison_builtin(operator,left,right,node)
 
     def comparison_builtin(self, operator, left, right, node):
+        from .native_fractions import comparison as fraction_comparison
+        fraction=fraction_comparison(self,node,operator,left,right)
+        if fraction is not None:return fraction
         if getattr(self.model,'dataclass_records',None):
             from .native_dataclasses import comparison as dataclass_comparison
             generated=dataclass_comparison(self,operator,left,right,node)
             if generated is not None:return generated
+        from .native_template_strings import comparison as template_comparison
+        related=template_comparison(operator,left,right)
+        if related is not None:return related
         from .native_float_identity import scalar_comparison,container_comparison
         identity=scalar_comparison(self,operator,left,right,node)
         if identity is None:identity=container_comparison(self,operator,left,right,node)
@@ -2841,6 +3320,32 @@ class Emitter:
             lambda kind,code:self.comparison(operator,Expression(f"({code}).clone()",kind),right,node))
         if union_kind(right.kind):return project(right.kind,right.code,
             lambda kind,code:self.comparison(operator,left,Expression(f"({code}).clone()",kind),node))
+        from .native_self_containers import comparison as recursive_comparison
+        compared=recursive_comparison(operator,left,right,node)
+        if compared is not None:return compared
+        from .native_module_spec import comparison as spec_comparison
+        spec=spec_comparison(operator,left,right)
+        if spec is not None:return spec
+        if isinstance(operator,(ast.Is,ast.IsNot,ast.Eq,ast.NotEq)) and any(
+                getattr(value.kind,'_native_identity_call',False) for value in (left,right)):
+            same=f'Rc::ptr_eq(&{left.code},&{right.code})'if left.kind==right.kind else'false'
+            return f'!({same})'if isinstance(operator,(ast.IsNot,ast.NotEq))else same
+        from .native_int_enum import EnumClass,EnumMember,as_int as enum_integer
+        if any(isinstance(value.kind,(EnumClass,EnumMember)) for value in (left,right)):
+            if isinstance(operator,(ast.Is,ast.IsNot)):
+                same='false'
+                if left.kind==right.kind:
+                    same='true' if isinstance(left.kind,EnumClass) else f'({left.code}).0==({right.code}).0'
+                return '!('+same+')' if isinstance(operator,ast.IsNot) else same
+            left,right=enum_integer(left),enum_integer(right)
+        from .native_decimal import compare as compare_decimal
+        decimal=compare_decimal(self,operator,left,right,node)
+        if decimal is not None:return decimal
+        from .native_class_storage import mismatched_list_tuple
+        if mismatched_list_tuple(left.kind,right.kind):
+            from .native_union_sequences import ordering_error
+            error=ordering_error(self,operator,left,right,node)
+            if error is not None:return error
         if isinstance(operator,(ast.In,ast.NotIn))and right.kind=='bytes'and left.kind in {'int','bool','int_bool'}:
             # bytes_contains: an integer operand must be a byte value.
             number=self.number(left)
@@ -2855,6 +3360,9 @@ class Emitter:
         from .native_mapping_method_callables import comparison as mapping_method_comparison
         mapped_method=mapping_method_comparison(self,operator,left,right,node)
         if mapped_method is not None:return mapped_method
+        from .native_context_exceptions import comparison as context_comparison
+        context_metadata=context_comparison(self,operator,left,right,node)
+        if context_metadata is not None:return context_metadata
         from .native_exception_values import comparison as exception_comparison
         exception=exception_comparison(operator,left,right)
         if exception is not None:return exception
@@ -2878,10 +3386,24 @@ class Emitter:
         from .native_arrays import comparison as array_comparison
         arrayed=array_comparison(self,operator,left,right,node)
         if arrayed is not None:return arrayed
+        from .native_memoryview import comparison as memoryview_comparison
+        view=memoryview_comparison(self,operator,left,right,node)
+        if view is not None:return view
         from .native_bytearray import comparison as bytearray_comparison
         bytearray=bytearray_comparison(self,operator,left,right,node)
         if bytearray is not None:return bytearray
         a,b = domain(left.kind),domain(right.kind)
+        if any(getattr(value.kind, attr, False) for value in (left, right)
+               for attr in ('_native_partial', '_native_wraps_factory')) and isinstance(operator,(ast.Is,ast.IsNot,ast.Eq,ast.NotEq)):
+            equal='Rc::ptr_eq(&('+left.code+'),&('+right.code+'))' if left.kind==right.kind else 'false'
+            return '!('+equal+')' if isinstance(operator,(ast.IsNot,ast.NotEq)) else equal
+        from .native_int_bit_methods import compare as compare_bit_methods
+        bit_comparison=compare_bit_methods(operator,left,right,node)
+        if bit_comparison is not None:return bit_comparison
+        if a==b=='function' and any(getattr(value.kind,'_native_text_method',False) for value in (left,right)):
+            if isinstance(operator,(ast.Is,ast.IsNot,ast.Eq,ast.NotEq)):
+                raise ClassUnsupported(node,'comparing retained text methods needs the builtin method and receiver object identities',
+                                       proof='builtin text method identity')
         from .native_comparisons import boolean_identity
         boolean=boolean_identity(left,right,operator)
         if boolean is not None:return boolean
@@ -3015,7 +3537,7 @@ class Emitter:
             return f"class_function_{plan.index}_async"
         return f"class_function_{plan.index}"
 
-    def call_user(self, node, callee, receiver=None, constructor=None,defining_module=None,defining_class=None):
+    def call_user(self, node, callee, receiver=None, constructor=None,defining_module=None,defining_class=None,*,captured_arguments=None):
         setup,arguments = [],[]
         cache_record=None
         if receiver is not None:
@@ -3027,13 +3549,19 @@ class Emitter:
                 before,receiver,defining_module=owned_receiver
             setup.append(before)
             arguments.append(receiver)
-        try:call_arguments=normalize_call(node)
-        except CallBindingError:raise ClassUnsupported(node)from None
+        if captured_arguments is None:
+            try:call_arguments=normalize_call(node)
+            except CallBindingError:raise ClassUnsupported(node)from None
+            explicit=None
+        else:
+            before,call_arguments,explicit=captured_arguments()
+            setup.append(before)
         if callee is None:values=[]
         else:
             signature=callee.signature.without_receiver()if constructor is not None else callee.signature
             default_emitter=self.model.emitter(callee)
             def argument_value(expression,parameter):
+                if explicit is not None:return next(explicit)
                 before,value=self.capture(self.expression(expression))
                 setup.append(before)
                 return value
@@ -3089,6 +3617,7 @@ class Emitter:
             if call!=direct or state_arguments is not None:
                 raise cache_unsupported(node,'this cached call uses a specialized scalar-data or source-state result protocol; memoizing that representation is not implemented')
             call=cache_wrap(self,node,cache_record,callee,*cache_arguments,call)
+        if callable(defining_module):defining_module=defining_module(receiver)
         context=self.prepare_call_context(callee,receiver,constructor,defining_module,node=node)
         code="{"+"\n".join(setup)+context+call+"}"if setup or context else call
         if constructor is not None:
@@ -3127,7 +3656,9 @@ class Emitter:
         from .native_sequence_storage import capture_shared
         from .native_sequence_methods import lower
         adapter=self.sequence_adapter(node)
-        if storage is None:storage=capture_shared(adapter,self.expression(node.func.value))
+        if storage is None:
+            from .native_user_containers import data_value
+            storage=capture_shared(adapter,data_value(self.expression(node.func.value)))
         return self._sequence_call(node,method,storage,adapter,lower)
 
     def sequence_adapter(self,node):
@@ -3184,6 +3715,21 @@ class Emitter:
         return self.encoded("{"+"".join(lines)+f"let {temporary}={result.code};"+exported+temporary+"}",result.kind,self.kind(node),node)
 
     def call(self, node):
+        from .native_self_containers import emit_call as recursive_call
+        recursive=recursive_call(self,node)
+        if recursive is not None:return recursive
+        from .native_instance_namespace import emit_call as instance_vars
+        view=instance_vars(self,node)
+        if view is not None:return view
+        from .native_source_generator_methods import emit as emit_generator_method
+        generated=emit_generator_method(self,node)
+        if generated is not None:return generated
+        from .native_literal_keyword_calls import emit as emit_literal_keywords
+        literal_keywords=emit_literal_keywords(self,node)
+        if literal_keywords is not None:return literal_keywords
+        from .native_instance_attributes import emit as emit_attribute_builtin
+        reflection=emit_attribute_builtin(self,node)
+        if reflection is not None:return reflection
         from .native_from_number import emit as emit_from_number
         converted=emit_from_number(self,node)
         if converted is not None:return converted
@@ -3285,7 +3831,8 @@ class Emitter:
         function = node.func
         wanted = self.kind(node)
         if isinstance(function,ast.Name) and function.id in self.model.classes:
-            owner = self.model.classes[function.id]
+            from .native_class_layout_specialization import selected as selected_layout
+            owner = selected_layout(self.model,self.plan,node,self.model.classes[function.id])
             return self.call_user(node,owner.methods.get("__init__"),constructor=owner)
         if isinstance(function,ast.Name) and function.id in self.model.functions:
             return self.call_user(node,self.model.functions[function.id])
@@ -3326,7 +3873,7 @@ class Emitter:
             keywords[keyword.arg] = value
         name = function.id if isinstance(function,ast.Name) else None
         alias_kind = self.model.records.get((self.plan.index,id(function)))
-        if alias_kind is not None and alias_kind.root().tag in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text","write_error","flush_error"}:
+        if alias_kind is not None and alias_kind.root().tag in self.model.STREAM_CALLABLES:
             name = alias_kind.root().tag
         from .native_class_stdio import CALLABLES,member as reader_member,emit as emit_reader
         reader=name if name in CALLABLES else reader_member(domain(receiver.kind),function.attr)if receiver is not None else None
@@ -3340,6 +3887,14 @@ class Emitter:
             result=emit_builtin(self,node,BuiltinIdentity(name),arguments,keywords,wanted,raw_kind)
             return Expression("{"+"\n".join(setup)+"let class_value="+result.code+";class_value}",wanted,result.constant)
         elif receiver is not None:
+            if getattr(receiver.kind,'_native_topology_sorter',False):
+                from .native_graphlib import emit_method
+                result=emit_method(self,node,receiver,wanted)
+                return Expression("{"+"\n".join(setup)+result.code+"}",wanted)
+            if getattr(receiver.kind,'_native_memoryview',False):
+                from .native_memoryview import emit_method
+                result=emit_method(self,node,receiver,arguments,keywords,wanted)
+                return Expression("{"+"\n".join(setup)+result.code+"}",wanted)
             from .native_class_stdio import emit_lines
             lines=emit_lines(self,node,receiver,wanted,arguments)
             if lines is not None:return Expression("{"+"\n".join(setup)+lines.code+"}",wanted)
@@ -3364,19 +3919,23 @@ class Emitter:
             from .native_class_text_ops import emit as emit_text_operation
             text_operation=emit_text_operation(self,node,receiver,arguments,keywords,wanted)
             if text_operation is not None:return Expression("{"+"\n".join(setup)+text_operation.code+"}",wanted)
+            from .native_chain_map import emit_method as chain_map_method
+            chained=chain_map_method(self,node,receiver,arguments,wanted)
+            if chained is not None:return Expression("{"+"".join(setup)+chained.code+"}",wanted)
             tag,method=domain(receiver.kind),function.attr
+            if tag in {'wide', 'int', 'bool', 'int_bool'} and method in {'bit_length', 'bit_count'} and (arguments or keywords):
+                from .native_class_builtins import _error
+
+                from .native_int_bit_methods import binding_error
+                message = _string(binding_error(method,len(arguments),keywords))
+                result = _error(self,node,wanted,message+'.to_owned()')
+                return Expression('{' + ''.join(setup) + result.code + '}', wanted)
             if tag=="str"and method=="join":
                 if arguments[0].kind!=ListType("str"):raise ClassUnsupported(node)
                 code=f"{arguments[0].code}.borrow().join(&{receiver.code})"
-            elif tag=="wide"and method in{"bit_length","bit_count"}:
-                code=f"(({receiver.code}).{method}() as NativeInt)"
-                raw_kind='int'
-            elif tag in{"int","bool","int_bool"}and method in{"bit_length","bit_count"}:
-                value=self.number(receiver)
-                if self.model.integer=="bigint":code=f"class_from_usize(({value}).{method}())"
-                else:
-                    count=f"NativeInt::BITS-({value}).unsigned_abs().leading_zeros()"if method=="bit_length"else f"({value}).unsigned_abs().count_ones()"
-                    code=f"class_from_usize(({count})as usize)"
+            elif tag in{"wide","int","bool","int_bool"}and method in{"bit_length","bit_count"}:
+                from .native_int_bit_methods import value_code
+                code=value_code(self,receiver,method)
                 raw_kind='int'
             elif tag=="sys"and method=="setrecursionlimit":
                 limit=self.at(f"class_recursion_limit(&({self.number(arguments[0])}))",node)
@@ -3404,6 +3963,10 @@ class Emitter:
     def _assign(self,target,value):
         if isinstance(target,ast.Name):
             return self.assign_name(target,value)
+        if isinstance(target,ast.Attribute):
+            from .native_class_slots import emit_missing_store
+            missing=emit_missing_store(self,target,value)
+            if missing is not None:return missing
         if isinstance(target,(ast.Tuple,ast.List)):
             from .native_class_unpacking import emit
             unpacked=emit(self,target,value)
@@ -3432,6 +3995,9 @@ class Emitter:
         from .native_bytearray import reference as bytearray_reference
         bytearray=bytearray_reference(self,target)
         if bytearray is not None:return bytearray
+        from .native_array_slice_assignment import reference as array_slice_reference
+        sliced_array=array_slice_reference(self,target)
+        if sliced_array is not None:return sliced_array
         from .native_list_slice_assignment import reference as slice_reference
         sliced=slice_reference(self,target)
         if sliced is not None:return sliced
@@ -3477,14 +4043,22 @@ class Emitter:
             return setup,("field",owner,plan,list(plan.fields).index(name),shape(plan.fields[name].cell))
         if isinstance(target,ast.Subscript):
             loaded=self.expression(target.value)
+            from .native_user_containers import UserContainer,data_value
+            if isinstance(loaded.kind,UserContainer) and loaded.kind.record.name!='UserString':
+                loaded=data_value(loaded)
             borrowed=self.readonly_list_place(target.value,loaded)
             setup,owner=self.capture(loaded)
             more,index=self.capture(self.expression(target.slice))
+            from .native_self_containers import SelfContainer
+            if isinstance(owner.kind,SelfContainer):return setup+more,('self_container',owner,index)
             if getattr(owner.kind,'_native_bytearray',False):return setup+more,('bytearray_index',owner,index,self.kind(target))
+            if getattr(owner.kind,'_native_memoryview',False):return setup+more,('memoryview_index',owner,index)
             from .native_arrays import array_kind
             if array_kind(owner.kind):return setup+more,('array_index',owner,index,self.kind(target))
             if isinstance(owner.kind,InstanceType):
                 return setup+more,('source_item',owner,index,self.kind(target))
+            from .native_mapping_proxy import receiver as proxy_receiver
+            if proxy_receiver(owner.kind):return setup+more,('mapping_proxy',owner,index,self.kind(target))
             if all(getattr(kind,"_native_class_mapping",False)for kind in alternatives(owner.kind)):
                 return setup+more,("mapping",owner,index,self.kind(target))
             if all(domain(kind)=="deque"for kind in alternatives(owner.kind)):
@@ -3515,6 +4089,9 @@ class Emitter:
         return clearing+f"{self.slot(name,kind)}=Some({self.coerce(value,kind,target)});"
 
     def load_reference(self, reference, node, kind=None):
+        if reference[0]=='self_container':
+            from .native_self_containers import emit_item
+            return emit_item(self,node,reference[1],reference[2])
         if reference[0]=='field_index':
             from .native_field_list_items import load
             return load(self,reference,node,kind)
@@ -3524,9 +4101,12 @@ class Emitter:
         if reference[0]=='bytearray_index':
             from .native_bytearray import emit_index
             return emit_index(self,node,reference[1],reference[2],kind or reference[3])
-        if reference[0]=='list_slice':
-            from .native_list_slice_assignment import load
-            return load(self,reference,node,kind or self.kind(node))
+        if reference[0]=='memoryview_index':
+            from .native_memoryview import emit_index
+            return emit_index(self,node,reference[1],reference[2])
+        if reference[0] in {'list_slice','bytearray_slice','array_slice'}:
+            from .native_frame_slices import load_reference
+            return load_reference(self,reference,node,kind or self.kind(node))
         if reference[0]=='array_index':
             from .native_arrays import emit_index
             return emit_index(self,node,reference[1],reference[2],kind or reference[3])
@@ -3563,6 +4143,8 @@ class Emitter:
             return Expression(self.model.mappings.defaultdicts.emit_attribute(self,node,reference[1],kind or reference[2]),kind or reference[2])
         if reference[0]=="mapping":
             return self.model.mappings.emit_get(self,node,reference[1],reference[2],kind or reference[3])
+        if reference[0]=='mapping_proxy':
+            return self.model.mappings.emit_item(self,node,reference[1],reference[2],kind or reference[3])
         if reference[0]=="name":
             target=reference[1]
             kind=kind or self.kind(target)
@@ -3592,6 +4174,9 @@ class Emitter:
         return project_element(self,raw,owner.kind.element,requested or kind,node)
 
     def store_reference(self, reference, value, node):
+        if reference[0]=='self_container':
+            from .native_self_containers import emit_item
+            return emit_item(self,node,reference[1],reference[2],value)
         if reference[0]=='field_index':
             from .native_field_list_items import store
             return store(self,reference,value,node)
@@ -3604,8 +4189,14 @@ class Emitter:
         if reference[0]=='bytearray_index':
             from .native_bytearray import emit_index
             return emit_index(self,node,reference[1],reference[2],value=value).code+';'
+        if reference[0]=='memoryview_index':
+            from .native_memoryview import emit_index
+            return emit_index(self,node,reference[1],reference[2],value=value).code+';'
         if reference[0]=='list_slice':
             from .native_list_slice_assignment import store
+            return store(self,reference,value,node)
+        if reference[0]=='array_slice':
+            from .native_array_slice_assignment import store
             return store(self,reference,value,node)
         if reference[0]=='array_index':
             from .native_arrays import emit_index
@@ -3642,6 +4233,9 @@ class Emitter:
         if reference[0]=='default_factory':return self.model.mappings.defaultdicts.emit_attribute_store(self,node,reference[1],value)
         if reference[0]=="mapping":
             return self.model.mappings.emit_store(self,node,reference[1],reference[2],value)
+        if reference[0]=='mapping_proxy':
+            from .native_mapping_proxy import immutable_error
+            return 'let _=(&'+reference[1].code+',&'+reference[2].code+',&('+value.code+'));'+immutable_error(self,node,'assignment')+';'
         if reference[0]=="name":
             return self.assign(reference[1],value)
         if reference[0]=="field":
@@ -3698,7 +4292,7 @@ class Emitter:
         if isinstance(node,ast.Match):
             from .native_match import emit as emit_match
             return emit_match(self,node)
-        if isinstance(node,ast.Try):
+        if isinstance(node,(ast.Try,ast.TryStar)):
             from .native_exception_handlers import emit as emit_try
             return emit_try(self,node)
         if isinstance(node,(ast.Import,ast.ImportFrom)):
@@ -3719,7 +4313,8 @@ class Emitter:
         if isinstance(node,ast.Expr):
             if isinstance(node.value,ast.Constant)and(type(node.value.value)is str or node.value.value is Ellipsis):
                 return ""
-            return self.expression(node.value).code+";"
+            value=self.expression(node.value)
+            return ("" if domain(value.kind)=="none" else "let _=")+value.code+";"
         if isinstance(node,ast.Assert):
             from .native_assertions import lower
             return lower(self,node)
@@ -3817,14 +4412,16 @@ class Emitter:
             from .native_statement_lifetimes import unbraced_expression
             return f"return Ok({unbraced_expression(self.coerce(value,shape(self.plan.result),node))});"
         if isinstance(node,ast.If):
+            from .native_guard_flow import emit,literal_if_truth
+            known=literal_if_truth(node.test)
+            if known is not None:return self.statements(node.body if known else node.orelse)
             setup,test=self.capture(self.condition(node.test))
-            from .native_guard_flow import emit
             selected=emit(self,node,setup,test)
             if selected is not None:return selected
             return setup+f"if {self.truth(test)}{{\n{self.statements(node.body)}\n}}else{{\n{self.statements(node.orelse)}\n}}"
         if isinstance(node,ast.While):
-            from .native_loop_else import condition as loop_condition,enter,leave
-            if loop_condition(self.model,node)is False:
+            from .native_loop_else import condition as loop_condition,enter,leave,tests_none
+            if loop_condition(self.model,node)is False or tests_none(self.model,self.plan,node)is False:
                 setup,test=self.capture(self.condition(node.test))
                 return '{'+setup+'let _='+test.code+';'+self.statements(node.orelse)+'}'
             label=self.fresh()
@@ -3853,6 +4450,10 @@ class Emitter:
 
     def for_statement(self, node):
         iterable=node.iter
+        kind=self.kind(iterable)
+        if isinstance(kind,ListType)and isinstance(kind.element,EmptyType):
+            source=self.expression(iterable)
+            return '{let _='+source.code+';'+self.statements(node.orelse)+'}'
         enumerated=(isinstance(iterable,ast.Call)and isinstance(iterable.func,ast.Name)
                     and iterable.func.id=="enumerate"and domain(self.kind(iterable))=="enumerate")
         source_node=iterable.args[0]if enumerated else iterable
@@ -3950,6 +4551,9 @@ class Emitter:
             from .native_hybrid_recursion import generate as generate_hybrid
             return generate_hybrid(self)
         if getattr(self.plan,'_native_atexit_callback',False):return self.model.atexit_callbacks.generate(self)
+        if getattr(self.plan,'_native_exit_display',False):
+            from .native_exit_display import generate
+            return generate(self)
         if getattr(self.plan,'_native_retained_expression',False):return ''
         from .native_source_generators import generate as generate_source_generator
         generator=generate_source_generator(self)
@@ -4198,7 +4802,7 @@ def _class_layouts(model,emitter):
         body+=generated_stores
         allocation_body=body
         if constructor:
-            suffix="?;"if synchronous(model,constructor)else".await?;"
+            suffix=""if synchronous(model,constructor)else".await"
             receiver='&mut object'if owned_object else'&object'if unboxed or stack_constructor else'object.clone()'
             if constructor.signature.parameters:
                 parameter=constructor.signature.parameters[0]
@@ -4208,7 +4812,9 @@ def _class_layouts(model,emitter):
                     if owned_object or unboxed or stack_constructor or parameter_type(model,constructor,parameter)is not None:
                         raise ClassUnsupported(constructor.node,'this mixed initializer receiver needs an identity-preserving borrowed/inline argument adapter; that constructor receiver ABI is not implemented',types=(('actual receiver',actual),('initializer receiver',wanted)),proof='mixed initializer receiver ownership and argument ABI')
                     receiver=emitter.coerce(Expression('object.clone()',actual),wanted,constructor.node)
-            body+=f"class_function_{constructor.index}(class_scope.clone(),{receiver}"+(","+",".join(args)if args else"")+ ")"+suffix
+            initializer_call=f"class_function_{constructor.index}(class_scope.clone(),{receiver}"+(","+",".join(args)if args else"")+ ")"+suffix
+            from .native_class_constructor_calls import finish_initializer
+            body+=finish_initializer(emitter,constructor,initializer_call)
         if synchronous(model,constructor):
             wrapped='Rc::new(object)'if stack_constructor else'object'
             result.append(f"fn class_construct_{owner.index}({signature})->ClassResult<ClassHandle_{owner.index}>{{{body}Ok({wrapped})}}")
@@ -4226,6 +4832,9 @@ def _class_layouts(model,emitter):
     if identity_runtime_needed(model):
         from .native_value_classes import RUNTIME
         result.insert(0,RUNTIME)
+    from .native_class_constructor_calls import initializer_runtime,requires_result_check
+    if any(owner.allocates and requires_result_check(owner.methods.get('__init__'))for owner in model.classes.values()):
+        result.append(initializer_runtime(hasattr(model,'module_linker')))
     return "\n".join(result)
 
 
@@ -4256,7 +4865,11 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
         factory=Model if model_factory is None else model_factory
         model=factory(tree,filename,integer,trusted_imports,unit=unit,string_mode=string_mode)
         model.frame_selection=frame_selection
+        from .native_self_containers import prepare as prepare_recursive_containers
+        prepare_recursive_containers(model)
         model.run()
+        from .native_deepcopy_memo import prepare as prepare_memo
+        prepare_memo(model)
         from .native_float_identity import prepare as prepare_float_identity
         prepare_float_identity(model)
         from .native_integer_word_maps import prepare as prepare_integer_words
@@ -4330,6 +4943,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
         if field_items:layouts+="\n"+field_items
         layouts=model.iterators.runtime(emitters[0])+"\n"+layouts
         layouts=model.mappings.runtime(emitters[0])+"\n"+layouts
+        from .native_graphlib import runtime as topology_runtime
+        layouts=topology_runtime(model,emitters[0])+"\n"+layouts
         layouts=model.deques.runtime()+"\n"+layouts
         unions={}
         kind_closure=set()
@@ -4373,7 +4988,10 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
         lexical_layouts=model.lexical.runtime(emitters[0])
         lambda_layouts=model.lambda_cells.runtime(emitters[0])
         if lambda_layouts:lexical_layouts+=("\n"if lexical_layouts else"")+lambda_layouts
-        layouts=(lexical_layouts+"\n"if lexical_layouts else"")+model.callable_cells.runtime()+"\n"+"\n".join(union_declaration(kind,emitters[0].rust_type)for kind in unions)+"\n"+layouts
+        from .native_new_type import runtime as new_type_runtime
+        from .native_singledispatch import runtime as singledispatch_runtime
+        new_type_layouts='\n'.join(part for part in (new_type_runtime(emitters[0]),singledispatch_runtime(emitters[0]))if part)
+        layouts=(lexical_layouts+"\n"if lexical_layouts else"")+model.callable_cells.runtime()+"\n"+"\n".join(union_declaration(kind,emitters[0].rust_type)for kind in unions)+"\n"+(new_type_layouts+"\n"if new_type_layouts else"")+layouts
     except (SyntaxError,_Unsupported,RecursionError)as error:
         if diagnostic_out is not None:
             node=getattr(error,"node",None)
@@ -4394,6 +5012,14 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     pieces.append(int_bytes_runtime(model))
     from .native_math_sumprod import runtime as math_sumprod_runtime
     pieces.append(math_sumprod_runtime(model))
+    from .native_math_accuracy import runtime as math_accuracy_runtime
+    pieces.append(math_accuracy_runtime(model))
+    from .native_decimal import runtime as decimal_runtime
+    pieces.append(decimal_runtime(model))
+    from .native_int_enum import runtime as enum_runtime
+    pieces.append(enum_runtime(model,emitters[0]))
+    from .native_function_annotations import runtime as annotation_runtime
+    pieces.append(annotation_runtime(model,emitters[0]))
     from .native_float_ratio import runtime as float_ratio_runtime
     pieces.append(float_ratio_runtime(model))
     from .native_math_isclose import runtime as math_isclose_runtime
@@ -4412,20 +5038,26 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     pieces.append(hex_methods_runtime(model))
     from .native_slice_objects import runtime as slice_objects_runtime
     pieces.append(slice_objects_runtime(model))
+    from .native_template_strings import runtime as template_runtime
+    pieces.append(template_runtime(model,emitters[0]))
     from .native_text_append import runtime as text_append_runtime
     pieces.append(text_append_runtime(model))
     from .native_itemgetter import runtime as item_getter_runtime
-    pieces.append(item_getter_runtime(model))
+    pieces.append(item_getter_runtime(model,emitters[0]))
     from .native_time_module import runtime as time_runtime
     pieces.append(time_runtime(model))
     from .native_cmath_module import runtime as cmath_runtime
     pieces.append(cmath_runtime(model))
+    from .native_fractions import runtime as fractions_runtime
+    pieces.append(fractions_runtime(model))
     from .native_os_module import runtime as os_runtime
     pieces.append(os_runtime(model))
     from .native_bytes_sequences import runtime as bytes_sequence_runtime
     pieces.append(bytes_sequence_runtime(model))
     from .native_bytearray_runtime import runtime as bytearray_runtime
     pieces.append(bytearray_runtime(model))
+    from .native_memoryview import runtime as memoryview_runtime
+    pieces.append(memoryview_runtime(model))
     from .native_array_runtime import runtime as array_runtime
     pieces.append(array_runtime(model))
     from .native_bytes_constructor import runtime as bytes_runtime
@@ -4476,6 +5108,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     from .native_builtin_singletons import runtime as singleton_runtime
     singleton_layout=singleton_runtime(model)
     if singleton_layout:pieces.append(singleton_layout)
+    from .native_user_containers import runtime as user_container_runtime
+    pieces.append(user_container_runtime(model,emitters[0]))
     from .native_type_objects import runtime as type_runtime
     pieces.append(type_runtime(model))
     from .native_variadic import runtime as variadic_runtime
@@ -4484,6 +5118,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     pieces.append(empty_runtime(model,empty_required))
     from .native_formatting import runtime as format_runtime
     pieces.append(format_runtime(model))
+    from .native_stdlib_string import runtime as stdlib_string_runtime
+    pieces.append(stdlib_string_runtime(model,runtime))
     from .native_integer_base import runtime as integer_base_runtime
     pieces.append(integer_base_runtime(model))
     from .native_class_splits import runtime as split_runtime
@@ -4502,7 +5138,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     pieces.append(slice_runtime(model))
     from .native_list_slice_assignment import runtime as slice_assignment_runtime
     pieces.append(slice_assignment_runtime(model))
-    pieces.extend([_OUTPUT_HELPERS,runtime.joinpath("streaming_io.rs").read_text(encoding="utf-8"),
+    from .native_buffered_stdin import streaming_runtime
+    pieces.extend([_OUTPUT_HELPERS,streaming_runtime(model,runtime),
                    _text_helpers(runtime),_structural_helpers(integer),class_runtime,layouts,*bodies])
     from .native_integer_list_places import runtime as integer_place_runtime
     pieces.append(integer_place_runtime(model))
@@ -4514,6 +5151,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     pieces.append(list_extend_runtime(model))
     from .native_exception_handlers import runtime as handler_runtime
     pieces.append(handler_runtime(model))
+    from .native_caught_exceptions import runtime as caught_exception_runtime
+    pieces.append(caught_exception_runtime(model))
     from .native_class_round import runtime as round_runtime
     pieces.append(round_runtime(model))
     from .native_percent_format import runtime as percent_runtime
@@ -4565,6 +5204,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     result=exit_runtime(result,model)
     from .native_atexit import runtime as atexit_runtime
     result=atexit_runtime(result,model)
+    from .native_binary_stdout import runtime as binary_stdout_runtime
+    result=binary_stdout_runtime(result,model,runtime)
     from .native_scope_borrows import apply as borrow_scope_abi
     result=borrow_scope_abi(result)
     from .native_value_parameter_borrows import apply as apply_parameter_borrows

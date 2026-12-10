@@ -7,6 +7,41 @@ CASES={'original_mutable_tuple_fields': ('def values(shared):\n yield shared,[7]
 class AbruptAttributeOperandExecutionTests(unittest.TestCase):
  compare=support.AnnotationAndAssertionExecutionTests.compare
 
+ def test_unreachable_returns_do_not_constrain_function_result(self):
+  self.compare('''def side_effect():
+ print("unexpected return evaluation")
+ return 9
+
+def reject():
+ def nested():
+  return 2
+ raise ValueError("invalid move")
+ return (side_effect(), ["unused"])
+
+def exhausted():
+ next(iter(()))
+ return [side_effect()]
+
+try:print(reject())
+except ValueError as error:print(str(error))
+try:print(exhausted())
+except StopIteration:print("stop")
+''', ('',))
+
+ def test_reachable_return_still_has_its_real_type(self):
+  self.compare('''def score(flag):
+ if flag:
+  return ["actual"]
+ raise ValueError("invalid move")
+ return 7
+
+try:
+ score(int(input())).append("verified")
+ print(score(True))
+except ValueError as error:
+ print(str(error))
+''', ('0\n', '1\n'))
+
 def _case(name):
  def test(self):self.compare(*CASES[name])
  return test

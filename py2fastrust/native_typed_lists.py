@@ -539,11 +539,14 @@ def print_call(g,call,environment,*,values=None,error_node=None):
         g.iterating_lists=forbidden
     first = g.temporary()
     lines.append(f"let mut {first}=true;")
+    from .native_stdout import append as write_stdout
+    observer = error_node or call
+    write_separator = write_stdout(g, observer, _string(separator), literal=separator)
     def write(value):
-        prefix=f"if !{first} {{native_output.push_str({_string(separator)});}} {first}=false;\n"
+        prefix=f"if !{first} {{{write_separator}}} {first}=false;\n"
         if value.kind in {"int","int_bool"}:
             return prefix+f'write!(&mut native_output,"{{}}",{value.code}).unwrap();'
-        if value.kind=="str":return prefix+f"native_output.push_str(&({value.code}));"
+        if value.kind=="str":return prefix+write_stdout(g, observer, f'&({value.code})')
         if value.kind=="bool":return prefix+f'native_output.push_str(if {value.code} {{"True"}}else{{"False"}});'
         display = _representation(g,value)
         return prefix+f"native_output.push_str(&({display}));"
@@ -559,7 +562,7 @@ def print_call(g,call,environment,*,values=None,error_node=None):
                 lines.append(write(_Expression(f"{value.code}.{index}",kind,owned=False)))
         else:
             raise _Unsupported
-    lines.append(f"native_output.push_str({_string(end)});")
+    lines.append(write_stdout(g, observer, _string(end), literal=end))
     if flush:
         lines.append(g.at("native_flush_output(&mut native_output)",error_node or call)+";")
     return "\n".join(lines),environment

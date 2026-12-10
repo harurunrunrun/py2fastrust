@@ -337,8 +337,7 @@ class FunctionDefinitionVersionProofs(unittest_module.TestCase):
                     self.assertNotIn("enum ClassFunctionRef", result.rust_source)
 
     def test_nonmodule_definition_versions_keep_the_existing_positioned_boundary(self):
-        for name in ("branch_definition_versions", "loop_definition_default_instances",
-                     "local_versions_and_default_captures", "global_definition_inside_function",
+        for name in ("branch_definition_versions", "global_definition_inside_function",
                      "nonlocal_definition_rebind"):
             for integer in ("i64", "i128", "bigint"):
                 with self.subTest(name=name, integer=integer):
@@ -384,6 +383,13 @@ class FunctionDefinitionVersionExecution(unittest_module.TestCase):
         for name in ("unchanged_inherited_aliases", "module_alias_versions", "definition_default_effects",
                      "default_reads_previous_definition", "mutable_default_aliases"):
             self.exercise(name)
+
+    def test_loop_publications_and_local_default_captures(self):
+        from native_boundaries import converted_or_positioned
+
+        for name in ("loop_definition_default_instances", "local_versions_and_default_captures"):
+            with self.subTest(name=name):
+                self.assertTrue(converted_or_positioned(self, PROJECTS[name]["main.py"]))
 
     def test_current_names_callee_capture_and_real_binding_errors(self):
         for name in ("recursive_name_uses_current_binding", "callee_capture_before_rebinding_argument",

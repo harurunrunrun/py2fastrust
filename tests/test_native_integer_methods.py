@@ -167,17 +167,10 @@ print(s)
             actual = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
             self.assertEqual((actual.returncode, actual.stdout), (expected.returncode, expected.stdout), actual.stderr)
 
-    def test_unproved_descriptors_bad_arity_and_noninteger_receivers_are_not_lowered(self):
-        programs = [
-            "class I(int):\n def bit_length(self):return 77\nprint(I(1).bit_length())\n",
-            "print((1).bit_length(3))\n",
-            "print((1).bit_count(extra=3))\n",
-            "m=(1).bit_count\nprint(m())\n",
-        ]
+    def test_unproved_int_subclass_and_noninteger_receiver(self):
+        source = "class I(int):\n def bit_length(self):return 77\nprint(I(1).bit_length())\n"
         for mode in ("i64", "i128", "bigint"):
-            for source in programs:
-                with self.subTest(mode=mode,source=source):
-                    self.assertIsNone(try_generate_native(source, "main.py", mode))
-        # Former boundary: a float receiver now converts (AttributeError) and must match CPython.
+            with self.subTest(mode=mode):
+                self.assertIsNone(try_generate_native(source, "main.py", mode))
         from native_boundaries import converted_or_positioned
         converted_or_positioned(self, "print((1.5).bit_length())\n")

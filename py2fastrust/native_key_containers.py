@@ -2,8 +2,8 @@
 import ast
 
 from .native import _Binding,_Expression,_DictInfo,_SetInfo,_Unsupported,_string
-from .native_types import TupleType,TupleSequenceType,immutable,join_types,tuple_field,rust_type,unmaybe
-from .native_key_types import DictType,SetType,KeyInfo,canonical_tuple,compatible_keys
+from .native_types import EmptyType,TupleType,TupleSequenceType,immutable,join_types,tuple_field,rust_type,unmaybe
+from .native_key_types import DictType,SetType,KeyInfo,canonical_tuple,canonical_type,compatible_keys
 
 
 HELPERS = r'''
@@ -15,6 +15,7 @@ impl<K,C:Eq+std::hash::Hash> NativeKeySet<K,C> {
     fn is_empty(&self)->bool {self.entries.is_empty()}
     fn clear(&mut self){self.entries.clear();self.index.clear();}
     fn contains(&self,key:&C)->bool {self.index.contains_key(key)}
+    fn contains_slice<T:Eq+std::hash::Hash>(&self,key:&[T])->bool where C:std::borrow::Borrow<[T]> {self.index.contains_key(key)}
     fn add(&mut self,key:K,canonical:C)->Result<(),String> {
         if self.index.contains_key(&canonical){return Ok(());}
         self.entries.try_reserve(1).map_err(|_|"MemoryError".to_string())?;
@@ -31,6 +32,8 @@ impl<K,V,C:Eq+std::hash::Hash> NativeKeyDict<K,V,C> {
     fn clear(&mut self){self.entries=NativeDictionaryEntries::new();self.index=std::collections::HashMap::with_hasher(self.index.hasher().clone());}
     fn contains(&self,key:&C)->bool {self.index.contains_key(key)}
     fn get(&self,key:&C)->Option<&V> {self.index.get(key).map(|&index|&self.entries[index].1)}
+    fn get_slice<T:Eq+std::hash::Hash>(&self,key:&[T])->Option<&V> where C:std::borrow::Borrow<[T]> {self.index.get(key).map(|&index|&self.entries[index].1)}
+    fn contains_slice<T:Eq+std::hash::Hash>(&self,key:&[T])->bool where C:std::borrow::Borrow<[T]> {self.index.contains_key(key)}
     fn get_text(&self,key:&str)->Option<&V> where C:std::borrow::Borrow<str> {self.index.get(key).map(|&index|&self.entries[index].1)}
     fn contains_text(&self,key:&str)->bool where C:std::borrow::Borrow<str> {self.index.contains_key(key)}
     fn get_mut(&mut self,key:&C)->Option<&mut V> {
@@ -90,7 +93,6 @@ impl std::hash::Hash for Int {
 
 
 def key_kind(kind):
-    from .native_types import EmptyType
     return (isinstance(kind,EmptyType) or kind in {"int","bool","int_bool","str"} or
             isinstance(kind,TupleSequenceType) and key_kind(kind.element) or
             isinstance(kind,TupleType) and all(key_kind(field) for field in kind.fields))
@@ -112,7 +114,6 @@ def _join(values):
 
 
 def canonical(generator,value):
-    from .native_types import EmptyType
     if isinstance(value.kind,EmptyType):return f"match {value.code} {{}}"
     if value.kind in {"int","bool","int_bool"}:
         return f"({generator.number(value)}).clone()"
@@ -132,8 +133,43 @@ def _coerce_key(generator,value,kind):
 
 
 def _lookup_key(generator,value,kind):
-    if not key_kind(value.kind) or not compatible_keys(value.kind,kind):raise _Unsupported
+    tuples=(TupleType,TupleSequenceType)
+    if not key_kind(value.kind) or (not compatible_keys(value.kind,kind)
+            and not (isinstance(value.kind,tuples) and isinstance(kind,tuples))):raise _Unsupported
     return generator.coerce(value,value.kind)
+
+
+def _same_key_layout(actual,wanted):
+    return compatible_keys(actual,wanted) and canonical_type(actual)==canonical_type(wanted)
+
+
+def _query_key(generator,value,wanted,*,fixed_array=False):
+    from .native_tuple_key_queries import tuple_query
+
+    if isinstance(value.kind,EmptyType) or isinstance(wanted,EmptyType):
+        return f'None::<{canonical_type(wanted)}>'
+    if _same_key_layout(value.kind,wanted):
+        return f'Some({canonical(generator,value)})'
+    if isinstance(wanted,(TupleType,TupleSequenceType)):
+        return tuple_query(value,wanted,canonical_type,generator.temporary,
+                           lambda child,target:_query_key(generator,child,target),fixed_array=fixed_array)
+    return f'None::<{canonical_type(wanted)}>'
+
+
+def _lookup(generator,receiver,owner,key,*,membership=False):
+    wanted=owner.key
+    if isinstance(wanted,EmptyType):
+        return 'false' if membership else f'None::<{rust_type(owner.value)}>'
+    method='contains' if membership else 'get'
+    cloned='' if membership else '.cloned()'
+    if _same_key_layout(key.kind,wanted):
+        return f'{receiver}.{method}(&({canonical(generator,key)})){cloned}'
+    fixed_array=isinstance(wanted,TupleSequenceType) and isinstance(key.kind,TupleType)
+    if fixed_array:method+='_slice'
+    query=_query_key(generator,key,wanted,fixed_array=fixed_array)
+    argument=generator.temporary()
+    combine='is_some_and' if membership else 'and_then'
+    return f'({query}).{combine}(|{argument}|{receiver}.{method}(&{argument}){cloned})'
 
 
 def _new(kind):
@@ -240,9 +276,7 @@ def try_expression(generator,node,environment):
             receiver=value.code if value.owned else f"&({value.code})"
             lines=[f"let {owner}={receiver};",f"let {keyname}={_lookup_key(generator,key,value.kind.key)};",
                    f"let {fallback}={_value(generator,default,kind)};"]
-            number=canonical(generator,_Expression(keyname,key.kind))
-            from .native_types import EmptyType
-            lookup=f"None::<{rust_type(value.kind.value)}>" if isinstance(value.kind.key,EmptyType) else f"{owner}.get(&({number})).cloned()"
+            lookup=_lookup(generator,owner,value.kind,_Expression(keyname,key.kind))
             converted=generator.coerce(_Expression("native_dict_value",value.kind.value),kind)
             return _Expression("{"+" ".join(lines)+f"({lookup}).map(|native_dict_value|{converted}).unwrap_or({fallback})}}",kind)
     if isinstance(node,ast.Subscript) and not isinstance(node.slice,ast.Slice):
@@ -253,8 +287,7 @@ def try_expression(generator,node,environment):
         start=f"let {receiver}={owner.code if owner.owned else '&('+owner.code+')'};let {keyname}={_lookup_key(generator,key,owner.kind.key)};"
         keyvalue=_Expression(keyname,key.kind)
         error=_repr(generator,keyvalue)
-        from .native_types import EmptyType
-        found=f"None::<{rust_type(owner.kind.value)}>" if isinstance(owner.kind.key,EmptyType) else f'{receiver}.get(&({canonical(generator,keyvalue)})).cloned()'
+        found=_lookup(generator,receiver,owner.kind,keyvalue)
         lookup=f'{found}.ok_or_else(||format!("KeyError: {{}}",{error}))'
         return _Expression("{"+start+generator.at(lookup,node)+"}",owner.kind.value)
     return None
@@ -265,18 +298,20 @@ def _info(generator,environment,name,length=None,nonempty=False):
     environment[name]=_Binding(previous.slot,KeyInfo(previous.kind,length,nonempty))
 
 
-def _upgrade(generator,environment,name,kind):
+def _upgrade(generator,environment,receiver,kind):
+    name=receiver.id
     previous=environment.get(name)
     if not isinstance(previous,_Binding):raise _Unsupported
     info=previous.info
     if not (isinstance(info,(KeyInfo,_SetInfo,_DictInfo)) and info.length==0):raise _Unsupported
     slot=generator.bind(name,_Expression(_new(kind),kind,length=0),environment)
     _enable(generator,kind)
-    return f"{slot}={_new(kind)};",generator.expression(ast.Name(id=name,ctx=ast.Load()),environment)
+    return f"{slot}={_new(kind)};",generator.expression(receiver,environment)
 
 
-def _widen(generator,environment,name,kind,node):
-    previous=generator.expression(ast.Name(id=name,ctx=ast.Load()),environment)
+def _widen(generator,environment,receiver,kind,node):
+    name=receiver.id
+    previous=generator.expression(receiver,environment)
     if previous.kind==kind:return "",previous
     old=generator.temporary();key=generator.temporary();canon=generator.temporary();raw=generator.temporary()
     slot=generator.bind(name,_Expression(_new(kind),kind,length=previous.length,nonempty=previous.nonempty),environment)
@@ -293,7 +328,28 @@ def _widen(generator,environment,name,kind,node):
               f"let {canon}={canonical(generator,_Expression(key,kind.key))};")
         action=f"{slot}.set({key},{canon},{value})"
     lines.append(f"for {raw} in {old}.entries{{{body}{generator.at(action,node)};}}")
-    return "\n".join(lines),generator.expression(ast.Name(id=name,ctx=ast.Load()),environment)
+    return "\n".join(lines),generator.expression(receiver,environment)
+
+
+def assign_item(generator,target,key,value,binding,environment,node):
+    """Store a captured value into a named dictionary with typed keys."""
+    setup=""
+    if not isinstance(binding.kind,DictType) or binding.info.length==0 and (binding.kind.key!=key.kind or binding.kind.value!=value.kind):
+        kind=DictType(key.kind,value.kind)
+        if not key_kind(kind.key) or not immutable(kind.value):raise _Unsupported
+        setup,owner=_upgrade(generator,environment,target.value,kind)
+    else:
+        joined_key=join_types(binding.kind.key,key.kind);joined_value=join_types(binding.kind.value,value.kind)
+        if joined_key is None or joined_value is None:raise _Unsupported
+        setup,owner=_widen(generator,environment,target.value,DictType(joined_key,joined_value),node)
+    item,keyname,canon=generator.temporary(),generator.temporary(),generator.temporary()
+    # RHS runs before resolving the assignment target, then the tuple key.
+    lines=[f"let {item}={_value(generator,value,owner.kind.value)};",setup,
+           f"let {keyname}={_coerce_key(generator,key,owner.kind.key)};",
+           f"let {canon}={canonical(generator,_Expression(keyname,owner.kind.key))};"]
+    lines.append(generator.at(f"{owner.code}.set({keyname},{canon},{item})",node)+";")
+    _info(generator,environment,target.value.id,nonempty=True)
+    return lines
 
 
 def try_statement(generator,node,environment):
@@ -313,22 +369,7 @@ def try_statement(generator,node,environment):
         key=generator.expression(target.slice,environment)
         if not isinstance(binding.kind,DictType) and not isinstance(key.kind,TupleType):return None
         value=generator.expression(node.value,environment)
-        setup=""
-        if not isinstance(binding.kind,DictType) or binding.info.length==0 and (binding.kind.key!=key.kind or binding.kind.value!=value.kind):
-            kind=DictType(key.kind,value.kind)
-            if not key_kind(kind.key) or not immutable(kind.value):raise _Unsupported
-            setup,owner=_upgrade(generator,environment,target.value.id,kind)
-        else:
-            joined_key=join_types(binding.kind.key,key.kind);joined_value=join_types(binding.kind.value,value.kind)
-            if joined_key is None or joined_value is None:raise _Unsupported
-            setup,owner=_widen(generator,environment,target.value.id,DictType(joined_key,joined_value),node)
-        item,keyname,canon=generator.temporary(),generator.temporary(),generator.temporary()
-        # RHS runs before resolving the assignment target, then the tuple key.
-        lines=[f"let {item}={_value(generator,value,owner.kind.value)};",setup,
-               f"let {keyname}={_coerce_key(generator,key,owner.kind.key)};",
-               f"let {canon}={canonical(generator,_Expression(keyname,owner.kind.key))};"]
-        lines.append(generator.at(f"{owner.code}.set({keyname},{canon},{item})",node)+";")
-        _info(generator,environment,target.value.id,nonempty=True)
+        lines=assign_item(generator,target,key,value,binding,environment,node)
         return "\n".join(lines),environment
     if isinstance(node,ast.Assign) and all(isinstance(target,ast.Name) for target in node.targets):
         candidate=node.value
@@ -358,11 +399,11 @@ def try_statement(generator,node,environment):
         setup=""
         if not isinstance(binding.kind,SetType) or binding.info.length==0 and binding.kind.key!=argument.kind:
             if not key_kind(argument.kind):raise _Unsupported
-            setup,owner=_upgrade(generator,environment,name,SetType(argument.kind))
+            setup,owner=_upgrade(generator,environment,call.func.value,SetType(argument.kind))
         else:
             joined=join_types(binding.kind.key,argument.kind)
             if joined is None:raise _Unsupported
-            setup,owner=_widen(generator,environment,name,SetType(joined),node)
+            setup,owner=_widen(generator,environment,call.func.value,SetType(joined),node)
         keyname,canon=generator.temporary(),generator.temporary()
         lines=[setup,f"let {keyname}={_coerce_key(generator,argument,owner.kind.key)};",
                f"let {canon}={canonical(generator,_Expression(keyname,owner.kind.key))};",
@@ -410,8 +451,7 @@ def contains(generator,key,owner,operator,node):
     if not isinstance(owner.kind,(SetType,DictType)):return None
     receiver,keyname=generator.temporary(),generator.temporary()
     start=f"let {keyname}={_lookup_key(generator,key,owner.kind.key)};let {receiver}={owner.code if owner.owned else '&('+owner.code+')'};"
-    from .native_types import EmptyType
-    check="false" if isinstance(owner.kind.key,EmptyType) else f"{receiver}.contains(&({canonical(generator,_Expression(keyname,key.kind))}))"
+    check=_lookup(generator,receiver,owner.kind,_Expression(keyname,key.kind),membership=True)
     if isinstance(operator,ast.NotIn):check="!"+check
     return _Expression("{"+start+check+"}","bool")
 

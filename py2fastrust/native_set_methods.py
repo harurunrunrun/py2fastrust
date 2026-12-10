@@ -10,6 +10,64 @@ from dataclasses import dataclass,field,replace
 from .native_types import EMPTY,EmptyType,alternatives
 
 
+def _deletion_hash_check(kind):
+    """Classify a query whose hash would finish without user callbacks."""
+    from .native_class_mappings import key_supported,mapping_kind,unhashable_leaf
+    from .native_types import TupleType
+
+    if key_supported(kind):return 'lookup',None
+    if type(kind)is TupleType:
+        for child in kind.fields:
+            operation,leaf=_deletion_hash_check(child)
+            if operation!='lookup':return operation,leaf
+    elif getattr(kind,'_native_bytearray',False):return 'unhashable','bytearray'
+    elif getattr(kind,'_native_class_deque',False):return 'unhashable','collections.deque'
+    elif mapping_kind(kind)and kind.record.flavor=='defaultdict':return 'unhashable','collections.defaultdict'
+    elif not isinstance(kind,TupleType)and not(mapping_kind(kind)and kind.record.flavor=='frozenset'):
+        leaf=unhashable_leaf(kind)
+        if leaf is not None:return 'unhashable',leaf
+    return None,None
+
+
+def deletion_query(model,record,key,stored,node):
+    from .native_class_mappings import mapping_kind
+    from .native_cpython_set_adapters import frozenset_disjoint
+
+    if mapping_kind(key)and key.record.category=='set':
+        # CPython retries a mutable-set query with the contents of a
+        # frozenset. Neither set form can match a closed scalar key family.
+        return ('miss'if all(frozenset_disjoint(part)for part in alternatives(stored))else None),None
+    from .native_source_hash_keys import prove
+    if prove(model,record,key,node):return 'lookup',None
+    return _deletion_hash_check(key)
+
+
+def emit_deletion(mappings,emitter,node,owner,key,*,remove):
+    from .native_classes import Expression,shape
+    from .native_class_mappings import query_type_name
+    from .native_integer_digit_limits import guard_error_repr
+    from .native_unions import project
+    from .native import _string
+
+    def branch(kind,code):
+        if isinstance(kind,EmptyType):return 'native_empty::<()>('+code+')'
+        argument=Expression('('+code+')',kind)
+        operation,leaf=deletion_query(emitter.model,owner.kind.record,kind,shape(owner.kind.record.key),node)
+        if operation=='unhashable':
+            message='format!("TypeError: cannot use \'{}\' as a set element (unhashable type: \'{}\')",'+query_type_name(emitter,argument,node)+','+_string(leaf)+')'
+            return emitter.at('Err::<(),String>('+message+')',node)
+        if operation=='miss'and not remove:return '()'
+        if remove:
+            guard_error_repr(emitter,argument,node)
+            failure=emitter.at('Err::<(),String>(format!("KeyError: {}",'+emitter.show(argument,node,True)+'))',node)
+            if operation=='miss':return failure
+        lookup=mappings.cpython_sets.query(emitter,node,owner,argument,remove=True)
+        if remove:return '{if !('+lookup+'){'+failure+';}()}'
+        return '{'+lookup+';()}'
+
+    return project(key.kind,key.code,branch)
+
+
 def requires_frames(unit,analysis):
     from .native_constraints import Allocation
     from .native_key_types import SetType
@@ -69,6 +127,7 @@ class SetMethods:
         from .native_classes import Cell,shape,ClassUnsupported
         from .native_class_mappings import key_supported,key_pending,unhashable_leaf
         from .native_types import TupleType
+        from .native_source_hash_keys import object_key
         from itertools import product
         kind=shape(value)
         if kind is None:return
@@ -78,7 +137,7 @@ class SetMethods:
             if key_pending(kind)and not self.model.final:return ()
             if isinstance(kind,TupleType):return tuple(replace(kind,fields=tuple(fields))for fields in product(*(variants(child)for child in kind.fields)))
             if unhashable_leaf(kind)is not None:return ()
-            if key_supported(kind):return (kind,)
+            if key_supported(kind)or object_key(kind):return (kind,)
             raise ClassUnsupported(node,'set.update yielded a key whose custom, floating, or heterogeneous hash/equality protocol has no native adapter',types=(('key',kind),),proof='set update element hash/equality protocol')
         for choice in variants(kind):
             for record in records:self.mappings.contribute_key(record,Cell(choice),node)

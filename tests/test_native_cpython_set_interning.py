@@ -6,6 +6,10 @@ WORDS="{'apple','banana','cherry','damson','elderberry','fig','grape'}"
 REVERSED="{'grape','fig','elderberry','damson','cherry','banana','apple'}"
 BOUNDARIES={
  'reused_comparator':'class Probe:\n def __contains__(self,values):\n  print(list(values))\n  return True\nprint("apple"in '+WORDS+'in Probe())\n',
+}
+CASES={
+ 'reported_three_names':"print(list({'gate', 'bay', 'route'}))\n",
+ 'source_name_reconstruction':"gate=0\nprint(list({'gate', 'bay', 'route'}))\n",
  'observed':'print(list('+WORDS+'))\n',
  'identifiers':'apple=banana=cherry=damson=elderberry=fig=grape=0\nprint(list('+WORDS+'))\n',
  'published_alias':'s='+WORDS+'\na=list(s)\na.sort()\nprint(a,list(s))\n',
@@ -13,8 +17,6 @@ BOUNDARIES={
  'shadowed_sorted':'def sorted(values):\n print(list(values))\n return 0\nprint(sorted('+WORDS+'))\n',
  'original_seed_fixture':'print("source")\ns={"a","bb","ccc","dddd"}\niterator=iter(s)\nprint(sorted(s))\n',
  'original_ascii_fixture':'s={"a","bb","ccc"}\nprint(list(s))\n',
-}
-CASES={
  'dynamic':'apple=banana=cherry=0\nprint(list(set(["apple","banana","cherry","damson","fig"])))\n',
  'singleton_strings':'a=b=c=0\nprint(list({"","a","b","c","0","1","_"}))\n',
  'nonword_strings':'print(list({"apple-tree","banana fruit","cherry!","damson:plum","fig/jam"}))\n',
@@ -55,6 +57,25 @@ class StringConstantHistory(unittest.TestCase):
                         self.assertTrue(all(item.code=='E006'and item.line>0 for item in result.diagnostics))
                         self.assertIn('CodeType string interning',result.diagnostics[0].message)
 
+    def test_unavailable_fresh_metadata_leaves_positioned_boundary(self):
+        from unittest.mock import patch
+        from py2fastrust import transpile, TranspileOptions
+
+        with patch('py2fastrust.native_cpython_set_intern_probe.inspect', return_value={}):
+            result = transpile(CASES['reported_three_names'], TranspileOptions(license='none'))
+        self.assertFalse(result.success)
+        self.assertEqual((result.diagnostics[0].code, result.diagnostics[0].line), ('E006', 1))
+        self.assertIn('fresh CPython metadata', result.diagnostics[0].message)
+
+    def test_converter_host_interned_names_do_not_change_reconstruction(self):
+        from py2fastrust import transpile, TranspileOptions
+
+        pinned = tuple(sys.intern(bytearray(word).decode()) for word in (b'gate', b'bay', b'route'))
+        result = transpile(CASES['reported_three_names'], TranspileOptions(license='none', compact=False))
+        self.assertEqual(len(pinned), 3)
+        self.assertTrue(result.success, result.diagnostics)
+        self.assertNotIn('.rebuild_in_entry_order()', result.rust_source)
+
     def exercise(self,name):
         from py2fastrust import transpile,TranspileOptions
         source=CASES[name]
@@ -65,6 +86,7 @@ class StringConstantHistory(unittest.TestCase):
                 binary=rust.with_suffix('.O'if optimized else'.debug')
                 built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=90)
                 self.assertEqual(built.returncode,0,built.stderr[:12000])
+                self.assertNotIn('warning',built.stderr)
                 for seed in (0,1,42,4294967295):
                     ran=subprocess.run([str(binary)],env={**os.environ,'PYTHONHASHSEED':str(seed),'PATH':'/no-python-runtime'},capture_output=True,text=True,timeout=10);expected=self.oracles[name,seed]
                     self.assertEqual((ran.returncode,ran.stdout,ran.stderr),(expected.returncode,expected.stdout,expected.stderr),(name,mode,optimized,seed))

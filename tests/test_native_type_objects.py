@@ -10,6 +10,33 @@ class TypeObjectExecutionTests(unittest.TestCase):
     compile=stdio_tests.NativeStdioTests.compile
     differential=stdio_tests.NativeStdioTests.differential
 
+    def test_runtime_builtin_union_preserves_classinfo_and_identity(self):
+        self.differential('''first = int | str
+second = str | int
+saved = first
+print(isinstance(1, int | str), isinstance("x", first), isinstance(1.5, first))
+print(issubclass(bool, first), issubclass(float, first))
+print(first == second, first is second, first is saved)
+print(first, second | None, bool(first))
+print(first.__args__, first.__origin__, first.__parameters__, first.__module__)
+print(type(first), type(first).__name__, type(first).__module__, isinstance(first, type(first)))
+print((int | int) is int, (None | type(None)) is type(None))
+print(isinstance(None, second | None), isinstance(2, (float, first, 7)))
+''', profiles=(False,True))
+
+    def test_runtime_union_operands_are_captured_and_dispatched_in_order(self):
+        self.differential('''def choose(flag):
+    print("left")
+    return int if flag else str
+
+def other():
+    print("right")
+    return float
+
+classes = choose(int(input())) | other()
+print(classes.__args__, isinstance(7, classes), issubclass(bool, classes))
+''', inputs=(b'0\n',b'1\n'), profiles=(False,True))
+
     def test_scalars_and_containers_return_actual_class_singletons(self):
         self.differential('''print(type(7),type(True),type(1.5),type('x'),type(b'x'),type(None))
 print(type([1]),type((1,)),type({1:2}),type({1,2}),type(range(3)))
@@ -17,6 +44,60 @@ print(type(7)is int,type(True)is bool,type(True)is int,type(7)is bool)
 print(type([1])is list,type((1,))is tuple,type({})is dict,type(set())is set)
 print(type(1)==int,type(1)!=bool,bool(type(None)))
 ''',profiles=(False,True))
+
+    def test_fixed_tuple_membership_of_builtin_classes(self):
+        self.differential('''from builtins import int as integer
+def select(value):
+    print('value', value)
+    return value
+def candidate(value):
+    print('candidate')
+    return value
+kind = type(select(True if int(input()) else 1))
+print(kind in (candidate(str), candidate(integer), candidate(bool)))
+print(kind not in (str, float), kind in ())
+print(type(bytearray()) in (bytearray, bytes), kind in (integer,))
+''', inputs=(b'0\n', b'1\n'), profiles=(False,True))
+
+    def test_runtime_builtin_generic_aliases_keep_type_arguments_and_identity(self):
+        self.differential('''chosen = int if int(input()) else str
+inner = list[chosen]
+outer = dict[str, inner]
+print(list[int].__origin__ is list)
+print(inner, outer, outer.__name__, outer.__qualname__, outer.__module__)
+print(outer.__origin__ is dict, outer.__args__[1] is inner, outer.__parameters__)
+print(type(outer), type(outer).__module__, isinstance(inner, type(outer)))
+print(inner == list[chosen], inner is list[chosen], inner == list[int], bool(inner))
+print(tuple[int, ...], tuple[int, ...].__args__, set[()], list[None], list[type(None)])
+''', inputs=(b'0\n', b'1\n'), profiles=(False, True))
+
+    def test_nested_generic_aliases_in_linked_module_wait_for_call_results(self):
+        self.differential('''from typing import cast
+def origin():
+    print('origin')
+    return list
+def parameter():
+    print('parameter')
+    return int
+child = origin()[parameter()]
+alias = dict[str, child]
+print(child, alias, alias.__args__[1] is child)
+print(cast(tuple[int, ...], (1,)))
+''', profiles=(False, True))
+
+    def test_parameterized_generic_classinfo_preserves_short_circuit_and_errors(self):
+        self.differential('''alias = list[int]
+print(isinstance(1, (int, alias)), issubclass(bool, (int, alias)))
+for fn, value in ((isinstance, 1), (issubclass, int)):
+    try:
+        fn(value, (str, alias, int))
+    except TypeError as error:
+        print(str(error))
+try:
+    issubclass(alias, list)
+except TypeError as error:
+    print(str(error))
+''', profiles=(False, True))
 
     def test_iterator_metatype_preserves_the_builtin_class(self):
         self.differential("print(type(iter([1,2])))\n",profiles=(False,True))
@@ -143,6 +224,41 @@ kind=type(item)
 print(kind is Saved,kind is Original,kind==Saved)
 other=kind(11)
 print(other.x,type(other)is kind,type(kind)is type)
+''',profiles=(False,True))
+
+    def test_direct_constructor_uses_the_class_before_name_rebinding(self):
+        self.differential('''class Route:
+    def __init__(self, cost):
+        self.cost = cost
+
+def mark(value):
+    print("argument", value)
+    return value
+
+value = Route(3)
+original = Route
+Route = 4
+print(type(value) is original, type(value).__name__, Route)
+try:
+    Route(mark(5))
+except TypeError as error:
+    print(error)
+print(original(7).cost, type(value)(9).cost)
+''',profiles=(False,True))
+
+    def test_constructor_retains_class_during_argument_rebinding(self):
+        self.differential('''class Route:
+    def __init__(self, cost):
+        self.cost = cost
+
+def replace():
+    global Route
+    Route = 4
+    print("rebound")
+    return 9
+
+value = Route(replace())
+print(type(value).__name__, value.cost, Route)
 ''',profiles=(False,True))
 
     def test_source_class_lookup_uses_definition_holder_and_not_payload_fields(self):

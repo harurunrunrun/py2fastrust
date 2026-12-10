@@ -1,4 +1,4 @@
-"""functools.cache and lru_cache(maxsize=None) on module-level functions."""
+"""functools.cache and lru_cache on module-level functions."""
 import unittest
 
 from py2fastrust import TranspileOptions, transpile
@@ -89,7 +89,7 @@ class NativeFunctionCacheTests(unittest.TestCase):
     def test_unproved_wrappers_are_positioned(self):
         head = 'from functools import cache, lru_cache\n'
         boundaries = {
-            '@lru_cache\ndef f(n):\n    return n\nprint(f(1))\n': ('bounded LRU', ':2:2:'),
+            '@lru_cache(typed=True)\ndef f(n):\n    return n\nprint(f(1))\n': ('typed cache keys', ':2:18:'),
             '@cache\ndef f(n):\n    return n\nprint(f(1))\nprint(f.cache_info())\n': ('direct field read', ':6:7:'),
             '@cache\ndef f(n):\n    return n\nprint(f(*[1]))\n': ('expanded argument spellings', ':5:7:'),
             'def outer():\n    @cache\n    def f(n):\n        return n\n    return f(2)\nprint(outer())\n': ('top-level module statement', ':3:6:'),

@@ -27,6 +27,20 @@ def condition(model,node):
     return literal_truth(node.test,bits)
 
 
+def tests_none(model,plan,node):
+    """Use exact None identity facts while keeping the original test evaluation."""
+    from .native_classes import shape
+    test=node.test
+    if not isinstance(test,ast.Compare) or len(test.ops)!=1:return None
+    operator=test.ops[0]
+    if not isinstance(operator,(ast.Is,ast.IsNot)):return None
+    left=model.records.get((plan.index,id(test.left)))
+    right=model.records.get((plan.index,id(test.comparators[0])))
+    if left is not None and right is not None and shape(left)==shape(right)=='none':
+        return isinstance(operator,ast.Is)
+    return None
+
+
 def _own_break(nodes):
     for node in nodes:
         if isinstance(node,ast.Break):return True

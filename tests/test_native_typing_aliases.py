@@ -21,6 +21,31 @@ class TypingAliasExecutionTests(unittest.TestCase):
     compile=helpers.NativeUnionOrderingTests.compile
     exercise=helpers.NativeUnionOrderingTests.exercise
 
+    def test_type_checking_boolean_imports(self):
+        self.exercise('''import typing as checks
+from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING as alias
+if TYPE_CHECKING:
+    print("type checker")
+else:
+    print("runtime")
+print(checks.TYPE_CHECKING, alias, alias is False)
+def local():
+    from typing import TYPE_CHECKING as active
+    return active
+print(local())
+''', ('',))
+
+    def test_type_checking_module_cell_reassignment(self):
+        self.exercise('''import typing
+from typing import TYPE_CHECKING as original
+typing.TYPE_CHECKING = True
+from typing import TYPE_CHECKING as later
+print(original, later, typing.TYPE_CHECKING)
+typing.TYPE_CHECKING = False
+print(original, later, typing.TYPE_CHECKING)
+''', ('',))
+
     def test_tuple_annotation(self):
         self.exercise('from typing import Tuple\ndef pair(x:Tuple[int,int])->Tuple[int,int]:return x\nprint(pair((3,4)))\n',("",))
 

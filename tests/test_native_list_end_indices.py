@@ -128,7 +128,7 @@ INPUTS={'plain_scalar_and_other_indices': [''],
  'augmented_store_error_after_clear': [''],
  'class_leaf_reference_identity': [''],
  'loop_region_unbound_zero_trip': ['0 0\n', '1 3\n', '0 1\n']}
-BOUNDARIES={'custom_index_boundary': 'class Position:\n'
+CUSTOM_INDEX = {'custom_index': 'class Position:\n'
                           '    def __index__(self):\n'
                           '        print("index")\n'
                           '        return -1\n'
@@ -166,15 +166,14 @@ class ListEndIndexProofs(unittest.TestCase):
      old=transpile(CASES[name],TranspileOptions(integer=integer,license='none'))
     self.assertTrue(new.success,new.diagnostics)
     self.assertEqual(new.rust_source,old.rust_source)
- def test_custom_index_protocol_preserves_exact_existing_diagnostic(self):
-  for source in BOUNDARIES.values():
+ def test_custom_index_protocol_never_selects_constant_endpoints(self):
+  for source in CUSTOM_INDEX.values():
    for integer in ('i64','i128','bigint'):
     new=transpile(source,TranspileOptions(integer=integer,license='none'))
     with patch('py2fastrust.native_list_end_indices.method',return_value=None):
      old=transpile(source,TranspileOptions(integer=integer,license='none'))
-    self.assertFalse(new.success)
-    self.assertEqual(new.diagnostics,old.diagnostics)
-    self.assertTrue(all(d.code=='E006'for d in new.diagnostics))
+    self.assertTrue(new.success,new.diagnostics)
+    self.assertEqual(new.rust_source,old.rust_source)
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc required')
 class ListEndIndexExecution(unittest.TestCase):

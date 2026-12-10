@@ -78,9 +78,9 @@ class AnnotationAndAssertionMetadataTests(unittest.TestCase):
 
     def test_annotation_metadata_objects_remain_an_explicit_required_boundary(self):
         for attribute in ('__annotations__','__annotate__'):
-            for operation in ('print(call.'+attribute+')',
-                              'call.'+attribute+' = {}',
-                              'del call.'+attribute):
+            operations = ['call.'+attribute+' = {}', 'del call.'+attribute]
+            if attribute == '__annotate__':operations.append('print(call.'+attribute+')')
+            for operation in operations:
                 source='def call(value:Missing)->Other:return value\n'+operation+'\n'
                 for integer in ('i64','i128','bigint'):
                     result=transpile(source,TranspileOptions(integer=integer,filename='annotations.py'))

@@ -1,6 +1,91 @@
-"""Native membership calls to the original source __contains__ slot."""
+"""Native membership through the original source slot or iterator."""
 import ast
 from .call_semantics import Argument,CallArguments
+
+
+def _analyze_iteration(operators, plan, node, index, first, second, environment):
+    from .native_classes import Cell, ClassUnsupported, Environment, InstanceType, shape
+    from .native_class_identity_demand import observe_implicit
+    from .native_float_identity import require
+    from .native_source_iteration import has_protocol
+    from .native_source_lengths import analyze_truth
+    from .native_types import EmptyType, alternatives
+
+    model = operators.model
+    a, b = shape(first), shape(second)
+    if not has_protocol(model, b):
+        raise ClassUnsupported(node, 'source membership needs __contains__, a registered __iter__ cursor or the sequence __getitem__ fallback',
+                               types=(('container', b),), proof='source membership fallback protocol')
+    identity = ('source_contains_iterator', index, a, b)
+    registry = model.iterators
+    cursor = registry.source(plan, node, second, environment=environment, protocol_identity=identity)
+    inside = Environment(environment)
+    item = registry.demand(plan, node, Cell(cursor), inside)
+    if not isinstance(shape(item), EmptyType):
+        require(model, plan, node, ('scalar_identity', identity), item, first)
+        instances = set(alternatives(shape(item))) & set(alternatives(a))
+        observe_implicit(model, plan, node, identity, [kind for kind in instances if isinstance(kind, InstanceType)],
+                         'iterator membership skips equality for identical source objects')
+        result = operators.comparison(plan, node, identity, ast.Eq(), item, first, inside, canonical_slots=True)
+        if result is not None:
+            analyze_truth(model, plan, node, result, inside, identity=identity)
+    model.replace_environment(environment, model.join(environment, inside, node, 'source_contains_iterator'))
+    model.exceptions.require(node)
+    return cursor, identity
+
+
+def _equal(emitter, node, identity, item, needle):
+    from .native_classes import Expression, InstanceType
+    from .native_float_identity import scalar_comparison
+    from .native_unions import project
+    from .native_value_classes import identity_equal
+
+    def compare(a_kind, a, b_kind, b):
+        left = Expression(f'({a}).clone()', a_kind)
+        right = Expression(f'({b}).clone()', b_kind)
+        scalar = scalar_comparison(emitter, ast.Eq(), left, right, node, identity=True)
+        if scalar is not None:return scalar
+        result = emitter.model.operators.emit_comparison(emitter, node, identity, ast.Eq(), left, right)
+        if result is None:result = Expression(emitter.comparison_builtin(ast.Eq(), left, right, node), 'bool')
+        setup, result = emitter.capture(result)
+        check = '{' + setup + emitter.truth(result, node, identity=identity) + '}'
+        if isinstance(a_kind, InstanceType) and a_kind == b_kind:
+            check = '(' + identity_equal(emitter.model, a_kind, left.code, right.code) + '||' + check + ')'
+        return check
+
+    return project(item.kind, item.code, lambda a_kind, a:
+                   project(needle.kind, needle.code, lambda b_kind, b:compare(a_kind, a, b_kind, b)))
+
+
+def _emit_iteration(emitter, node, operator, first, second, iteration):
+    from .native_classes import Expression
+    from .native_class_calls import entry_result
+    from .native_source_lengths import _suppressed
+    from .native_types import EmptyType
+    from .native import _string
+
+    cursor_kind, identity = iteration
+    registry = emitter.model.iterators
+    cursor, item = emitter.fresh(), emitter.fresh()
+    constructed = registry.construct(emitter, node, second, kind=cursor_kind, protocol_identity=identity)
+    result_type = emitter.rust_type(cursor_kind)
+    result = f'Ok::<{result_type},NativeError>({constructed.code})'
+    acquisition = '(||{' + result + '})()' if entry_result(emitter.model, emitter.plan) else '(async{' + result + '}).await'
+    name = emitter.model.classes[second.kind.name].node.name
+    message = _string('TypeError: argument of type ' + repr(name) + ' is not a container or iterable')
+    replacement = emitter.at(f'Err::<{result_type},String>({message}.to_owned())', node)
+    setup = (f'let {cursor}=match {acquisition}{{Ok(value)=>value,'
+             f'Err(error)if {_suppressed(emitter.model, ("TypeError",))}=>{replacement},'
+             'Err(error)=>return Err(error)};')
+    pulled = registry.pull(emitter, node, Expression(cursor, cursor_kind))
+    found = isinstance(operator, ast.In)
+    loop = f'loop{{let Some({item})=({pulled.code})else{{break {str(not found).lower()};}};'
+    if isinstance(pulled.kind, EmptyType):
+        loop += f'match {item}{{}}'
+    else:
+        equal = _equal(emitter, node, identity, Expression(item, pulled.kind), first)
+        loop += f'if {equal}{{break {str(found).lower()};}}'
+    return '{' + setup + loop + '}}'
 
 
 def analyze(operators,plan,node,index,operator,left,right,environment):
@@ -20,14 +105,13 @@ def analyze(operators,plan,node,index,operator,left,right,environment):
             a,b=shape(first),shape(second);branch=Branch(first,second);site.branches[a,b]=branch
             if not isinstance(b,InstanceType):
                 branch.fallback='builtin';branch.complete=True;continue
-            owner=model.classes[b.name]
-            if '__contains__'not in owner.methods:
-                raise ClassUnsupported(node,"class "+repr(owner.node.name)+" has no directly supported source __contains__ method; its descriptor/iterator/sequence membership fallback is not implemented",proof='source membership fallback protocol')
-            namespace=model.class_namespaces;member=namespace.member(owner,'__contains__')
-            if member.descriptor!='function':
-                raise ClassUnsupported(node,'implicit __contains__ uses a nonfunction descriptor; descriptor-aware membership calls are not implemented',proof='source membership descriptor binding')
-            from .native_source_display import guard_direct_method
-            guard_direct_method(model,owner,'__contains__',node)
+            namespace=model.class_namespaces
+            from .native_source_lengths import member as source_member
+            member=source_member(model,b,('__contains__',),node)
+            if member is None:
+                branch.iteration = _analyze_iteration(operators, plan, node, index, first, second, environment)
+                branch.complete = True
+                continue
             namespace.observe_method(member,node)
             callback=analyze_values(model.callable_cells,plan,node,namespace.field(member,node),
                 CallArguments((Argument(node),Argument(node)),()),[second,first],[],environment,
@@ -53,6 +137,7 @@ def emit(operators,emitter,node,index,operator,left,right):
         branch=site.branches[first.kind,second.kind]
         if not branch.complete:
             raise ClassUnsupported(node,'source __contains__ result remains unresolved after callback analysis',proof='resolved membership callback result')
+        if hasattr(branch, 'iteration'):return _emit_iteration(emitter, node, operator, first, second, branch.iteration)
         if not branch.phases:return emitter.comparison_builtin(operator,first,second,node)
         phase=branch.phases[0];reference=emitter.fresh()
         setup='let '+reference+'={'+second.code+'.borrow().class_definition.clone()};'

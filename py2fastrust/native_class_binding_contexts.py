@@ -431,7 +431,8 @@ def captured_constructor(emitter, node, site):
             or any((site.targets, site.errors, site.builtins, site.members, site.exception_constructors))):
         return None
     number, record = next(iter(site.constructors.items()))
-    if (shape(site.callee) != ClassReferenceType(number)
+    if (record.named_tuple is not None or '__new__' in record.owner.methods
+            or shape(site.callee) != ClassReferenceType(number)
             or not borrowed_constructor(emitter.model, record.owner)):
         return None
     return record

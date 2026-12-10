@@ -13,6 +13,9 @@ def source_cursor(registry, plan, node, value, identity, operation):
     kind = shape(value)
     if domain(kind) not in TAGS or operation != 'source':
         return None
+    if domain(kind) in {'stdin', 'stdin_buffer'}:
+        from .native_open_stdin import competing_reader
+        competing_reader(registry.model)
     record = registry._record(plan, node, 'stdin_lines', identity)
     from .native_iterator_hints import ABSENT
     record.hint_protocol = ABSENT

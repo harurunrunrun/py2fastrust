@@ -73,7 +73,9 @@ def common_key(kind):
         for member in groups['tuples']:elements.extend(member.fields if isinstance(member,TupleType)else(member.element,))
         element=common_key(union_type(*elements))
         if element is None:return None
-        groups['tuples']=[TupleSequenceType(element)]
+        tuple_key=TupleSequenceType(element)
+        if len(groups)==1:return tuple_key
+        groups['tuples']=[tuple_key]
     if len(groups)<2:return None
     order=lambda item:(0,'',0)if item[0]=='numeric'else(1,item[0],0)if isinstance(item[0],str)else(2,'',item[0][1])
     families=[]
@@ -237,6 +239,10 @@ def non_nan_record(model,record,active=frozenset()):
 def observe_set(emitter,kind,node):
     from .native_class_mappings import mapping_kind
     from .native_classes import shape
+    from .native_source_hash_keys import object_key
+    if mapping_kind(kind)and kind.record.category=='set'and object_key(shape(kind.record.key)):
+        from .native_classes import ClassUnsupported
+        raise ClassUnsupported(node,'this set traversal can expose the allocation-dependent order of source-instance hashes',types=(('set key',shape(kind.record.key)),),proof='address-independent set traversal')
     if mapping_kind(kind)and kind.record.category=='set'and not non_nan_record(emitter.model,kind.record):
         from .native_classes import ClassUnsupported
         raise ClassUnsupported(node,'this set traversal can expose NaN object-pointer hashing; its numeric producers do not prove NaN absent, and a source-owned pointer-hash traversal adapter is not implemented',types=(('set key',shape(kind.record.key)),),proof='proved non-NaN numeric set traversal')

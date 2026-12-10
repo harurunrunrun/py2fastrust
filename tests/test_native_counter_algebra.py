@@ -16,6 +16,19 @@ CASES = {
 
 
 class NativeCounterAlgebraTests(unittest.TestCase):
+    def test_inplace_subtraction_retains_identity_and_key_order(self):
+        compare(self, '''from collections import Counter
+left = Counter({1: 4, 2: -3, 3: 5, 4: 0})
+alias = left
+right = Counter({1: 1, 5: -2, 2: -5, 6: 1})
+left -= right
+print(list(alias.items()), alias is left, list(right.items()))
+left -= {1: 4, 9: -2}
+print(list(alias.items()))
+left -= left
+print(list(alias.items()), alias is left)
+''', '')
+
     def test_operators(self):
         compare(self, *CASES['operators'])
 

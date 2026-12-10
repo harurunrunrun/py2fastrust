@@ -171,6 +171,31 @@ class LoopElseSelectionTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class LoopElseExecutionTests(unittest.TestCase):
+    def test_nonempty_for_loops_preserve_return_and_break_paths(self):
+        self.exercise('''def choose():
+    for value in range(3, -2, -1):
+        return value
+
+def with_break(flag):
+    for value in [7]:
+        if flag:
+            break
+        return value
+
+def with_continue():
+    for value in ('a',):
+        continue
+    else:
+        return value
+
+def maybe_empty(count):
+    for value in range(count):
+        return value
+
+print(-choose(), with_break(False), with_break(True))
+print(with_continue(), maybe_empty(0), maybe_empty(2))
+''', '')
+
     def exercise(self,source,stdin):
         with tempfile.TemporaryDirectory(prefix='pytors-loop-else-')as directory:
             root=Path(directory);main=root/'main.py';main.write_text(source)

@@ -302,17 +302,141 @@ for _name in tuple(vars(iterator_tests.IteratorExecutionTests)):
  if _name.startswith('test_'):setattr(PropertyExecutionTests,_name,None)
 
 
+class MutablePropertySlotTests(unittest.TestCase):
+ check=iterator_tests.IteratorExecutionTests.check
+ cases={
+  'replacement_and_inherited_default':'''class Parent:
+    score = 13
+
+class Plan(Parent):
+    @property
+    def score(self):
+        return 2
+
+p = Plan()
+label = Plan
+print(p.score)
+label.score = 7
+print(p.score, Plan.score == 7)
+p.score += 2
+print(p.score)
+del label.score
+print(p.score, Plan.score == 13)
+del p.score
+print(p.score, Parent.score)
+try:
+    del label.score
+except AttributeError as error:
+    print(str(error))
+''',
+  'late_property_over_existing_instance_data':'''def get(obj):
+    return 3
+
+class Plan:
+    pass
+
+p = Plan()
+p.score = 9
+print(p.score)
+Plan.score = property(get)
+print(p.score)
+try:
+    p.score = 7
+except AttributeError as error:
+    print(str(error))
+del Plan.score
+print(p.score)
+del p.score
+try:
+    print(p.score)
+except AttributeError as error:
+    print(str(error))
+''',
+  'inherited_property_and_reentrant_replacement':'''class Parent:
+    @property
+    def score(self):
+        Child.score = 8
+        return 3
+
+class Child(Parent):
+    @property
+    def score(self):
+        return 2
+
+p = Child()
+print(p.score)
+del Child.score
+print(Child.score is Parent.score)
+print(p.score, p.score)
+''',
+ }
+
+ def test_replacement_and_inherited_default(self):self.check('replacement_and_inherited_default')
+
+ def test_inserting_property_preserves_hidden_instance_data(self):self.check('late_property_over_existing_instance_data')
+
+ def test_base_getter_can_replace_deleted_subclass_property(self):self.check('inherited_property_and_reentrant_replacement')
+
+
+class PropertyAccessorDecorators(unittest.TestCase):
+ def test_same_name_accessor_publications_keep_previous_descriptors(self):
+  source = """
+def start():
+    print("setter default")
+    return 10
+
+class Slot:
+    def __init__(self):
+        self.amount = 0
+
+    @property
+    def score(self):
+        "original doc"
+        return self.amount
+
+    read_only = score
+
+    @score.setter
+    def score(self, amount, bias=start()):
+        self.amount = amount + bias
+
+    with_setter = score
+
+    @score.deleter
+    def score(self):
+        self.amount = -1
+
+    with_deleter = score
+
+    @score.getter
+    def score(self):
+        "replacement doc"
+        return self.amount * 2
+
+s = Slot()
+print(Slot.read_only.fset is None, Slot.with_setter.fdel is None)
+print(Slot.with_deleter is Slot.score, Slot.with_setter.__doc__, Slot.score.__doc__)
+s.score = 4
+print(s.score, s.read_only, s.with_setter)
+Slot.score.fset(s, 9, 2)
+print(s.score)
+del s.score
+print(s.score, s.with_deleter)
+try:
+    s.read_only = 7
+except AttributeError as error:
+    print(str(error))
+"""
+  from test_native_exception_handlers import compare
+  compare(self, source, '')
+
 class PropertyBoundaryTests(unittest.TestCase):
  def test_unsupported_property_update_metadata_and_mutation_are_named(self):
   cases=(
-   ('class Box:\n @property\n def item(self):return 3\n @item.setter\n def item(self,value):pass\n','versioned'),
-   ('class Box:\n @property\n def item(self):return 3\n @item.deleter\n def item(self):pass\n','versioned'),
-   ('class Box:\n @property\n def item(self):return 3\nBox.item=8\n','descriptor'),
-   ('class Box:\n def __getattribute__(self,name):return 3\n @property\n def item(self):return 7\nprint(Box().item)\n','__getattribute__'),
+   ('class Box:\n def __getattr__(self,name):return 3\n @property\n def item(self):raise AttributeError("item")\nprint(Box().item)\n','__getattr__'),
    ('class Box:\n @property\n def item(self):return 3\nbox=Box()\nbox.__dict__["item"]=8\n','dictionary'),
    ('def get(obj):return 3\np=property(get)\np.fget=get\n','metadata'),
    ('def get(obj):return 3\np=property(get)\ndel p.__name__\n','metadata'),
-   ('def get(obj):return 3\nclass Box:item=property(get)\ndel Box.item\n','property'),
    ('def get(obj):return 3\nclass Box:\n item=property(get)\n del item\n','property'),
    ('def get(obj):return 3\np=property(get)\nclass Box:a=(b:=p)\nBox().a=2\n','insertion order'),
    ('class First:\n @property\n def item(self):return 3\nclass Second:\n @property\n def item(self):return 4\ndef read(obj):return obj.item\nprint(read(First()),read(Second()))\n','finite receiver'),

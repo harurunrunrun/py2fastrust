@@ -194,13 +194,69 @@ for _name in tuple(vars(iterator_tests.IteratorExecutionTests)):
  if _name.startswith('test_'):setattr(BytearrayExecutionTests,_name,None)
 
 
+class BytearrayAugmentedSliceTests(unittest.TestCase):
+ check=iterator_tests.IteratorExecutionTests.check
+ cases={
+  'captured_owner_and_slice':'''a = bytearray(b'abcdef')
+alias = a
+
+def owner():
+    print('owner')
+    return a
+
+def bound(label, value):
+    print(label)
+    return value
+
+def rhs():
+    global a
+    print('rhs')
+    alias.extend(b'QR')
+    a = bytearray(b'rebound')
+    return bytearray(b'!')
+
+owner()[bound('start', -2):bound('stop', None):bound('step', 1)] += rhs()
+print(alias, a)
+alias[:1] += alias
+print(alias)
+alias[1:2] *= 3
+print(alias)
+''',
+  'slice_failure_order':'''a = bytearray(b'abcd')
+
+def rhs():
+    print('rhs')
+    a.append(101)
+    return b'X'
+
+try:
+    a[::0] += rhs()
+except ValueError as error:
+    print(str(error), a)
+
+try:
+    a[::3] += rhs()
+except ValueError as error:
+    print(str(error), a)
+
+try:
+    a[:1] += 1
+except TypeError as error:
+    print(str(error), a)
+''',
+ }
+
+ def test_target_capture_and_slice_rereading(self):self.check('captured_owner_and_slice')
+
+ def test_read_and_write_fail_at_original_stages(self):self.check('slice_failure_order')
+
+
 class BytearrayBoundaryTests(unittest.TestCase):
  def test_unimplemented_protocols_are_explicit(self):
   programs=[("bytearray('ab','utf8')",'encoding'),
    ("from array import array\nbytearray(array('I',[1]))",'buffer'),
    ("from array import array\na=bytearray()\na[:]=array('I',[1])",'buffer'),
-   ("from array import array\narray('I',bytearray([1,0,0,0]))",'buffer'),
-   ("a=bytearray(b'ab')\na[:]+=b'c'",'augmented')]
+   ("from array import array\narray('I',bytearray([1,0,0,0]))",'buffer')]
   # extend from integer iterables, pop and deletion convert now (test_native_bytearray_mutations).
   for source,word in programs:
    with self.subTest(source=source):

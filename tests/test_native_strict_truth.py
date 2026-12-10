@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from py2fastrust import TranspileOptions, transpile
+from test_native_exception_handlers import compare
 
 
 CASES = (
@@ -18,6 +19,40 @@ CASES = (
 
 
 class StrictTruth(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
+    def test_keyword_count_precedes_names_and_positional_arity(self):
+        compare(self, '''class Flag:
+    def __bool__(self):
+        print('unexpected truth test')
+        return True
+
+def mark(label, value):
+    print(label)
+    return value
+
+try:
+    map(abs, mark('iterable', [1]), strict=mark('strict', Flag()), flag=mark('flag', False))
+except TypeError as error:
+    print(str(error))
+
+try:
+    zip([1], flag=False, extra=1, third=2)
+except TypeError as error:
+    print(str(error))
+
+try:
+    map(strict=True, flag=False)
+except TypeError as error:
+    print(str(error))
+
+try:
+    map(flag=False)
+except TypeError as error:
+    print(str(error))
+
+print(list(map(abs, [-1], strict=True)), list(zip([1], [2], strict=True)))
+''', '')
+
     @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
     def test_cases(self):
         for index, (integer, stdin, source) in enumerate(CASES):

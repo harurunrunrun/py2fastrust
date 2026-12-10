@@ -145,6 +145,9 @@ def select_frames(unit,*,integer="i64"):
     if feature is not None:
         return FrameSelection(True,(feature,),None,frozenset(),MappingProxyType({}))
     analysis=analyze(unit)
+    from .native_callable_iterator import requires_frames as callable_iterator_frames
+    if callable_iterator_frames(analysis):
+        return FrameSelection(True,('callable sentinel iterator',),analysis,frozenset(),MappingProxyType({}))
     from .native_complex_literals import requires_frames as complex_literal_frames
     if complex_literal_frames(unit,analysis):
         return FrameSelection(True,('official complex literal values',),analysis,frozenset(),MappingProxyType({}))
@@ -194,6 +197,8 @@ def select_frames(unit,*,integer="i64"):
     # Recursive source calls are tried on the scalar path first; frames keep
     # resumable recursion when that path cannot represent the program.
     reasons=_semantic_requirements(unit,analysis,targets)
+    from .native_self_containers import proven_sites
+    if proven_sites(unit,analysis):reasons+=('typed self-referential containers',)
     # The ordinary emitter has no assignment-expression bindings; keep the other reasons too.
     if any(isinstance(node,ast.NamedExpr)for node in ast.walk(unit.tree)):reasons+=('assignment expression bindings',)
     from .native_mapping_deletion import requires_frames as mapping_delete_requires_frames
@@ -290,6 +295,9 @@ def select_frames(unit,*,integer="i64"):
     if none_guard_requires_frames(unit,analysis):reasons+=("concrete None conditional reachability",)
     from .native_heap_selection import requires_frames as heap_selection_requires_frames
     if heap_selection_requires_frames(analysis):reasons+=("bounded native heap selections",)
+    from .native_frame_heapq import requires_shared_list_keys,requires_stream_merge
+    if requires_shared_list_keys(analysis):reasons+=("shared list keys in native heaps",)
+    if requires_stream_merge(analysis):reasons+=("lazy native heap merge",)
     from .native_numeric_keys import requires_frames as numeric_key_frames
     if numeric_key_frames(unit,analysis):reasons+=('exact numeric hash key protocols',)
     from .native_class_tuple_concat import requires_frames as tuple_concat_frames
@@ -302,6 +310,8 @@ def select_frames(unit,*,integer="i64"):
     if float_requires_frames(analysis):reasons+=("captured float argument and signature protocols",)
     from .native_frame_slices import requires_frames as slice_requires_frames
     if slice_requires_frames(unit,analysis):reasons+=("finite sequence slice alternatives and bounds",)
+    from .native_range_protocols import requires_index_frames
+    if requires_index_frames(unit,analysis):reasons+=("retained range indexing",)
     from .native_wide_ints import requires_frames as wide_requires_frames
     if wide_requires_frames(unit,integer):reasons+=("exact integers beyond the native width",)
     from .native_loop_else import requires_frames as loop_else_requires_frames

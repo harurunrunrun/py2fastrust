@@ -1,6 +1,8 @@
 """Canonical retained standard-output text calls over the shared output buffer."""
 
-CALLABLES = frozenset({'write_text', 'flush_text', 'write_error', 'flush_error'})
+from .native_binary_stdout import CALLABLES as BINARY_CALLABLES
+
+CALLABLES = frozenset({'write_text', 'flush_text', 'write_error', 'flush_error'}) | BINARY_CALLABLES
 WRITERS = frozenset({'write_text', 'write_error'})
 
 
@@ -9,6 +11,8 @@ def member(receiver, name):
         return {'write': 'write_text', 'flush': 'flush_text'}.get(name)
     if receiver == 'stderr':
         return {'write': 'write_error', 'flush': 'flush_error'}.get(name)
+    if receiver == 'stdout_buffer':
+        return {'write': 'write_binary_stdout', 'flush': 'flush_binary_stdout'}.get(name)
     return None
 
 
@@ -40,12 +44,18 @@ def analyze(model, plan, node, identity, arguments, keywords, *, factory=None):
     if identity not in CALLABLES:
         return None
     cell = (lambda tag: model.cell(plan, node, tag)) if factory is None else factory
+    if identity in BINARY_CALLABLES:
+        from .native_binary_stdout import analyze
+        return analyze(model, node, identity, arguments, keywords, cell)
     return cell('int' if identity in WRITERS else 'none')
 
 
 def emit(emitter, node, identity, arguments, keywords, wanted):
     if identity not in CALLABLES:
         return None
+    if identity in BINARY_CALLABLES:
+        from .native_binary_stdout import emit as binary_emit
+        return binary_emit(emitter, node, identity, arguments, keywords, wanted)
     from .native import _string
     from .native_classes import Expression
     from .native_class_builtins import _type_name
@@ -81,9 +91,10 @@ def emit(emitter, node, identity, arguments, keywords, wanted):
                       + value + length + ');let mut ' + text + '=String::new();' + text + '.push_str(&' + value + ');'
                       'class_stderr_write(&class_scope,&' + text + ');' + count + '}')
         else:
+            from .native_stdout import append as write_stdout
+            write = write_stdout(emitter, node, '&' + value, output='class_scope.io.borrow_mut().output')
             output = ('{let ' + value + '=&(' + code + ');let ' + count + '=class_from_usize('
-                      + value + length + ');class_scope.io.borrow_mut().output.push_str(&'
-                      + value + ');' + count + '}')
+                      + value + length + ');' + write + count + '}')
         return emitter.coerce(Expression(output, 'int'), wanted, node)
 
     value = arguments[0]
@@ -93,6 +104,10 @@ def emit(emitter, node, identity, arguments, keywords, wanted):
 def emit_expanded(emitter, node, identity, vector, element, keywords, wanted):
     """Bind the existing expanded positional vector after all argument effects."""
     from .native_classes import Expression
+    if identity in BINARY_CALLABLES:
+        from .native_classes import ClassUnsupported
+        raise ClassUnsupported(node,'binary stdout methods need a statically bound argument list',
+                               proof='binary standard output argument binding')
     if keywords:
         return emit(emitter, node, identity, [], keywords, wanted).code
     expected = 1 if identity in WRITERS else 0

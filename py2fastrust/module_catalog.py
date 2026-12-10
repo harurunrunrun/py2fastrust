@@ -4,7 +4,8 @@ import sys
 BUILTIN_MODULES = frozenset({
     "sys", "math", "heapq", "bisect", "collections", "itertools", "functools",
     "builtins", "operator", "types", "typing", "string", "string.templatelib",
-    "gc", "time", "io", "array", "random", "atexit", "copy", "dataclasses", "_py2fastrust_functools", "__future__", "os", "cmath",
+    "struct", "contextlib", "abc", "re",
+    "gc", "time", "io", "array", "random", "atexit", "copy", "dataclasses", "_py2fastrust_functools", "__future__", "os", "cmath", "statistics", "graphlib", "fractions", "decimal", "enum",
 })
 # This is the target CPython 3.14 build's real BuiltinImporter catalog, also
 # when conversion runs inside Pyodide. It does not import any submitted module.

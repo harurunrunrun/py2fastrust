@@ -1,7 +1,7 @@
 """Store captured unpacked values through the original targets in source order."""
 import ast
 
-from .native import _Binding, _Expression, _MaybeInfo, _Unsupported
+from .native import _Binding, _DictInfo, _Expression, _MaybeInfo, _Unsupported
 from .native_types import (ListType, SharedListType, TupleType, TupleSequenceType,
                            TypedListInfo, reference_cloneable, tuple_code, unmaybe)
 
@@ -116,6 +116,20 @@ def assign(g, target, value, environment):
         _unsupported(target, "this indexed unpacking target has no stable owned-list place or shared-list handle; a receiver storage/protocol adapter is not implemented",
                      types=(("receiver", kind),))
     kind=unmaybe(binding.kind)
+    from .native_key_types import DictType
+    if kind=='dict_int' or isinstance(kind,DictType):
+        index=g.expression(target.slice, environment)
+        if isinstance(kind,DictType) and not isinstance(binding.info,_MaybeInfo):
+            from .native_key_containers import assign_item
+            return assign_item(g,target,index,value,binding,environment,target)
+        if kind=='dict_int' and index.kind==value.kind=='int' and not isinstance(binding.info,_MaybeInfo):
+            receiver=g.expression(target.value, environment)
+            offset=g.temporary()
+            g.update_info(environment,target.value.id,_DictInfo(None,True))
+            return [f"let {offset}={index.code};",
+                    g.at(f"{receiver.code}.set({offset},{value.code})",target)+';']
+        _unsupported(target, "this dictionary unpacking target needs a stable receiver and compatible key/value layout",
+                     types=(("receiver", kind), ("key", index.kind), ("value", value.kind)))
     slot=binding.slot
     lines=[]
     if isinstance(binding.info,_MaybeInfo):

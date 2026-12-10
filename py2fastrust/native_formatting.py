@@ -61,16 +61,45 @@ def requires_canonical_calls(analysis):
                for facts in analysis.scopes.values()for fact in facts.calls.values())
 
 
+def analyze_format(model,plan,node,value,environment,*,specification=None,nonempty=False,identity=None):
+    from .native_classes import Environment,shape
+    from .native_source_display import analyze as analyze_display
+    from .native_source_lengths import analyze_slot
+    kind=shape(value)
+    spec_kind=shape(specification) if specification is not None else 'str'
+    if kind is None or spec_kind is not None and 'str' not in alternatives(spec_kind):
+        return
+    spec=model.cell_for_kind('str')
+    branches=alternatives(kind)
+    spec_can_fail=spec_kind is None or any(part!='str' for part in alternatives(spec_kind))
+    fork=len(branches)>1 or spec_can_fail
+    joined=None
+    for branch in branches:
+        inside=Environment(environment) if fork else environment
+        receiver=value if len(branches)==1 else model.cell_for_kind(branch)
+        site=analyze_slot(model,plan,node,receiver,inside,'__format__',identity,arguments=(spec,))
+        if site is not None:
+            model.exceptions.require(node)
+        elif not nonempty:
+            analyze_display(model,plan,node,receiver,inside)
+        if fork:
+            joined=model.join(joined,inside,node,'format_receiver_alternatives')
+    if joined is not None:
+        if spec_can_fail:
+            joined=model.join(joined,environment,node,'format_invalid_specification')
+        model.replace_environment(environment,joined)
+
+
 def analyze_joined(model,plan,node,environment):
     for child in node.values:
         if isinstance(child,ast.FormattedValue):
             value=model.expression(plan,child.value,environment)
             from .native_source_display import analyze as analyze_display
             if child.conversion!=-1:analyze_display(model,plan,child,value,environment,child.conversion in (114,97))
-            if child.format_spec is not None:model.expression(plan,child.format_spec,environment)
+            spec=model.expression(plan,child.format_spec,environment) if child.format_spec is not None else None
             nonempty=(child.format_spec is not None and all(isinstance(part,ast.Constant)and isinstance(part.value,str)for part in child.format_spec.values)
                       and bool(''.join(part.value for part in child.format_spec.values)))
-            if child.conversion==-1 and not nonempty:analyze_display(model,plan,child,value,environment)
+            if child.conversion==-1:analyze_format(model,plan,child,value,environment,specification=spec,nonempty=nonempty)
         else:model.expression(plan,child,environment)
     return model.cell(plan,node,'str')
 
@@ -119,7 +148,8 @@ def emit_joined(emitter,node):
             if child.conversion!=-1:
                 before,value=emitter.capture(conversion(emitter,child,value,child.conversion));parts.append(before)
             if child.format_spec is None:
-                value=conversion(emitter,child,value,115)
+                value=(format_value(emitter,child,value,Expression('NativeText::new()','str',''))
+                       if child.conversion==-1 else value)
             else:
                 before,specification=emitter.capture(emitter.expression(child.format_spec));parts.append(before)
                 value=format_value(emitter,child,value,specification)
@@ -129,20 +159,38 @@ def emit_joined(emitter,node):
     return Expression('{'+''.join(parts)+f'NativeText::from({result})'+'}','str',constant)
 
 
-def format_value(emitter,node,value,specification):
+def format_value(emitter,node,value,specification,*,identity=None):
     from .native_classes import Expression,ClassUnsupported,domain
     from .native_class_builtins import _type_name,_error
     from .native_unions import project,union_kind
     if union_kind(specification.kind):
         return Expression(project(specification.kind,specification.code,lambda kind,code:
-            format_value(emitter,node,value,Expression(f'({code}).clone()',kind)).code),'str')
+            format_value(emitter,node,value,Expression(f'({code}).clone()',kind),identity=identity).code),'str')
     if specification.kind!='str':
         name='"None"'if specification.kind=='none'else _type_name(emitter,specification,node)
         return _error(emitter,node,'str',f'format!("TypeError: format() argument 2 must be str, not {{}}",{name})')
     if union_kind(value.kind):
         return Expression(project(value.kind,value.code,lambda kind,code:
-            format_value(emitter,node,Expression(f'({code}).clone()',kind),specification).code),'str')
+            format_value(emitter,node,Expression(f'({code}).clone()',kind),specification,identity=identity).code),'str')
     tag=domain(value.kind);spec=specification.code
+    if tag=='object':
+        from .native_source_lengths import emit_slot,member,sites
+        selected=member(emitter.model,value.kind,('__format__',),node)
+        if selected is not None:
+            site=sites(emitter.model).get((emitter.plan.index,id(node),value.kind,'__format__',identity))
+            if site is None:
+                raise ClassUnsupported(node,'source __format__ needs an analyzed format callback boundary',
+                                       proof='source format argument and callback effects')
+            setup,result=emit_slot(emitter,node,value,site,arguments=(specification,))
+            def checked(kind,code):
+                from .native_types import EmptyType
+                if kind=='str':return f'({code}).clone()' if union_kind(result.kind) else code
+                if isinstance(kind,EmptyType):return f'native_empty::<NativeText>({code})'
+                name=_type_name(emitter,Expression(code,kind),node)
+                return _error(emitter,node,'str',f'format!("TypeError: __format__ must return a str, not {{}}",{name})').code
+            return Expression('{'+setup+project(result.kind,result.code,checked)+'}','str')
+    if specification.constant=='':
+        return conversion(emitter,node,value,115)
     if tag=='complex'and specification.constant!='':
         raise ClassUnsupported(node,'complex formatting with a nonempty or dynamic specification requires its numeric format protocol; this native complex carrier currently supports str/repr and empty format specifications',types=(('value',value.kind),),proof='complex numeric format specification')
     _display_protocol(emitter,node,value.kind,False,set())
@@ -166,10 +214,6 @@ def format_value(emitter,node,value,specification):
     elif tag=='float':code=emitter.at(f'native_format_float({emitter.scalar(value).code},&({spec}))',node)
     elif tag=='str':code=emitter.at(f'native_format_string(&({value.code}),&({spec}))',node)
     else:
-        if tag=='object':
-            owner=emitter.model.classes[value.kind.name]
-            if '__format__'in owner.methods:
-                raise ClassUnsupported(node,'formatting this class instance requires its source-defined __format__/__str__/__repr__ method dispatch; that formatting protocol is not implemented',proof='instance formatting special-method dispatch')
         name=_type_name(emitter,value,node)
         failure=_error(emitter,node,'str',f'format!("TypeError: unsupported format string passed to {{}}.__format__",{name})').code
         if tag=='object'and isinstance(specification.constant,str)and specification.constant:return Expression(failure,'str')
@@ -195,6 +239,9 @@ def runtime(model):
     result.append(display_runtime(model))
     if getattr(model,'formatting_required',False):result.append(_helpers(model.integer,model.string_mode))
     if getattr(model,'format_ascii_required',False):result.append(ASCII)
+    if getattr(model,'format_ascii_codepoint_required',False):result.append(ASCII_CODEPOINT)
+    from .native_dynamic_text_format import runtime as dynamic_text_format_runtime
+    result.append(dynamic_text_format_runtime(model))
     return '\n'.join(result)
 
 
@@ -259,5 +306,22 @@ fn native_format_string(value:&str,spec:&str)->Result<String,String>{
 ASCII=r'''
 fn native_format_ascii(value:&str)->String{
     let mut output=String::new();for character in value.chars(){let code=character as u32;if code<128{output.push(character)}else if code<=255{output.push_str(&format!("\\x{code:02x}"))}else if code<=65535{output.push_str(&format!("\\u{code:04x}"))}else{output.push_str(&format!("\\U{code:08x}"))}}output
+}
+'''
+
+
+ASCII_CODEPOINT=r'''
+fn native_format_ascii_codepoint(code:u32)->String{
+    match code{
+        9=>"'\\t'".to_owned(),
+        10=>"'\\n'".to_owned(),
+        13=>"'\\r'".to_owned(),
+        39=>"\"'\"".to_owned(),
+        92=>"'\\\\'".to_owned(),
+        32..=126=>format!("'{}'",code as u8 as char),
+        0..=255=>format!("'\\x{code:02x}'"),
+        256..=65535=>format!("'\\u{code:04x}'"),
+        _=>format!("'\\U{code:08x}'"),
+    }
 }
 '''

@@ -14,6 +14,7 @@ from .native_types import (TupleType,ListType,MaybeType,TypedListInfo,rust_type,
 from .literal_semantics import float_literal
 
 from .native import _Binding, _Expression, _Generator, _Unsupported, _string, _text_expression
+from .native_cached_text import read_binding
 
 
 TEXT_INPUT_HELPERS = r'''
@@ -21,7 +22,7 @@ struct NativeInput { reader: StandardInput, line: String }
 impl NativeInput {
     fn new() -> Self { Self { reader: StandardInput::new(), line: String::new() } }
     fn line(&mut self, output: &mut String) -> Result<&str, String> {
-        if !output.is_empty() && native_input_needs_flush() { native_flush_output(output)?; }
+        if !output.is_empty() { native_flush_output(output)?; }
         self.reader.read_text_into(&mut self.line, None, true).map_err(StandardInputError::native_message)?;
         if self.line.is_empty() { return Err("EOFError: EOF when reading a line".into()); }
         if self.line.ends_with('\n') { self.line.pop(); }
@@ -385,11 +386,7 @@ class ScalarGenerator(_Generator):
             return _Expression(f"&({value.code})", "str", owned=False,char_code=value.char_code)
         return value
 
-    @staticmethod
-    def read_binding(name, value):
-        kind = ": &str" if value.kind == "str" else ""
-        code=value.text_view if value.kind=="str"and value.text_view is not None else value.code
-        return f"let {name}{kind} = {code};"
+    read_binding = staticmethod(read_binding)
 
     @result_shapes
     def expression(self, node, environment):
@@ -667,12 +664,14 @@ class ScalarGenerator(_Generator):
                             else: end = value
                     names = [self.temporary() for _ in values]
                     lines = [self.read_binding(name, value) for name, value in zip(names, values)]
+                    from .native_stdout import append as write_stdout
                     for index, (name, value) in enumerate(zip(names, values)):
-                        if index: lines.append(f"native_output.push_str({_string(sep)});")
+                        if index:lines.append(write_stdout(self, node, _string(sep), literal=sep))
                         text = (f"native_float_text({name})" if value.kind == "float" else
                                 f'if {name} {{ "True" }} else {{ "False" }}' if value.kind == "bool" else name)
-                        lines.append(f'write!(&mut native_output, "{{}}", {text}).unwrap();')
-                    lines.append(f"native_output.push_str({_string(end)});")
+                        if value.kind == 'str':lines.append(write_stdout(self, node, f'&({text})'))
+                        else:lines.append(f'write!(&mut native_output, "{{}}", {text}).unwrap();')
+                    lines.append(write_stdout(self, node, _string(end), literal=end))
                     if flush: lines.append(self.at("native_flush_output(&mut native_output)", node) + ";")
                     return "\n".join(lines), environment
         return super().statement(node, environment)

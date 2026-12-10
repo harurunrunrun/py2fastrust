@@ -1,4 +1,6 @@
 """Canonical character codes and integer radix output over captured native values."""
+import ast
+
 from .native_types import alternatives, union_type
 from .references import BuiltinIdentity
 
@@ -38,7 +40,43 @@ def analyze(model, plan, node, name, arguments, keywords, *, factory):
     return result
 
 
-def emit(emitter, node, name, arguments, keywords, wanted):
+def emit_ascii_chr(emitter, node, callee):
+    """Escape the checked code point before constructing a scalar-only Rust string."""
+    from .native_classes import Expression, shape
+    from .native_binding_places import CapturedBinding
+
+    if isinstance(callee, CapturedBinding):
+        return None
+
+    def selected(call, name, captured_kind):
+        key = emitter.plan.index, id(call)
+        identity = BuiltinIdentity(name)
+        if captured_kind is None:
+            return emitter.model.character_builtin_calls.get(key) == identity
+        return getattr(captured_kind, 'targets', ()) == (identity,)
+
+    if len(node.args) != 1 or node.keywords or not selected(node, 'ascii', callee.kind if callee is not None else None):
+        return None
+    inner = node.args[0]
+    if (not isinstance(inner, ast.Call) or len(inner.args) != 1 or inner.keywords
+            or isinstance(inner.args[0], ast.Starred)):
+        return None
+    site = emitter.model.callable_cells.sites.get((emitter.plan.index, id(inner)))
+    if not selected(inner, 'chr', shape(site.callee) if site is not None else None):
+        return None
+    operations = f'let _={callee.code};' if callee is not None else ''
+    if site is not None:
+        builtin = site.builtins.get(BuiltinIdentity('chr'))
+        if builtin is None or builtin.error:
+            return None
+        operations += f'let _={emitter.expression(inner.func).code};'
+    before, value = emitter.capture(emitter.expression(inner.args[0]))
+    wanted = emitter.kind(node)
+    result = emit(emitter, inner, 'chr', [value], (), wanted, ascii_repr=True)
+    return Expression(f'{{{operations}{before}{result.code}}}', wanted)
+
+
+def emit(emitter, node, name, arguments, keywords, wanted, *, ascii_repr=False):
     from .native import _string
     from .native_classes import Expression, domain
     from .native_class_builtins import _error, _type_name
@@ -92,6 +130,11 @@ def emit(emitter, node, name, arguments, keywords, wanted):
             wide = f'{number.code}.to_i128()' if emitter.model.integer == 'bigint' else f'Some({number.code} as i128)'
             point, character = emitter.fresh(), emitter.fresh()
             outside = _error(emitter, node, wanted, '"ValueError: chr() arg not in range(0x110000)".to_owned()').code
+            if ascii_repr:
+                emitter.model.format_ascii_codepoint_required = True
+                text = emitter.coerce(Expression(f'NativeText::from(native_format_ascii_codepoint({point} as u32))', 'str'), wanted, node)
+                return ('{' + before + f'match {wide}.filter(|{point}|(0..=0x10FFFF).contains({point}))'
+                        + f'{{None=>{outside},Some({point})=>{text}}}}}')
             surrogate = _error(emitter, node, wanted, '"NotImplementedError: native text cannot hold a lone surrogate code point from chr()".to_owned()').code
             text = emitter.coerce(Expression(f'NativeText::from({character}.to_string())', 'str'), wanted, node)
             return ('{' + before + f'match {wide}.filter(|{point}|(0..=0x10FFFF).contains({point})){{None=>{outside},Some({point})=>'

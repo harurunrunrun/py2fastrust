@@ -210,9 +210,9 @@ class NativeNestedStorageFactsTests(unittest.TestCase):
         self.assertTrue(all(isinstance(item,Allocation)for item in identities))
         self.assertEqual(len(identities),2)
 
-    def test_recursive_shared_list_layout_remains_explicitly_unsupported(self):
+    def test_mutually_recursive_shared_lists_remain_explicitly_unsupported(self):
         from py2fastrust import transpile
-        result=transpile('a=[]\na.append(a)\nprint(a)\n')
+        result=transpile('a=[]\nb=[]\na.append(b)\nb.append(a)\nprint(a)\n')
         self.assertFalse(result.success)
         self.assertTrue(result.diagnostics)
         self.assertEqual(result.diagnostics[0].code,'E006')

@@ -35,11 +35,12 @@ def fixture():
     namespace=SimpleNamespace(index=lambda key:0,fields=lambda:[('slot','int')])
     registry=ClassNamespaces.__new__(ClassNamespaces)
     registry.model=SimpleNamespace(namespace=namespace)
+    registry.owners={owner.index:owner}
     registry.attribute_reads={(17,id(node)):(member,)}
     registry.instance_reads={}
     sequence=count()
     sites=[]
-    emitter=SimpleNamespace(plan=SimpleNamespace(index=17),
+    emitter=SimpleNamespace(model=registry.model,plan=SimpleNamespace(index=17),
         kind=lambda node:'int',fresh=lambda:'temporary_'+str(next(sequence)),
         at=lambda code,site:sites.append(site)or code,
         coerce=lambda value,wanted,node:value.code)

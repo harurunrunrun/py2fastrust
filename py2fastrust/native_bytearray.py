@@ -23,7 +23,8 @@ def retain(model):
 
 def requires_frames(analysis):
  from .references import BuiltinIdentity
- return any(BuiltinIdentity('bytearray')in call.identity.alternatives for facts in analysis.scopes.values()for call in facts.calls.values())
+ return any({BuiltinIdentity('bytearray'),BuiltinIdentity('memoryview')}.intersection(call.identity.alternatives)
+            for facts in analysis.scopes.values()for call in facts.calls.values())
 
 @dataclass
 class Construction:
@@ -41,6 +42,8 @@ def analyze_constructor(model,plan,node,arguments,keywords,environment,factory):
   if name!='source':record.error="TypeError: bytearray() got an unexpected keyword argument '"+str(name)+"'"
  values=arguments+[value for name,value in (keywords.items()if isinstance(keywords,dict)else keywords)if name=='source']
  if not record.error and values:
+  from .native_index_protocol import guard_unimplemented_source_index
+  guard_unimplemented_source_index(model,node,values[0],'bytearray()')
   kind=shape(values[0])
   if kind is None and not model.final:
    from .native_guard_flow import AnalysisPending
@@ -98,7 +101,7 @@ def emit_constructor(emitter,node,arguments,keywords):
  record=emitter.model.native_bytearray_constructors[emitter.plan.index,id(node)]
  if record.error:return failure(emitter,node,BYTEARRAY,_string(record.error)+'.to_owned()')
  values=arguments+[value for name,value in (keywords.items()if isinstance(keywords,dict)else keywords)if name=='source']
- if not values:return Expression('ClassByteArray(Rc::new(RefCell::new(Vec::new())))',BYTEARRAY)
+ if not values:return Expression('class_bytearray_new(Vec::new())',BYTEARRAY)
  value=values[0]
  if value.kind in {'int','bool','int_bool'}:code=emitter.at('class_bytes_count(&('+emitter.number(value)+'))',node)
  elif value.kind in {'bytes',BYTEARRAY}:code='('+value.code+').clone()'if value.kind=='bytes'else'('+value.code+').0.borrow().clone()'
@@ -107,21 +110,20 @@ def emit_constructor(emitter,node,arguments,keywords):
   return failure(emitter,node,BYTEARRAY,message)
  else:
   setup,name=materialize(emitter,node,value,record.source)
-  return Expression('{'+setup+'ClassByteArray(Rc::new(RefCell::new('+name+')))}',BYTEARRAY)
+  return Expression('{'+setup+'class_bytearray_new('+name+')}',BYTEARRAY)
  data=emitter.fresh()
- return Expression('{let '+data+'='+code+';ClassByteArray(Rc::new(RefCell::new('+data+')))}',BYTEARRAY)
+ return Expression('{let '+data+'='+code+';class_bytearray_new('+data+')}',BYTEARRAY)
 
 
 def analyze_binary(model,plan,node,operator,left,right,identity=None):
  from .native_classes import shape,ClassUnsupported
  a,b=shape(left),shape(right)
  if BYTEARRAY not in {a,b}:return None
- if isinstance(operator,ast.Add)and any(getattr(kind,'_native_array',False)for kind in(a,b)):
-  raise ClassUnsupported(node,'bytearray concatenation with a numeric array requires its raw buffer export; that bytes-like operand adapter is not implemented',proof='bytearray concatenation raw buffer protocol')
  if isinstance(operator,ast.Add)and a not in {BYTEARRAY,'bytes'}:
+  if a is None and not model.final:
+   from .native_guard_flow import AnalysisPending
+   raise AnalysisPending()
   raise ClassUnsupported(node,'concatenation with bytearray on the right needs the original left operand protocol and type-specific error adapter; that reflected concatenation form is not implemented',proof='left operand bytearray concatenation protocol')
- if isinstance(node,ast.AugAssign)and isinstance(node.target,ast.Subscript)and isinstance(node.target.slice,ast.Slice):
-  raise ClassUnsupported(node,'augmented bytearray slice assignment needs a retained captured-slice read/modify/write adapter; that augmented slice protocol is not implemented',proof='native bytearray augmented slice write')
  if isinstance(operator,(ast.Add,ast.Mult)):
   result='bytes'if isinstance(operator,ast.Add)and a=='bytes'else BYTEARRAY
   return model.cell(plan,node,result,identity=identity)
@@ -139,9 +141,19 @@ def emit_binary(emitter,operator,left,right,node,wanted,inplace=False):
  if isinstance(operator,ast.Add):
   from .native_unions import union_kind,project
   from .native_types import alternatives
-  if left.kind==BYTEARRAY and union_kind(right.kind)and all(kind in {BYTEARRAY,'bytes'}for kind in alternatives(right.kind)):
+  if left.kind==BYTEARRAY and union_kind(right.kind)and all(kind in {BYTEARRAY,'bytes'}or getattr(kind,'_native_array',False)for kind in alternatives(right.kind)):
    # bytearray_concat accepts any buffer: dispatch each runtime alternative.
    return Expression(project(right.kind,right.code,lambda kind,code:emit_binary(emitter,operator,left,Expression('('+code+').clone()',kind),node,wanted,inplace).code),wanted)
+  if left.kind==BYTEARRAY and getattr(right.kind,'_native_array',False):
+   source='('+right.code+').0.borrow().as_slice()'
+   function='class_bytearray_concat'
+   arguments='&'+left.code+','+source+','+str(inplace).lower()
+   if right.kind.raw!='u8':
+    emitter.model.native_bytearray_concat_array_required=True
+    function='class_bytearray_concat_array'
+    arguments+=',|item|item.to_ne_bytes()'
+   result=emitter.fresh()
+   return Expression('{let '+result+'='+emitter.at(function+'('+arguments+')',node)+';'+result+'}',wanted)
   if left.kind not in {BYTEARRAY,'bytes'}or right.kind not in {BYTEARRAY,'bytes'}:
    return failure(emitter,node,wanted,'format!("TypeError: can\'t concat {} to bytearray",'+_type_name(emitter,right,node)+')')
   source='('+right.code+').clone()'if right.kind=='bytes'else'('+right.code+').0.borrow().clone()'
@@ -164,8 +176,12 @@ def indexed(model,plan,node,owner,index,environment,value=None):
 
 def captured_store(model,plan,node,value,environment):
  record=getattr(model,'native_bytearray_indices',{}).get((plan.index,id(node)))
- if record is None:return False
- indexed(model,plan,node,*record,environment,value);return True
+ if record is not None:
+  indexed(model,plan,node,*record,environment,value)
+  return True
+ from .native_list_slice_assignment import captured_read
+ site=captured_read(model,plan,node)
+ return site is not None and analyze_slice_store(model,plan,node,site.owner,value,environment,bounds=site.bounds)
 
 
 def key(emitter,node,value):
@@ -195,10 +211,11 @@ class SliceWrite:
  cursor:object=None
 
 
-def analyze_slice_store(model,plan,node,owner,value,environment):
+def analyze_slice_store(model,plan,node,owner,value,environment,*,bounds=None):
  from .native_classes import shape,ClassUnsupported
  if shape(owner)!=BYTEARRAY or not isinstance(node.slice,ast.Slice):return False
- bounds=tuple(None if child is None else model.expression(plan,child,environment)for child in(node.slice.lower,node.slice.upper,node.slice.step))
+ if bounds is None:
+  bounds=tuple(None if child is None else model.expression(plan,child,environment)for child in(node.slice.lower,node.slice.upper,node.slice.step))
  from .native_frame_slices import INTEGRAL,INVALID_BOUNDS
  from .native_classes import domain
  from .native_types import alternatives
@@ -291,6 +308,10 @@ def construct_cursor(registry,emitter,node,value,kind):
 def comparison(emitter,operator,left,right,node):
  from .native_classes import ClassUnsupported
  if BYTEARRAY not in {left.kind,right.kind}:return None
+ if isinstance(operator,(ast.In,ast.NotIn))and right.kind in {BYTEARRAY,'bytes'}:
+  from .native_class_text_search import emit_membership
+  found=emit_membership(emitter,node,left,right)
+  return '!('+found+')'if isinstance(operator,ast.NotIn)else found
  if isinstance(operator,(ast.Is,ast.IsNot)):
   code='Rc::ptr_eq(&'+left.code+'.0,&'+right.code+'.0)'if left.kind==right.kind==BYTEARRAY else'false'
   return '!('+code+')'if isinstance(operator,ast.IsNot)else code
@@ -320,26 +341,14 @@ class Method:
  extend_error:bool=False
 
 
-def _index(emitter,node,value):
- """A Py_ssize_t argument (argument clinic): an int, or the __index__ TypeError."""
- from .native_classes import Expression
- from .native_unions import union_kind,project
- from .native_class_builtins import _type_name
- if union_kind(value.kind):return project(value.kind,value.code,lambda kind,code:_index(emitter,node,Expression(code,kind)))
- if value.kind in {'int','bool','int_bool'}:
-  number=emitter.number(value)
-  wide=('('+number+').to_i128()'if emitter.model.integer=='bigint'else'Some(('+number+') as i128)')
-  return emitter.at(wide+'.and_then(|value|isize::try_from(value).ok()).ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())',node)
- return emitter.at('Err::<isize,String>(format!("TypeError: \'{}\' object cannot be interpreted as an integer",'+_type_name(emitter,value,node)+'))',node)
-
-
 def analyze_method(model,plan,node,owner,arguments,keywords,environment):
  from .native_classes import shape,ClassUnsupported
  if shape(owner)!=BYTEARRAY:return None
  name=node.func.attr
- if name=='replace':return None  # Lowered by the shared text replacement adapter.
- if name not in {'append','extend','clear','copy','reverse','pop','insert','remove'}:
-  raise ClassUnsupported(node,'bytearray method '+repr(name)+' is not implemented; native methods currently implement append, extend, clear, copy, reverse, pop, insert and remove',proof='native bytearray method '+name)
+ from .native_class_text_search import supports
+ if name in {'decode','replace'}or supports(BYTEARRAY,name):return None
+ if name not in {'append','extend','clear','copy','reverse','pop','insert','remove','resize'}:
+  raise ClassUnsupported(node,'bytearray method '+repr(name)+' is not implemented; native methods currently implement append, extend, clear, copy, reverse, pop, insert, remove, resize, replace, count, startswith, endswith and decode',proof='native bytearray method '+name)
  error=None
  if keywords:error='TypeError: bytearray.'+name+'() takes no keyword arguments'
  elif name=='pop':
@@ -347,9 +356,17 @@ def analyze_method(model,plan,node,owner,arguments,keywords,environment):
  elif name=='insert':
   if len(arguments)!=2:error='TypeError: insert expected 2 arguments, got '+str(len(arguments))
  else:
-  expected=1 if name in {'append','extend','remove'}else 0
+  expected=1 if name in {'append','extend','remove','resize'}else 0
   if len(arguments)!=expected:error='TypeError: bytearray.'+name+'() takes '+('exactly one argument'if expected else'no arguments')+' ('+str(len(arguments))+' given)'
  record=Method(name,BYTEARRAY if name=='copy'else'int'if name=='pop'else'none',error)
+ if name=='resize':
+  model.exceptions.require(node)
+ if not error and name=='resize':
+  from .native_classes import InstanceType
+  from .native_types import alternatives
+  if any(isinstance(kind,InstanceType) for kind in alternatives(shape(arguments[0]))):
+   raise ClassUnsupported(node,'bytearray.resize size needs a source __index__ conversion adapter',
+                          proof='bytearray resize signed-size argument')
  if not error and name=='extend'and shape(arguments[0])not in {BYTEARRAY,'bytes'}:
   from .native_classes import domain,InstanceType
   from .native_types import alternatives
@@ -374,6 +391,8 @@ def emit_method(emitter,node):
  record=getattr(emitter.model,'native_bytearray_methods',{}).get((emitter.plan.index,id(node)))
  if record is None:return None
  setup,owner=emitter.capture(emitter.expression(node.func.value));arguments=[]
+ check_resize=(emitter.at(f'class_bytearray_check_resize(&{owner.code})',node)+';'
+               if getattr(emitter.model,'native_memoryview_required',False) else '')
  for argument in normalize_call(node).evaluation_order:
   before,value=emitter.capture(emitter.expression(argument.expression));setup+=before;arguments.append(value)
  if record.error:result=failure(emitter,node,record.result,_string(record.error)+'.to_owned()')
@@ -390,31 +409,39 @@ def emit_method(emitter,node):
   source=arguments[0];raw=emitter.fresh();code='let '+raw+'='+('('+source.code+').clone()'if source.kind=='bytes'else'('+source.code+').0.borrow().clone()')+';'+emitter.at('class_bytearray_concat(&'+owner.code+',&'+raw+',true)',node)+';'
   result=Expression('{'+code+'}','none')
  elif record.name=='pop':
-  index=_index(emitter,node,arguments[0])if arguments else'-1_isize'
+  from .native_index_conversion import ssize_index
+  index=ssize_index(emitter,node,arguments[0])if arguments else'-1_isize'
   held,data,position=emitter.fresh(),emitter.fresh(),emitter.fresh()
   empty=emitter.at('Err::<u8,String>("IndexError: pop from empty bytearray".to_owned())',node)
   outside=emitter.at('Err::<u8,String>("IndexError: pop index out of range".to_owned())',node)
   code=('{let '+held+':isize='+index+';let mut '+data+'='+owner.code+'.0.borrow_mut();if '+data+'.is_empty(){'+empty+'}else{'
         'let '+position+'=if '+held+'<0{'+data+'.len() as i128+'+held+' as i128}else{'+held+' as i128};'
-        'if '+position+'<0||'+position+'>='+data+'.len() as i128{'+outside+'}else{'+data+'.remove('+position+' as usize)}}}')
+        'if '+position+'<0||'+position+'>='+data+'.len() as i128{'+outside+'}else{'+check_resize+data+'.remove('+position+' as usize)}}}')
   value='Int::from_i128(('+code+') as i128)'if emitter.model.integer=='bigint'else'(('+code+') as NativeInt)'
   result=Expression(value,'int')
  elif record.name=='insert':
   held,raw,data=emitter.fresh(),emitter.fresh(),emitter.fresh()
-  code=('let '+held+':isize='+_index(emitter,node,arguments[0])+';let '+raw+'='+pack(emitter,node,arguments[1])+';'
-        '{let mut '+data+'='+owner.code+'.0.borrow_mut();let length='+data+'.len() as i128;'
+  from .native_index_conversion import ssize_index
+  code=('let '+held+':isize='+ssize_index(emitter,node,arguments[0])+';let '+raw+'='+pack(emitter,node,arguments[1])+';'
+        '{'+check_resize+'let mut '+data+'='+owner.code+'.0.borrow_mut();let length='+data+'.len() as i128;'
         'let position=if ('+held+' as i128)<0{('+held+' as i128+length).max(0)}else{('+held+' as i128).min(length)};'
         +emitter.at(data+'.try_reserve(1).map_err(|_|"MemoryError".to_owned())',node)+';'+data+'.insert(position as usize,'+raw+');}')
   result=Expression('{'+code+'}','none')
+ elif record.name=='resize':
+  from .native_index_conversion import ssize_index
+  size=ssize_index(emitter,node,arguments[0])
+  result=Expression(emitter.at(f'class_bytearray_resize(&{owner.code},{size})',node),'none')
  elif record.name=='remove':
   raw,data,found=emitter.fresh(),emitter.fresh(),emitter.fresh()
   missing=emitter.at('Err::<usize,String>("ValueError: value not found in bytearray".to_owned())',node)
   code=('let '+raw+'='+pack(emitter,node,arguments[0])+';{let mut '+data+'='+owner.code+'.0.borrow_mut();'
-        'let '+found+'=match '+data+'.iter().position(|byte|*byte=='+raw+'){Some(value)=>value,None=>'+missing+'};'+data+'.remove('+found+');}')
+        'let '+found+'=match '+data+'.iter().position(|byte|*byte=='+raw+'){Some(value)=>value,None=>'+missing+'};'+check_resize+data+'.remove('+found+');}')
   result=Expression('{'+code+'}','none')
  elif record.name=='copy':
-  data=emitter.fresh();result=Expression('{let '+data+'='+owner.code+'.0.borrow().clone();ClassByteArray(Rc::new(RefCell::new('+data+')))}',BYTEARRAY)
+  data=emitter.fresh();result=Expression('{let '+data+'='+owner.code+'.0.borrow().clone();class_bytearray_new('+data+')}',BYTEARRAY)
  else:
+  if record.name=='clear'and check_resize:
+   setup+='if !'+owner.code+'.0.borrow().is_empty(){'+check_resize+'}'
   code=owner.code+'.0.borrow_mut().'+record.name+'();'
   result=Expression('{'+code+'}','none')
  return Expression('{'+setup+result.code+'}',record.result)

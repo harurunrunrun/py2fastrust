@@ -21,6 +21,8 @@ for t in range(40):
 random.seed(7)
 out.append(random.sample(range(1000), 30))
 out.append(random.sample([5, 6, 7], 3))
+out.append(random.sample(["a", "b"], 2, counts=[1, 2]))
+out.append(rng.sample(["x", "y", "z"], 3, counts=[0, 1, 4]))
 try:
     rng.sample(range(3), 4)
 except ValueError as error:
@@ -44,12 +46,6 @@ class RandomSample(unittest.TestCase):
             self.assertEqual(built.returncode, 0, built.stderr)
             actual = subprocess.run([str(path.with_suffix(''))], capture_output=True, text=True, timeout=30)
         self.assertEqual((actual.returncode, actual.stdout), (expected.returncode, expected.stdout), actual.stderr)
-
-    def test_counts_argument_is_reported(self):
-        result = transpile('import random\nprint(random.sample(["a", "b"], 2, counts=[1, 2]))\n', TranspileOptions(license='none'))
-        self.assertFalse(result.success)
-        self.assertEqual(result.diagnostics[0].code, 'E006')
-
 
 if __name__ == '__main__':
     unittest.main()

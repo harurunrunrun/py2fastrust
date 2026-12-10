@@ -2,9 +2,9 @@
 
 ``os.read(0, n)`` performs one read of at most ``n`` bytes from standard input
 and returns what that read obtained, as the system call does: fewer bytes
-than requested when less is available, and ``b''`` at end of file. It shares
-the process's standard-input reader, so bytes already buffered there are
-returned first. ``os.write(1, data)`` writes to the standard output descriptor
+than requested when less is available, and ``b''`` at end of file. Buffered
+input and raw reads share the descriptor offset; bytes retained by the
+buffer remain available only through the buffered methods. ``os.write(1, data)`` writes to the standard output descriptor
 immediately and ``os.write(2, data)`` to standard error; both return the
 length written, as a complete write does. Like CPython writing to a pipe or
 file, print output that is still buffered is written later, so the raw bytes
@@ -55,6 +55,10 @@ class OsAdapter:
             raise ClassUnsupported(node, f'os.{name}() is implemented for '
                                    + ('integer lengths' if name == 'read' else 'bytes data') + '; other argument types need their conversion protocols',
                                    types=(('argument', kind),), proof='os call argument type')
+        if name == 'read':
+            from .native_open_stdin import competing_reader
+            competing_reader(model)
+            model.native_buffered_stdin = True
         model.native_os_required = True
         return OsCall(factory('bytes' if name == 'read' else 'int'))
 

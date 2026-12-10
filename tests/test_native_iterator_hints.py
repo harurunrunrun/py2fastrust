@@ -28,6 +28,17 @@ print(values)
 '''
 
 class IteratorHintExecutionTests(unittest.TestCase):
+    def test_list_and_sorted_guard_against_invalid_cursor_source(self):
+        for consumer in ('list', 'sorted'):
+            with self.subTest(consumer=consumer):
+                source = f'''source = [5, 3] if int(input()) else 4
+try:
+    print({consumer}(iter(source)))
+except TypeError as error:
+    print(str(error))
+'''
+                support.AnnotationAndAssertionExecutionTests.compare(self, source, ('0\n', '1\n'))
+
     def test_dictionary_lookup_callback_does_not_create_a_cursor(self):
         source='weights={1:7,2:11}\nvalues=[]\nvalues.extend(map(lambda key:weights[key],(2,1)))\nprint(values)\n'
         support.AnnotationAndAssertionExecutionTests.compare(self,source,('',))

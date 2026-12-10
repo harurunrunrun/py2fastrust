@@ -579,7 +579,8 @@ class Registry:
             for record in records:
                 target=record.original.optional_vars
                 if target is not None:
-                    self.target(plan,target,self.result(record.enter_member.plan))
+                    if record.enter_member is None:self.unknown_target(plan,target)
+                    else:self.target(plan,target,self.result(record.enter_member.plan))
         elif isinstance(node,ast.Delete):
             for target in node.targets:self.unknown_target(plan,target)
 

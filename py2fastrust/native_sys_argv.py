@@ -123,7 +123,9 @@ def point(linker, module, name, plan, node):
     if any((getattr(key, 'module_name', None) == module.name and model.display_name(key) in hooks)
            or model.display_name(key) == '__import__' for key in model.namespace.incoming):
         return None
-    from .native_builtin_namespace_points import _prefix, _slot
+    from .native_builtin_namespace_points import _prefix, _pure, _slot
+    if isinstance(node, ast.Call) and not all(_pure(model, plan, item) for item in node.args):
+        return None
     parents = model.unit.parents
     statement = node
     while not isinstance(statement, ast.stmt):

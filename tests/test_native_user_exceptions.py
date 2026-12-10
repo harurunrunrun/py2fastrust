@@ -1,4 +1,4 @@
-"""Empty-body source exception subclasses, compared with CPython."""
+"""Source exception subclasses, initializers and instance fields."""
 import unittest
 
 from py2fastrust import TranspileOptions, transpile
@@ -71,7 +71,7 @@ finally:
 
     def test_unsupported_exception_classes_stay_positioned(self):
         sources = {
-            'class Info(Exception):\n    def __init__(self, code):\n        self.code = code\nraise Info(1)\n': 1,
+            'class Info(Exception):\n    def __repr__(self):\n        return "info"\nraise Info(1)\n': 1,
             # StopIteration subclasses are implemented (test_native_stop_iteration_subclasses).
             'class Stop2(ArithmeticError):\n    pass\nraise Stop2\n': 1,
             'class E(Exception):\n    pass\nE = ValueError\nraise E\n': 3,
@@ -83,6 +83,93 @@ finally:
                 self.assertFalse(result.success)
                 self.assertEqual(result.diagnostics[0].code, 'E006')
                 self.assertEqual(result.diagnostics[0].line, line)
+
+    def test_initializer_fields_are_retained_by_the_caught_instance(self):
+        compare(self, '''class CapacityError(ValueError):
+    def __init__(self, excess, /):
+        self.excess = excess
+
+amount = int(input())
+try:
+    raise CapacityError(amount) from None
+except CapacityError as error:
+    print(error.excess, error.args, error.__suppress_context__)
+''', '6\n')
+
+    def test_inherited_initializer_uses_original_binding_and_shared_fields(self):
+        compare(self, '''class CapacityError(ValueError):
+    def __init__(self, items, /, *, offset=0):
+        print("initializing", offset)
+        self.items = items
+        self.size = len(items) + offset
+
+class LimitError(CapacityError):
+    pass
+
+items = [1]
+failure = LimitError(items, offset=2)
+print(failure.items, failure.size, failure.args)
+try:
+    try:
+        raise failure
+    except CapacityError as caught:
+        caught.items.append(7)
+        print(caught.items, caught.size, caught.args)
+        raise
+except ValueError as caught:
+    print(caught.items, caught.size)
+print(failure.items, items)
+''', '')
+
+    def test_initializer_binding_and_initializer_errors_propagate(self):
+        compare(self, '''class ScoreError(ValueError):
+    def __init__(self, value=0, /, *, tag=7):
+        print("initializer", value)
+        if value < 0:
+            raise RuntimeError("negative")
+        self.score = value + tag
+
+try:
+    raise ScoreError from None
+except ScoreError as caught:
+    print(caught.score, caught.args)
+try:
+    raise ScoreError(-1)
+except RuntimeError as caught:
+    print(str(caught))
+try:
+    raise ScoreError(value=2)
+except TypeError as caught:
+    print(str(caught))
+''', '')
+
+    def test_escaping_initializer_receivers_are_positioned(self):
+        result = transpile('''class Info(Exception):
+    def __init__(self):
+        print(self)
+raise Info()
+''', TranspileOptions(filename='errors.py', license='none'))
+        self.assertFalse(result.success)
+        self.assertIn('escaping the receiver', str(result.diagnostics[0]))
+
+    def test_group_split_retains_original_source_exception_payload(self):
+        compare(self, '''class CapacityError(ValueError):
+    def __init__(self, excess):
+        self.excess = excess
+
+failure = CapacityError(6)
+try:
+    raise ExceptionGroup("errors", [failure, TypeError("type")])
+except* CapacityError:
+    print("capacity handled")
+except* TypeError:
+    print("type handled")
+
+try:
+    raise failure
+except CapacityError as caught:
+    print(caught.excess, caught.args)
+''', '')
 
 
 if __name__ == '__main__':

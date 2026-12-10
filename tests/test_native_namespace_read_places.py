@@ -283,7 +283,8 @@ def convert(files, integer="i64", *, disabled=False):
 class NamespaceReadPlaceProofs(unittest_module.TestCase):
     def test_actual_class_module_and_mutable_alias_slots_select(self):
         for name in ("class_parameter_index", "class_alias_and_mutation",
-                     "replaced_class_member", "module_member", "module_replacement_and_alias"):
+                     "replaced_class_member", "module_member", "module_replacement_and_alias",
+                     "module_deleted_member"):
             for integer in ("i64", "i128", "bigint"):
                 with self.subTest(name=name, integer=integer):
                     result, _, reads = convert(PROJECTS[name], integer)
@@ -298,8 +299,7 @@ class NamespaceReadPlaceProofs(unittest_module.TestCase):
                         self.assertIn(".borrow()", code)
 
     def test_effectful_index_and_invalid_receiver_keep_the_old_conversion(self):
-        for name in ("index_deletes_member", "index_mutates_alias", "receiver_error_before_index",
-                     "module_deleted_member"):
+        for name in ("index_deletes_member", "index_mutates_alias", "receiver_error_before_index"):
             for integer in ("i64", "i128", "bigint"):
                 with self.subTest(name=name, integer=integer):
                     # Use one stable filename for visible trace metadata.
@@ -379,6 +379,11 @@ class NamespaceReadPlaceExecution(unittest_module.TestCase):
                      "empty_class_member"):
             self.exercise(name)
         self.exercise("cleanup_mutates_member_after_index_error")
+
+    def test_deleted_module_member_still_raises_attribute_error(self):
+        from tests.test_native_module_linking import NativeLinkedModuleTests
+
+        NativeLinkedModuleTests.exercise(self, PROJECTS["module_deleted_member"])
 
     def test_failed_generation_and_captured_class_receivers(self):
         for name in ("closure_actual_class",):

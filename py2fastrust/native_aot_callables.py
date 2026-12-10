@@ -12,12 +12,12 @@ from .call_semantics import CallBindingError,normalize_call
 from .native_types import alternatives,union_type
 from .references import BuiltinIdentity
 from .native_module_calls import BuiltinRef
-from .native_bound_methods import BoundMethodTarget
+from .native_bound_methods import BoundMethodTarget,SuperMethodTarget
 
 
 def ordered_targets(values):
     def key(value):
-        if isinstance(value,BoundMethodTarget):return(3,value.definition,value.owner)
+        if isinstance(value,BoundMethodTarget):return(3,value.definition,value.owner,value._native_kind_tag)
         if isinstance(value,BuiltinIdentity):return(1,value.name)
         if isinstance(value,BuiltinRef):return(2,value.module,value.name)
         return(0,value)
@@ -41,7 +41,10 @@ class AotFunctionType:
     @property
     def _native_kind_tag(self):
         original="aot_functions_"+"_".join(map(str,self.definitions))+"_builtins_"+"_".join(value.name for value in self.builtins)+"_members_"+"_".join(value.module+"_"+value.name for value in self.members)+"_end"
-        return original+("_bound_methods_"+"_".join(value._native_kind_tag if getattr(value,"_native_instance_function_target",False)else str(value.definition)for value in self.methods)+"_end"if self.methods else"")
+        methods = (value._native_kind_tag
+                   if isinstance(value,SuperMethodTarget) or hasattr(value,'class_definition')
+                   else str(value.definition) for value in self.methods)
+        return original+("_bound_methods_"+"_".join(methods)+"_end"if self.methods else"")
 
     @property
     def targets(self):return self.definitions+self.builtins+self.members+self.methods
@@ -73,6 +76,11 @@ class CallSite:
     mapping_methods:dict=field(default_factory=dict)
     builtin_classes:dict=field(default_factory=dict)
     item_getters:dict=field(default_factory=dict)
+    operator_selectors:dict=field(default_factory=dict)
+    partial_calls:dict=field(default_factory=dict)
+    singledispatch_calls:dict=field(default_factory=dict)
+    tuple_factories:dict=field(default_factory=dict)
+    cmp_wrappers:dict=field(default_factory=dict)
 
 
 def function_kind(kind):return isinstance(kind,AotFunctionType)
@@ -173,6 +181,7 @@ class CallableCells:
         bindings=model.unit.bindings if model.unit is not None else()
         self.mutable_names={binding.name for binding in bindings
             if model.module_owner(binding.owner) and binding.role not in {"load","parameter","definition"}}
+        self.mutable_names.update(getattr(model, 'conditional_module_functions', ()))
         self.versioned_names={name for name in model.functions if len(model.function_versions(name))>1}
         self.mutable_names.update(self.versioned_names)
         self.function_bindings.update(set(model.functions)&self.mutable_names)
@@ -182,6 +191,7 @@ class CallableCells:
         self.used.update(self.definition(plan)for name in self.function_bindings for plan in model.function_versions(name))
         for name in model.functions:
             for plan in model.function_versions(name):
+                if plan.source_decorators:continue
                 definition=self.definition(plan)
                 self.model.namespace.incoming.setdefault(name,{})[("definition",definition)]=self.definition_values[definition]
 
@@ -280,10 +290,11 @@ class CallableCells:
                 try:target.signature.plan(normalize_call(node),allow_variadic=True)
                 except CallBindingError:return True
                 return False
-            if name in self.model.classes and self.model.module_owner(self.owner(plan,function)):return False
+            if (name in self.model.classes and self.model.module_owner(self.owner(plan,function))
+                    and not hasattr(self.model,'module_linker')):return False
             current=environment.get(name)
             if current is None:current=self.model.lexical.read(plan,function,environment)
-            if current is not None and current.root().tag in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text","write_error","flush_error"}:
+            if current is not None and current.root().tag in self.model.STREAM_CALLABLES:
                 # These captured standard-stream methods already have a
                 # canonical intrinsic call adapter and typed read result.
                 return False
@@ -307,12 +318,28 @@ class CallableCells:
             if owner is None:owner=self.model.records.get((plan.index,id(function.value)))
             if owner is None:return False
             owner=owner.root()
-            from .native_mapping_method_callables import supported
+            from .native_mapping_method_callables import NOARGS_METHODS,supported
             from .native_classes import shape
+            from .native_partial import PartialMethod
+            registry=getattr(self.model,'class_namespaces',None)
+            if registry is not None:
+                for choice in registry.class_choices(shape(owner)):
+                    member=registry.lookup(registry.owners[choice.definition],self.model.resolved_name(plan,function))
+                    if member is not None and isinstance(shape(self.model.namespace.cells.get(member.key)),PartialMethod):return True
+            from .native_instance_calls import defines_slot
+            if any(defines_slot(self.model,kind,'__getattribute__') for kind in alternatives(shape(owner))):return True
+            from .native_singledispatch import supported_attribute as singledispatch_attribute
+            if singledispatch_attribute(shape(owner),function.attr):return True
             from .native_properties import metadata_receiver
             if metadata_receiver(shape(owner),function.attr):return True
+            from .native_round_descriptors import supports as round_descriptor
+            if round_descriptor(shape(owner),function.attr):return True
+            from .native_int_bit_methods import captures_call as captures_bit_method
+            if captures_bit_method(shape(owner),function.attr):return True
             from .native_class_text_predicates import descriptor_candidate
             if descriptor_candidate(shape(owner),function.attr):return True
+            from .native_list_method_callables import supports as sequence_item_method
+            if sequence_item_method(shape(owner),function.attr):return True
             from .native_iterator_methods import supports as iterator_method
             if iterator_method(shape(owner),function.attr):return True
             from .native_dict_fromkeys import supports as fromkeys_method
@@ -320,7 +347,7 @@ class CallableCells:
             if all(supported(kind,function.attr)for kind in alternatives(shape(owner))):
                 # Immediate mutations have their own captured-owner operation; only
                 # stored method values need an allocated bound callable.
-                return function.attr not in {'popitem','update','pop'}
+                return function.attr not in NOARGS_METHODS | {'popitem','update','pop','move_to_end'}
             if self.bound_methods.finite_candidate(plan,function,owner):return True
             from .native_finite_attributes import missing_builtin
             if missing_builtin(shape(owner),function.attr):return True
@@ -334,6 +361,7 @@ class CallableCells:
                 return method is None
             if owner.tag=="function":
                 from .native_classes import shape
+                if function.attr == '__wrapped__' and function_kind(shape(owner)):return True
                 if shape(owner).methods:return True
             return False
         return True
@@ -356,6 +384,17 @@ class CallableCells:
             from .native_abrupt_values import attribute_operand
             abrupt=attribute_operand(self.model,plan,node.func,self.receivers[key])
             if abrupt is not None:return self.abrupt_callee(plan,node,abrupt)
+            from .native_source_generator_methods import analyze as analyze_generator_method
+            generated=analyze_generator_method(self.model,plan,node,self.receivers[key],environment)
+            if generated is not None:
+                self.sites.pop(key,None)
+                return generated
+            registry=getattr(self.model,'class_namespaces',None)
+            if registry is not None:
+                named=registry.named_tuples.analyze_method_call(plan,node,self.receivers[key],environment)
+                if named is not None:
+                    self.sites.pop(key,None)
+                    return named
         if not self.candidate(plan,node,environment):
             self.sites.pop(key,None)
             return None
@@ -389,7 +428,9 @@ class CallableCells:
         from .native_classes import Expression
         stored=dict(self.model.namespace.fields())[name]
         value=Expression(self.reference_code(emitter,target),AotFunctionType((definition,)))
-        return f"class_scope.globals.borrow_mut().value_{index}=Some({emitter.coerce(value,stored,node)});"
+        from .native_function_instances import module_instanced
+        before,value=emitter.capture(value) if module_instanced(self.model,node) else ('',value)
+        return before+f"class_scope.globals.borrow_mut().value_{index}=Some({emitter.coerce(value,stored,node)});"
 
     def reference_code(self,emitter,plan):
         from .native_callable_carriers import construct
@@ -470,6 +511,22 @@ def analyze_values(provider,plan,node,callee,arguments,positional,keywords,envir
     from .native_builtin_callables import analyze as analyze_builtin
     from .native_module_linking import ClassReferenceType
     for branch in alternatives(kind)if kind is not None else():
+        from .native_cmp_wrappers import factory as cmp_factory,analyze_call as analyze_cmp_wrapper
+        if cmp_factory(branch) is not None:
+            value,failure=analyze_cmp_wrapper(self.model,plan,node,branch,positional,keywords,identity)
+            if failure is not None:site.errors[branch]=failure
+            else:site.cmp_wrappers[branch]=shape(value)
+            if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
+        from .native_functional_named_tuple import FunctionalRecord,analyze_call as analyze_tuple_factory
+        if isinstance(branch,FunctionalRecord):
+            record=analyze_tuple_factory(self.model,plan,node,branch,arguments,positional,keywords,
+                                         identity=('functional_named_tuple',branch,identity))
+            site.tuple_factories[branch]=record
+            if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
+        from .native_int_enum import EnumClass,analyze_call as analyze_enum
+        if isinstance(branch,EnumClass):
+            value=analyze_enum(self.model,plan,node,branch,positional,keywords)
+            if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
         from .native_type_objects import BuiltinClass,analyze_constructor
         if isinstance(branch,BuiltinClass):
             record=analyze_constructor(self,plan,node,branch,arguments,positional,keywords,environment)
@@ -485,19 +542,45 @@ def analyze_values(provider,plan,node,callee,arguments,positional,keywords,envir
             record=analyze_constructor(self,plan,node,branch,arguments,positional,keywords,environment,identity=identity)
             site.constructors[branch.definition]=record
             if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
+        if getattr(branch,'_native_partial',False):
+            from .native_partial import analyze_call as analyze_partial
+            record=analyze_partial(self,plan,node,branch,arguments,positional,keywords,environment,identity=identity)
+            site.partial_calls[branch]=record
+            if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
+        if getattr(branch, '_native_wraps_factory', False):
+            from .native_functools_wraps import analyze_call as analyze_wraps
+            value = analyze_wraps(self.model, plan, node, branch, positional, keywords)
+            if not self.model.namespace.contribute(result, value, node, force=True):self.model.contribute(result, value, node)
+        if hasattr(branch,'_native_singledispatch_owner'):
+            from .native_singledispatch import analyze_call as analyze_singledispatch
+            record=analyze_singledispatch(self,plan,node,branch,arguments,positional,keywords,environment,identity=identity)
+            site.singledispatch_calls[branch]=record
+            if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
+        if getattr(branch,'_native_operator_selector',False):
+            from .native_operator_selectors import analyze_call as analyze_selector
+            record=analyze_selector(self,plan,node,branch,positional,keywords,environment,identity=identity)
+            site.operator_selectors[branch]=record
+            if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
         from .native_itemgetter import is_item_getter,analyze_call as analyze_item_getter
         if is_item_getter(branch):
             record=analyze_item_getter(self.model,plan,node,branch,positional,keywords)
             site.item_getters[branch]=record
             if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
+        if getattr(branch,'_native_identity_call',False):
+            from .native_new_type import call_error
+            from .native_types import EMPTY
+            failure=call_error(positional,keywords)
+            if failure is not None:site.errors[branch]=failure
+            value=self.model.cell_for_kind(EMPTY) if failure is not None else positional[0]
+            if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
         from .native_mapping_method_callables import is_method,analyze_call
         if is_method(branch):
             record=analyze_call(self.model,plan,node,branch,positional,keywords,environment,identity=identity)
             site.mapping_methods[branch]=record
             if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
-        from .native_list_method_callables import is_method as is_list_method,analyze_call as analyze_list_method
-        if is_list_method(branch):
-            record=analyze_list_method(self.model,plan,node,branch,positional,keywords)
+        from .native_list_method_callables import is_method as is_sequence_item_method,analyze_call as analyze_sequence_item_method
+        if is_sequence_item_method(branch):
+            record=analyze_sequence_item_method(self.model,plan,node,branch,positional,keywords)
             site.mapping_methods[branch]=record
             if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
         from .native_list_bound_methods import is_method as is_list_bound_method,analyze_call as analyze_list_bound_method
@@ -505,9 +588,21 @@ def analyze_values(provider,plan,node,callee,arguments,positional,keywords,envir
             record=analyze_list_bound_method(self.model,plan,node,branch,positional,keywords,environment)
             site.mapping_methods[branch]=record
             if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
+        from .native_round_descriptors import RoundMethod,analyze_call as analyze_round_method
+        if isinstance(branch,RoundMethod):
+            value=analyze_round_method(self.model,plan,node,branch,positional,keywords,environment)
+            if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
+        from .native_int_bit_methods import BitMethod,analyze_call as analyze_bit_method
+        if isinstance(branch,BitMethod):
+            value=analyze_bit_method(self.model,plan,node,branch,positional,keywords)
+            if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
         from .native_class_text_predicates import is_method as is_text_predicate,analyze_call as analyze_text_predicate
         if is_text_predicate(branch):
-            value=analyze_text_predicate(self.model,plan,node,branch,positional,keywords)
+            if branch.name=='join':
+                from .native_text_join import analyze_retained
+                value,site.mapping_methods[branch]=analyze_retained(self.model,plan,node,branch,positional,keywords,environment,identity)
+            else:
+                value=analyze_text_predicate(self.model,plan,node,branch,positional,keywords)
             if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
         from .native_iterator_methods import IteratorNext,analyze_call as analyze_bound_next
         if isinstance(branch,IteratorNext):
@@ -528,7 +623,8 @@ def analyze_values(provider,plan,node,callee,arguments,positional,keywords,envir
             site.mapping_methods[branch]=record
             if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
         if getattr(branch,'_native_exception_class',False):
-            record=self.model.exceptions.construct(plan,node,branch,positional,keywords)
+            record=self.model.exceptions.construct(plan,node,branch,positional,keywords,
+                                                   arguments=arguments,environment=environment)
             site.exception_constructors[branch]=record
             if not self.model.namespace.contribute(result,record.result,node,force=True):self.model.contribute(result,record.result,node)
         if function_kind(branch):
@@ -587,7 +683,7 @@ def binding_error(target,arguments,error,*,implicit_count=0):
                    and any(value.name==name for value in arguments.keywords)]
             if names:
                 return f"TypeError: {name} got some positional-only arguments passed as keyword arguments: {', '.join(names)!r}"
-            return f"TypeError: {name} got an unexpected keyword argument {parameter!r}"
+            return f"TypeError: {name} got an unexpected keyword argument '{parameter}'"
         if parameter in supplied:return f"TypeError: {name} got multiple values for argument {parameter!r}"
         supplied.add(parameter)
     if count>maximum and not signature.variadic_positional:
@@ -602,7 +698,7 @@ def binding_error(target,arguments,error,*,implicit_count=0):
         return f"TypeError: {name} takes {quantity} positional {noun} but {extra} given"
     text=str(error)
     if text.startswith("unexpected keyword argument: "):
-        return f"TypeError: {name} got an unexpected keyword argument {text.split(': ',1)[1]!r}"
+        return f"TypeError: {name} got an unexpected keyword argument '{text.split(': ',1)[1]}'"
     if text.startswith("multiple values for argument: "):
         return f"TypeError: {name} got multiple values for argument {text.split(': ',1)[1]!r}"
     if text.startswith("positional-only argument passed by keyword: "):
@@ -645,7 +741,8 @@ def emit_call(emitter,node):
     instance=emit_instance_call(emitter,node)
     if instance is not None:return instance
     site=provider.sites.get((emitter.plan.index,id(node)))
-    if site is None:return None
+    from .native_character_builtins import emit_ascii_chr
+    if site is None:return emit_ascii_chr(emitter,node,None)
     lines=[]
     from .native_immediate_classmethod import capture_callee,capture_operand,invoke
     from .native_global_callable_payload import capture as capture_global,invoke as invoke_global
@@ -669,6 +766,9 @@ def emit_call(emitter,node):
             if selected is None:selected=capture_binding(emitter,node,global_call)
             before,callee=selected if selected is not None else emitter.capture(emitter.expression(node.func))
     lines.append(before)
+    if callee is not None:
+        escaped=emit_ascii_chr(emitter,node,callee)
+        if escaped is not None:return _Expression('{'+before+escaped.code+'}',escaped.kind)
     arguments=normalize_call(node)
     positional=[];keywords=[]
     for argument in arguments.positional:
@@ -748,16 +848,29 @@ def emit_values(emitter,node,site,callee,positional,keywords,wanted,*,source_cal
         from .native_class_stdio import CALLABLES,emit as emit_reader
         if kind in CALLABLES:
             return emit_reader(emitter,node,kind,positional,keywords,wanted).code
+        from .native_int_enum import EnumClass,emit_call as emit_enum
+        if isinstance(kind,EnumClass):return emit_enum(emitter,node,kind,code,positional[0],wanted)
+        from .native_functional_named_tuple import FunctionalRecord,emit_call as emit_tuple_factory
+        if isinstance(kind,FunctionalRecord):
+            return emit_tuple_factory(emitter,node,kind,site.tuple_factories[kind],positional,keywords,wanted)
         from .native_type_objects import BuiltinClass,emit_constructor
         if isinstance(kind,BuiltinClass):return emit_constructor(emitter,node,kind,site.builtin_classes[kind],positional,keywords,wanted).code
         from .native_mapping_method_callables import is_method,emit_call
         if is_method(kind):return emit_call(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
-        from .native_list_method_callables import is_method as is_list_method,emit_call as emit_list_method
-        if is_list_method(kind):return emit_list_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
+        from .native_list_method_callables import is_method as is_sequence_item_method,emit_call as emit_sequence_item_method
+        if is_sequence_item_method(kind):return emit_sequence_item_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
         from .native_list_bound_methods import is_method as is_list_bound_method,emit_call as emit_list_bound_method
         if is_list_bound_method(kind):return emit_list_bound_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
+        from .native_round_descriptors import RoundMethod,emit_call as emit_round_method
+        if isinstance(kind,RoundMethod):return emit_round_method(emitter,node,kind,code,positional,keywords,wanted)
+        from .native_int_bit_methods import BitMethod,emit_call as emit_bit_method
+        if isinstance(kind,BitMethod):return emit_bit_method(emitter,node,kind,code,positional,keywords,wanted)
         from .native_class_text_predicates import is_method as is_text_predicate,emit_call as emit_text_predicate
-        if is_text_predicate(kind):return emit_text_predicate(emitter,node,kind,code,positional,keywords,wanted).code
+        if is_text_predicate(kind):
+            if kind.name=='join':
+                from .native_text_join import emit_retained
+                return emit_retained(emitter,node,kind,code,positional,wanted,site.mapping_methods[kind])
+            return emit_text_predicate(emitter,node,kind,code,positional,keywords,wanted).code
         from .native_iterator_methods import IteratorNext,emit_call as emit_bound_next
         if isinstance(kind,IteratorNext):return emit_bound_next(emitter,node,kind,code,positional,keywords,wanted).code
         from .native_deque_bound_methods import DequeMethod,emit_call as emit_deque_bound
@@ -766,13 +879,30 @@ def emit_values(emitter,node,site,callee,positional,keywords,wanted,*,source_cal
         if isinstance(kind,FromkeysMethod):return emit_fromkeys(emitter,node,site.mapping_methods[kind],positional,wanted).code
         from .native_random_method_callables import is_method as is_random_method,emit_call as emit_random_method
         if is_random_method(kind):return emit_random_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
+        if getattr(kind,'_native_partial',False):
+            from .native_partial import emit_call as emit_partial
+            return emit_partial(emitter,node,kind,site.partial_calls[kind],code,positional,keywords,wanted)
+        if getattr(kind, '_native_wraps_factory', False):
+            from .native_functools_wraps import emit_call as emit_wraps
+            return emit_wraps(emitter, node, kind, code, positional, wanted)
+        if hasattr(kind,'_native_singledispatch_owner'):
+            from .native_singledispatch import emit_call as emit_singledispatch
+            return emit_singledispatch(emitter,node,kind,site.singledispatch_calls[kind],code,positional,keywords,wanted)
+        if getattr(kind,'_native_operator_selector',False):
+            from .native_operator_selectors import emit_call as emit_selector
+            return emit_selector(emitter,node,kind,site.operator_selectors[kind],code,positional,wanted,source_call_location=source_call_location)
         from .native_itemgetter import is_item_getter,emit_call as emit_item_getter
-        if is_item_getter(kind):return emit_item_getter(emitter,node,kind,site.item_getters[kind],positional,keywords,wanted).code
+        if is_item_getter(kind):return emit_item_getter(emitter,node,kind,site.item_getters[kind],code,positional,keywords,wanted).code
+        if getattr(kind,'_native_identity_call',False):
+            return error(site.errors[kind]) if kind in site.errors else emitter.coerce(positional[0],wanted,node)
         if getattr(kind,'_native_exception_class',False):
             record=site.exception_constructors[kind]
             return emitter.model.exceptions.emit_construct(emitter,node,record,positional,keywords,wanted).code
-        if getattr(kind,'_native_cmp_key',False):
-            raise ClassUnsupported(node,'calling functools.KeyWrapper outside a registered sorting-key consumer requires exposed wrapper-object construction; this native adapter currently supports captured factories in sorted and list.sort',types=(('callee',kind),),proof='exposed comparison-key object construction')
+        from .native_cmp_wrappers import factory as cmp_factory,emit_call as emit_cmp_wrapper
+        if cmp_factory(kind) is not None:
+            if kind in site.errors:return error(site.errors[kind])
+            wrapped=emit_cmp_wrapper(emitter,node,_Expression(code,kind),site.cmp_wrappers[kind],positional,keywords)
+            return emitter.coerce(wrapped,wanted,node)
         from .native_module_linking import ClassReferenceType
         if isinstance(kind,ClassReferenceType):
             from .native_class_constructor_calls import emit as emit_constructor

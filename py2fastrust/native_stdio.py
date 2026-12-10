@@ -314,12 +314,14 @@ def try_statement(generator,node,environment):
             return None
     if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call) and reference(node.value.func,environment) is WRITER:
         # sys.stdout.write(text) appends to the same ordered buffer as print.
+        from .native_stdout import append as write_stdout
         call=node.value
         if len(call.args)!=1 or call.keywords or isinstance(call.args[0],ast.Starred):raise _Unsupported
         _global_reference(generator,call.func,environment)
         value=generator.expression(call.args[0],environment)
         if value.kind!="str":raise _Unsupported
-        return f"native_output.push_str(&({value.code}));",environment
+        literal = call.args[0].value if isinstance(call.args[0], ast.Constant) else None
+        return write_stdout(generator, call, f'&({value.code})', literal=literal), environment
     if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call):
         from .references import BuiltinIdentity,callable_reference
         target=callable_reference(generator,node.value.func,environment)

@@ -1,13 +1,25 @@
 """Owned source-generator cursor captures use the actual validated Rc graph.
 
-This initial facet covers the core builtin cursor layouts and owned integer-word
-maps. Unknown providers/callable captures remain explicit capability boundaries.
+This facet covers core builtin cursors, owned integer-word maps and retained
+generator expressions with proved lexical environments.
 """
 from dataclasses import dataclass
 from types import MappingProxyType
 
 from .native_types import (EmptyType,ListType,TupleType,TupleSequenceType,
                           UnionType,NullableType,MaybeType)
+
+
+def owned_leaf(kind):
+    from .native_arrays import ArrayType
+    from .native_bytearray import BYTEARRAY
+    from .native_module_linking import ModuleType
+
+    # The linked module registry owns module namespaces outside the lexical
+    # cursor graph. A ModuleType carries the same strong ClassModuleRef as an
+    # ordinary linked frame, including aliases and later export writes.
+    return (isinstance(kind, (EmptyType, ArrayType, ModuleType)) or kind == BYTEARRAY
+            or kind in {'int','bool','int_bool','none','float','str','bytes','range'})
 
 
 def contains_cursor(kind):
@@ -24,6 +36,7 @@ class GraphReceipt:
     model:object
     edges:object
     members:tuple
+    mappings:tuple
 
 
 def capture(model,raw_edges):
@@ -36,7 +49,7 @@ def capture(model,raw_edges):
     if not candidates:return
     model.source_generator_cursor_graph=GraphReceipt(model,
         MappingProxyType({node:frozenset(children)for node,children in raw_edges.items()}),
-        tuple(registry.records))
+        tuple(registry.records),tuple(model.mappings.records))
 
 
 class Proof:
@@ -67,7 +80,7 @@ class Proof:
         from .native_classes import InstanceType
         from .native_aot_callables import function_kind
         from .references import BuiltinIdentity
-        if isinstance(kind,EmptyType)or kind in {'int','bool','int_bool','none','float','str','bytes','range'}:return set()
+        if owned_leaf(kind):return set()
         if isinstance(kind,(ListType,TupleSequenceType)):return self.targets(kind.element)
         if isinstance(kind,TupleType):
             return set().union(*(self.targets(child)for child in kind.fields))
@@ -75,11 +88,17 @@ class Proof:
         if isinstance(kind,UnionType):
             return set().union(*(self.targets(child)for child in kind.alternatives))
         if getattr(kind,'_native_class_iterator',False):return {self.registered(kind)}
+        if getattr(kind,'_native_class_mapping',False):
+            self.require_receipt()
+            if (not self.model.mappings.owns(kind)or kind.index>=len(self.receipt.mappings)
+                    or self.receipt.mappings[kind.index]is not kind.record):
+                self.fail('a retained mapping is not a member of the validated native mapping registry',kind)
+            return {('mapping',kind.index)}
         if function_kind(kind):
             if kind.targets and all(isinstance(target,BuiltinIdentity)for target in kind.targets):return set()
             self.fail('this source-generator cursor retains a source, module or custom callable capture; its suspended callable/environment ownership facet is not implemented by the initial canonical-builtin cursor adapter',kind)
         if isinstance(kind,InstanceType):
-            if getattr(self.model,'gc_classes',()):
+            if kind.name in self.model.gc_reaching_classes:
                 self.fail('this source-generator cursor can retain a collected class instance; suspended cursor roots for the class collector are not implemented',kind)
             return {('object',kind.name)}
         self.fail('this source-generator cursor has an unresolved or unsupported retained payload; an owned frame facet for that value has not been implemented',kind)
@@ -88,6 +107,8 @@ class Proof:
         from .native_source_generators import ADAPTER
         from .native_source_generator_environments import lifetime_edges
         from .native_integer_word_maps import IntegerWordMap
+        from .native_itertools_product import ProductState
+        from .native_retained_generators import ADAPTER as RETAINED_EXPRESSION
         if ('iterator',record.index)==self.root:
             if (record is not self.plan.source_generator.record
                     or getattr(record,'adapter',None)is not ADAPTER
@@ -102,6 +123,44 @@ class Proof:
             extra={self.root:set()};lifetime_edges(self.model,record,extra)
             result.update(extra[self.root]);return result
         adapter=getattr(record,'adapter',None)
+        if record.operation=='source_generator' and adapter is ADAPTER:
+            plan=record.generator_plan
+            if (record.generator_model is not self.model or not plan.reachable
+                    or getattr(plan,'source_generator',None) is None or plan.source_generator.record is not record):
+                self.fail('the nested source generator has no matching reachable original frame')
+            from .native_class_binding_contexts import parameter
+            if parameter(self.model,plan):
+                self.fail('a nested source generator has an unproved captured class-definition context')
+            result=set().union(*(self.targets(kind)for kind in record.kind._native_owned_kinds))
+            extra={('iterator',record.index):set()};lifetime_edges(self.model,record,extra)
+            result.update(extra['iterator',record.index]);return result
+        if record.operation=='retained_generator_expression' and adapter is RETAINED_EXPRESSION:
+            registry=getattr(self.model,'retained_generators',None)
+            expression=getattr(record,'expression',None)
+            if (registry is None or expression is None or getattr(record,'expression_registry',None) is not registry
+                    or expression.iterator is not record
+                    or getattr(expression.frame,'retained_expression',None) is not expression
+                    or registry.sites.get((expression.parent.index,id(expression.node))) is not expression):
+                self.fail('this retained generator expression has no matching original cursor and lexical frame registration')
+            result=set().union(*(self.targets(kind)for kind in record.kind._native_owned_kinds))
+            environment=registry.owned_environment(expression)
+            if environment is not None:result.add(('environment',environment))
+            return result
+        if record.operation=='itertools_product' and adapter is ProductState:
+            # The constructor owns its materialized pools. The only retained
+            # references after construction are the pool elements themselves.
+            return set().union(*(self.targets(kind)for kind in record.kind._native_owned_kinds))
+        from .native_arrays import ArrayCursor, array_kind
+        from .native_bytearray import BYTEARRAY, BytearrayCursor
+        if adapter is ArrayCursor or adapter is BytearrayCursor:
+            from .native_classes import shape
+            if adapter is ArrayCursor:
+                valid = record.operation in {'array_source', 'array_reverse'} and array_kind(shape(record.source))
+            else:
+                valid = record.operation in {'bytearray_source', 'bytearray_reverse'} and shape(record.source) == BYTEARRAY
+            if not valid:
+                self.fail('the retained buffer cursor has no matching typed source and layout')
+            return self.targets(shape(record.source))
         if adapter is not None:
             if type(adapter)is not IntegerWordMap or record.operation!='map'or adapter.source_kind not in {'str','bytes'}:
                 self.fail('this source-generator cursor uses provider '+repr(record.operation)+' whose suspended owned-state facet is not implemented')
@@ -147,6 +206,13 @@ class Proof:
             if owner is None or not owner.used:
                 self.fail('a retained source instance has no actual owned class-field layout')
             return set().union(*(self.targets(shape(field.cell))for field in owner.fields.values()))
+        if tag=='mapping':
+            index=node[1]
+            if index>=len(self.receipt.mappings)or index>=len(self.model.mappings.records):
+                self.fail('a retained mapping ownership node is absent from the validated registry')
+            record=self.model.mappings.records[index]
+            self.targets(record.kind)
+            return set().union(*(self.targets(kind)for kind in record.kind._native_owned_kinds))
         self.fail('source-generator cursor retention reaches ownership node '+repr(node)+'; an owned suspension facet for that node has not been implemented')
 
     def check(self,node,*,root_types=None):

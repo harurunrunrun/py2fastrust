@@ -15,18 +15,25 @@ def runtime(source,model):
     from .rust_pruning import _lex
     tokens,_,pairs=_lex(source);edits=[];declarations=0;constructors=0
     has_context=model.context_managers.used
+    has_groups=getattr(model,'native_exception_groups_used',False)
+    update_notes = getattr(model,'native_dict_update_pair_notes',False)
+    has_notes = update_notes or bool(getattr(model,'source_set_name_sites',{}))
     for index,token in enumerate(tokens[:-1]):
         if token.text!='NativeErrorData'or tokens[index+1].text!='{':continue
         if not error_record_site(tokens,index):continue
         close=tokens[pairs[index+1]];prefix=''if source[:close.start].rstrip().endswith(',')else','
         declaration=index and tokens[index-1].text=='struct'
         if declaration:
-            fields='exception_kind:Option<ClassExceptionKind>,payload:Option<Rc<dyn ClassExceptionPayload>>,origin:Option<Rc<RefCell<Option<NativeError>>>>,cause:Option<Box<NativeError>>,origin_visible:bool,suppress_context:bool'
+            fields='exception_kind:Option<ClassExceptionKind>,payload:Option<Rc<dyn ClassExceptionPayload>>,origin:Option<Rc<RefCell<Option<NativeError>>>>,cause:Option<Box<NativeError>>,origin_visible:bool,suppress_context:bool,current_context:bool'
             if not has_context:fields+=',context:Option<Box<NativeError>>'
+            if has_groups:fields+=',group:Option<ClassExceptionGroup>'
+            if has_notes:fields+=',notes:Vec<String>'
             declarations+=1
         else:
-            fields='exception_kind:None,payload:None,origin:None,cause:None,origin_visible:true,suppress_context:false'
+            fields='exception_kind:None,payload:None,origin:None,cause:None,origin_visible:true,suppress_context:false,current_context:false'
             if not has_context:fields+=',context:None'
+            if has_groups:fields+=',group:None'
+            if has_notes:fields+=',notes:Vec::new()'
             constructors+=1
         edits.append((close.start,close.start,prefix+fields))
     assert declarations==1 and constructors>0,(declarations,constructors)
@@ -54,6 +61,7 @@ trait ClassExceptionPayload:std::fmt::Debug{
  fn class_kind(&self)->ClassExceptionKind;
  fn class_name(&self)->&'static str;
  fn class_str(&self)->String;
+ __TYPED_ARGS__
  fn class_repr(&self)->String{unreachable!("exception repr demand was not registered")}
  fn class_message(&self)->String{let text=self.class_str();if text.is_empty(){self.class_name().to_owned()}else{format!("{}: {}",self.class_name(),text)}}
 }
@@ -92,7 +100,7 @@ impl NativeError{
 fn class_exception_raise(payload:Rc<dyn ClassExceptionPayload>,origin:Rc<RefCell<Option<NativeError>>>,line:usize,function:__LOCATION__)->NativeError{
  let previous={origin.borrow().clone()};
  let mut error=match previous{Some(mut error)=>{error.frames.push((line,function));error},None=>native_error(String::new(),line,function)};
- error.exception_kind=Some(payload.class_kind());error.message=payload.class_message();error.payload=Some(payload);error.origin=Some(origin);class_exception_sync(&error);error
+ error.exception_kind=Some(payload.class_kind());error.message=payload.class_message();error.payload=Some(payload);error.origin=Some(origin);error.current_context=false;class_exception_sync(&error);error
 }
 fn class_exception_same_origin(left:&NativeError,right:&NativeError)->bool{
  match(&left.origin,&right.origin){(Some(left),Some(right))=>Rc::ptr_eq(left,right),_=>false}
@@ -102,7 +110,16 @@ fn class_exception_same_error(left:&NativeError,right:&NativeError)->bool{
  class_exception_same_origin(left,right)||(left.origin.is_none()&&right.origin.is_none()&&left.message==right.message&&left.line==right.line&&left.frames==right.frames)
 }
 fn class_exception_attach_context(error:&mut NativeError,previous:NativeError){
- if class_exception_same_origin(error,&previous){return;}
+ if class_exception_same_error(error,&previous){return;}
+ // A context established during this propagation is newer than the outer
+ // handler we're unwinding through. An explicit re-raise clears the marker
+ // so the recorded context from a previous propagation can be replaced.
+ if error.current_context{
+  if let Some(mut context)=error.context.take(){
+   class_exception_attach_context(&mut context,previous);
+   error.context=Some(context);class_exception_sync(error);return;
+  }
+ }
  let mut current=class_exception_current(&previous);let mut path=Vec::<NativeError>::new();
  loop{
   let next=match &current.context{Some(context)=>class_exception_current(context),None=>break};
@@ -110,12 +127,12 @@ fn class_exception_attach_context(error:&mut NativeError,previous:NativeError){
   path.push(current);current=next;
  }
  while let Some(mut parent)=path.pop(){parent.context=Some(Box::new(current));class_exception_sync(&parent);current=parent;}
- error.context=Some(Box::new(current));class_exception_sync(error);
+ error.context=Some(Box::new(current));error.current_context=true;class_exception_sync(error);
 }
 fn class_exception_generator_stop(previous:NativeError,line:usize,function:__LOCATION__)->NativeError{
  let mut error=native_error("RuntimeError: generator raised StopIteration".to_owned(),line,function);
- error.context=Some(Box::new(previous.clone()));error.exception_kind=Some(ClassExceptionKind::RuntimeError);
- error.cause=Some(Box::new(previous));error
+ error.context=Some(Box::new(previous.clone()));error.current_context=true;error.exception_kind=Some(ClassExceptionKind::RuntimeError);
+ error.cause=Some(Box::new(previous));error.suppress_context=true;error
 }
 fn class_exception_render_error(error:&NativeError){
  class_exception_render_inner(error,&mut std::collections::HashSet::new());
@@ -133,11 +150,33 @@ fn class_exception_render_inner(error:&NativeError,seen:&mut std::collections::H
   __FRAMES__
  }
  eprintln!("{}",class_exception_message(error));
+ __EXCEPTION_NOTES__
  true
 }
 '''
+    helpers = helpers.replace('__EXCEPTION_NOTES__', 'for note in &error.notes{eprintln!("{}",note);}' if has_notes else '')
+    if update_notes:
+        helpers+=r'''
+#[cold]
+fn class_dict_update_bad_row(index:usize,line:usize,function:__LOCATION__)->ClassResult<()>{
+ let mut error=native_error("TypeError: object is not iterable".to_owned(),line,function);
+ error.exception_kind=Some(ClassExceptionKind::TypeError);
+ error.notes.push(format!("Cannot convert dictionary update sequence element #{} to a sequence",index));
+ Err(error)
+}
+'''
     if model.exceptions.records:
-        helpers+=GC_RUNTIME
+        group_edges=('if let Some(group)=&error.group{for child in &group.children{class_exception_trace_edges(child,visit);}}'
+                     if has_groups else'')
+        helpers+=GC_RUNTIME.replace('__GROUP_EDGES__',group_edges)
+    if has_groups:
+        from .native_exception_groups import runtime as group_runtime
+        helpers=helpers.replace('class_exception_render_inner(error,&mut std::collections::HashSet::new());',
+                                'class_group_render_error(error);')
+        group_frames=print_frames('error.frames.iter().rev().map(|&(line,function)|('+frame+'))',
+                                  'if error.origin_visible{Some(('+origin+'))}else{None}',optional=True,
+                                  output=lambda arguments:'self.emit(&format!('+arguments+'),"|");')
+        helpers+=group_runtime(location,group_frames,notes=has_notes)
     exit_hook='if let Some(message)=exit_context_message(error){return message;}'if getattr(model,'native_exit_used',False)else''
     users=''.join(','+kind.rust_name for kind in sorted(getattr(model,'user_exceptions',{}).values(),key=lambda kind:kind.ordinal))
     helpers=helpers.replace('__USER_EXCEPTION_KINDS__',users)
@@ -148,6 +187,8 @@ fn class_exception_render_inner(error:&NativeError,seen:&mut std::collections::H
     helpers=helpers.replace('__STOP_SUBCLASSES__',stops)
     from .native_exception_values import PARENTS
     helpers=helpers.replace('__BUILTIN_EXCEPTION_KINDS__',','.join(PARENTS))
+    helpers=helpers.replace('__TYPED_ARGS__','fn class_any(&self)->&dyn std::any::Any;'
+                            if getattr(model,'native_caught_exception_args',False)else'')
     return source+helpers.replace('__LOCATION__',location).replace('__FRAMES__',frames).replace('__EXIT_MESSAGE_HOOK__',exit_hook)
 
 
@@ -156,6 +197,7 @@ fn class_exception_trace_edges(error:&NativeError,visit:&mut dyn FnMut(usize)){
  if let Some(origin)=&error.origin{visit(Rc::as_ptr(origin)as usize);}
  if let Some(context)=&error.context{class_exception_trace_edges(context,visit);}
  if let Some(cause)=&error.cause{class_exception_trace_edges(cause,visit);}
+ __GROUP_EDGES__
 }
 impl NativeClassGcNode for RefCell<Option<NativeError>>{
  fn trace(&self,visit:&mut dyn FnMut(usize))->bool{

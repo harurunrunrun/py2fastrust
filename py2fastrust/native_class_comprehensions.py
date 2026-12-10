@@ -3,12 +3,14 @@
 The frontend's Python 3.14 symbol table inlines list-comprehension scopes.
 Their target bindings still have a distinct lifetime: the first iterable runs
 outside that binding scope, all later clauses run inside it, and no target
-escapes. This adapter keeps those bindings separate from function frame slots.
+name escapes. Indexed and attribute stores still affect their original
+receivers. This adapter keeps lexical bindings separate from function slots.
 """
 import ast
 from dataclasses import dataclass, field
 
 from .call_semantics import CallBindingError
+from .frontend import lexical_targets
 from .native_stream_plans import Normalizer, ProducerKind, ProducerPlan
 from .native_types import ListType, TupleType
 from .references import BuiltinIdentity
@@ -31,17 +33,7 @@ def target_ordinals(tree, unit):
     # Model's legacy no-SourceUnit construction still receives the official AST.
     return frozenset(id(target)for node in ast.walk(tree)
         if isinstance(node,(ast.ListComp,ast.SetComp,ast.DictComp,ast.GeneratorExp))
-        for clause in node.generators for target in ast.walk(clause.target)
-        if isinstance(target,ast.Name)and isinstance(target.ctx,ast.Store))
-
-
-def _target_names(model, plan, node):
-    from .native_classes import ClassUnsupported
-    if isinstance(node, ast.Name):return {model.resolved_name(plan,node)}
-    if isinstance(node,ast.Starred):return _target_names(model,plan,node.value)
-    if isinstance(node,(ast.Tuple,ast.List)):
-        return set().union(*(_target_names(model,plan,child)for child in node.elts))
-    raise ClassUnsupported(node,"comprehension targets currently require names or nested unpacking patterns; attribute and indexed target stores are not implemented by this lexical target adapter",proof="comprehension-local target binding")
+        for clause in node.generators for target in lexical_targets(clause.target))
 
 
 def _normalizer(model, plan, environment):
@@ -98,7 +90,7 @@ def _bind(model, plan, target, item, environment, record):
         for child,value in zip(target.elts,values):
             _bind(model,plan,child,value,environment,record)
         return
-    _target_names(model,plan,target)
+    model.target(plan,target,item,environment)
 
 
 def _register_sources(model,plan,producer,value=None,environment=None):
@@ -122,20 +114,15 @@ def analyze(model, plan, node, environment, *, contribute=None, first_value=None
     try:semantic=semantic or _normalizer(model,plan,environment).comprehension(node)
     except CallBindingError as error:
         raise ClassUnsupported(node,str(error),proof="synchronous comprehension iteration")from None
-    names=set().union(*(_target_names(model,plan,clause.target)for clause in semantic.clauses))
     record=model.comprehensions.get(key)
     if record is None:
         record=Comprehension(semantic)
-        def declare(target):
-            if isinstance(target,ast.Name):
+        for clause in semantic.clauses:
+            for target in lexical_targets(clause.target):
                 name=model.resolved_name(plan,target)
                 binding=model.cell(plan,target)
                 record.targets[id(target)]=binding
                 record.bindings.setdefault(name,binding)
-            elif isinstance(target,ast.Starred):declare(target.value)
-            else:
-                for child in target.elts:declare(child)
-        for clause in semantic.clauses:declare(clause.target)
         model.comprehensions[key]=record
     record.semantic=semantic
     # The first iterable sees the enclosing environment, even when one of its
@@ -148,7 +135,7 @@ def analyze(model, plan, node, environment, *, contribute=None, first_value=None
         # though their argument expressions see comprehension-local bindings.
         inside.enclosing_global_names=getattr(environment,"enclosing_global_names",frozenset(environment))
     inside.update(record.bindings)
-    inside.definite.difference_update(names)
+    inside.definite.difference_update(record.bindings)
     sources=[]
     for index,clause in enumerate(semantic.clauses):
         if index==0:source=first.source;value=first_value
@@ -299,7 +286,7 @@ def _assign(emitter, target, value, bindings):
             values=[Expression(f"{unpack}[{i}].clone()",source.kind.element)for i in range(len(target.elts))]
         else:raise ClassUnsupported(target,"this comprehension unpacking source needs a generic iterator-unpack adapter",types=(("source",source.kind),),proof="ordered comprehension target unpacking")
         return setup+"".join(_assign(emitter,child,item,bindings)for child,item in zip(target.elts,values))
-    raise ClassUnsupported(target)
+    return emitter.assign(target,value)
 
 
 @dataclass(frozen=True)
@@ -322,14 +309,10 @@ def emit(emitter, node, *, collector=None, first=None, wanted=None, owned=False)
     # Generate/capture the first source before installing the target namespace.
     first=prepare_first(emitter,node)if first is None else first
     bindings={}
-    def declare(target):
-        if isinstance(target,ast.Name):
+    for clause in record.semantic.clauses:
+        for target in lexical_targets(clause.target):
             key=emitter.model.resolved_name(emitter.plan,target),emitter.kind(target)
             if key not in bindings:bindings[key]=emitter.fresh()
-        elif isinstance(target,ast.Starred):declare(target.value)
-        else:
-            for child in target.elts:declare(child)
-    for clause in record.semantic.clauses:declare(clause.target)
     lexical_setup,lexical_context=emitter.model.lambda_cells.comprehension_initialize(emitter,node)
     contexts=getattr(emitter,"comprehension_environments",None)
     if contexts is None:contexts={};emitter.comprehension_environments=contexts

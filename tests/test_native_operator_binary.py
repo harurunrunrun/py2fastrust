@@ -23,6 +23,77 @@ CASES={'argument_effects_before_error': 'from operator import add\n'
  'invalid_arity': 'from operator import add\nadd(1)\n',
  'invalid_keywords': 'from operator import mul\nmul(a=1,b=2)\n',
  'invalid_operands': 'from operator import sub\nsub("a",1)\n',
+ 'matrix_slots_and_aliases': """import operator
+from operator import matmul, imatmul
+
+class Matrix:
+    def __init__(self, value):
+        self.value = value
+
+    def __matmul__(self, other):
+        print("ordinary")
+        return Matrix(self.value * other.value)
+
+    def __imatmul__(self, other):
+        print("in-place")
+        self.value *= other.value
+        return self
+
+def apply(operation, first, second):
+    print("apply")
+    return operation(first, second)
+
+first = Matrix(3)
+alias = first
+plain = apply(matmul, first, Matrix(7))
+print(plain.value, first.value, plain is first)
+result = apply(imatmul, first, Matrix(11))
+print(result.value, alias.value, result is alias)
+print(operator.matmul(first, Matrix(2)).value)
+""",
+ 'matrix_reflected_fallback_and_errors': """from operator import matmul, imatmul
+
+class Left:
+    def __matmul__(self, other):
+        print("left")
+        return NotImplemented
+
+    def __imatmul__(self, other):
+        print("in-place")
+        return NotImplemented
+
+class Right:
+    def __rmatmul__(self, other):
+        print("right")
+        return 7
+
+class Child(Left):
+    def __rmatmul__(self, other):
+        print("child")
+        return 11
+
+class Plain:
+    def __matmul__(self, other):
+        return 13
+
+print(matmul(Left(), Right()), matmul(Left(), Child()))
+print(imatmul(Left(), Right()), imatmul(Left(), Child()), imatmul(Plain(), 2))
+try:imatmul(1, [])
+except TypeError as error:print(str(error))
+try:matmul(Left(), 2)
+except TypeError as error:print(str(error))
+try:imatmul(Left(), 2)
+except TypeError as error:print(str(error))
+try:matmul(1)
+except TypeError as error:print(str(error))
+try:imatmul(a=1, b=2)
+except TypeError as error:print(str(error))
+""",
+ 'matrix_builtin_only': """from operator import imatmul, matmul
+for operation in (imatmul, matmul):
+    try:operation(1, [])
+    except TypeError as error:print(str(error))
+""",
  'negative_shift': 'from operator import lshift\nlshift(1,-1)\n',
  'nonclass_member_typequery': 'from operator import mul\nprint(isinstance(1,mul))\n',
  'sequence_add_and_repetition': 'from operator import add,mul\n'
@@ -56,6 +127,11 @@ class OperatorTests(unittest.TestCase):
     def test_division_error(self):self.check('division_error')
 
     def test_invalid_operands(self):self.check('invalid_operands')
+
+    def test_matrix_callables_use_original_slots(self):
+        self.check('matrix_slots_and_aliases')
+        self.check('matrix_reflected_fallback_and_errors')
+        self.check('matrix_builtin_only')
 
     def test_negative_shift(self):self.check('negative_shift')
 

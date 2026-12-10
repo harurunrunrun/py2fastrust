@@ -32,6 +32,9 @@ def analyze(model,plan,node,arguments,keywords,environment,*,factory):
     values,error=bind(arguments,keywords)
     if error:return factory('none')
     source,start=values;registry=model.iterators
+    if start is not None:
+        from .native_index_protocol import guard_unimplemented_source_index
+        guard_unimplemented_source_index(model,node,start,'enumerate() start')
     record=registry._record(plan,node,'enumerate')
     from .native_iterator_hints import ABSENT
     record.hint_protocol=ABSENT

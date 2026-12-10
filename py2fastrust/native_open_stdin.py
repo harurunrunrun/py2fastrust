@@ -7,8 +7,8 @@ buffer; this adapter reads through the shared native input buffer, which is
 exact only when no other standard-input reader exists. It is therefore
 admitted for a single ``open(0)`` evaluated at most once (module level, outside
 loops, functions and comprehensions) in a program without input() or sys.stdin.
-Each raw line read up to "\\n" is split at lone "\\r" characters; the extra
-lines wait in a queue for the next read.
+Reads consume decoded chunks up to either newline character. A CR at the end
+of a chunk reads enough input to distinguish a lone CR from CRLF.
 """
 import ast
 
@@ -37,9 +37,6 @@ def _reason(tree, call):
         return 'open() of paths, other descriptors, or with mode/encoding arguments needs file-system and codec protocols; only open(0) is implemented'
     if len(_opens(tree)) != 1:
         return 'several open() calls would create separate buffered wrappers on standard input; a single open(0) is implemented'
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id == 'input' or isinstance(node, ast.Attribute) and node.attr == 'stdin':
-            return 'open(0) has its own buffer, so mixing it with input() or sys.stdin reads different data than CPython; programs with only open(0) are implemented'
     parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     child, current = call, parents.get(id(call))
     while current is not None:
@@ -62,8 +59,26 @@ def analyze_call(model, node, cell):
     reason = _reason(model.tree, node)
     if reason is not None:
         raise ClassUnsupported(node, reason, proof='standard-input file wrapper ownership')
+    if getattr(model, 'competing_standard_input_reader', False):
+        _mixed_readers(node)
+    model.open_stdin_site = node
     model.native_open_stdin_used = True
     return cell(TAG)
+
+
+def _mixed_readers(node):
+    from .native_classes import ClassUnsupported
+
+    raise ClassUnsupported(node, 'mixing open(0) with input(), sys.stdin or os.read(0, ...) requires independent standard-input buffers',
+                           proof='standard-input file wrapper ownership')
+
+
+def competing_reader(model):
+    """Record the resolved reader identity, regardless of source spelling or order."""
+    opened = getattr(model, 'open_stdin_site', None)
+    if opened is not None:
+        _mixed_readers(opened)
+    model.competing_standard_input_reader = True
 
 
 def analyze_method(model, plan, node, receiver, arguments, keywords):
@@ -112,49 +127,62 @@ def emit_method(emitter, node, receiver, wanted, arguments=()):
 
 
 RUNTIME = r'''
-thread_local!{static CLASS_FILE0_PENDING:RefCell<std::collections::VecDeque<String>>=RefCell::new(std::collections::VecDeque::new());}
-fn class_file0_split(raw:&str)->std::collections::VecDeque<String>{
-    let mut lines=std::collections::VecDeque::new();let mut current=String::new();let mut chars=raw.chars().peekable();
-    while let Some(c)=chars.next(){
-        if c=='\r'{if chars.peek()==Some(&'\n'){chars.next();}current.push('\n');lines.push_back(std::mem::take(&mut current));}
-        else if c=='\n'{current.push('\n');lines.push_back(std::mem::take(&mut current));}
-        else{current.push(c);}
+impl StandardInput {
+    fn read_universal_text(&mut self, limit: Option<usize>, line: bool) -> Result<String, StandardInputError> {
+        let mut output = String::new();
+        if limit.is_none() && !line {
+            self.read_text_into(&mut output, None, false)?;
+            return Ok(if output.contains('\r') { output.replace("\r\n", "\n").replace('\r', "\n") } else { output });
+        }
+        if limit == Some(0) {
+            if line {
+                if self.position == self.decoded.len() { self.fill_text()?; }
+                if !self.eof && &self.decoded[self.position..] == "\r" {
+                    self.fill_text()?;
+                    self.decoded.insert(0, '\r');
+                }
+            }
+            return Ok(output);
+        }
+        let mut remaining = limit.unwrap_or(usize::MAX);
+        while remaining > 0 {
+            if self.position == self.decoded.len() && !self.fill_text()? { break; }
+            let available = &self.decoded[self.position..];
+            let end = if limit.is_none() || available.len() <= remaining { available.len() }
+                      else { available.char_indices().nth(remaining).map_or(available.len(), |(index, _)| index) };
+            let bytes = &available.as_bytes()[..end];
+            let boundary = bytes.iter().position(|&byte| matches!(byte, b'\r' | b'\n'));
+            let stop = boundary.unwrap_or(end);
+            let text = &available[..stop];
+            output.push_str(text);
+            remaining -= if text.is_ascii() { text.len() } else { text.chars().count() };
+            self.position += stop;
+            if boundary.is_some() {
+                let carriage_return = bytes[stop] == b'\r';
+                self.position += 1;
+                if carriage_return {
+                    if self.position == self.decoded.len() { self.fill_text()?; }
+                    if self.decoded.as_bytes().get(self.position) == Some(&b'\n') { self.position += 1; }
+                }
+                output.push('\n');
+                remaining -= 1;
+                if line { break; }
+            }
+        }
+        Ok(output)
     }
-    if !current.is_empty(){lines.push_back(current);}
-    lines
 }
 fn class_file0_readline(scope:&ClassScope)->Result<String,String>{
-    if let Some(line)=CLASS_FILE0_PENDING.with(|pending|pending.borrow_mut().pop_front()){return Ok(line);}
-    let raw=class_read_text(scope,true,false)?;
-    let mut lines=class_file0_split(&raw);
-    let first=lines.pop_front().unwrap_or_default();
-    CLASS_FILE0_PENDING.with(|pending|pending.borrow_mut().extend(lines));
-    Ok(first)
+    class_file0_readline_limited(scope,None)
 }
 fn class_file0_read(scope:&ClassScope)->Result<String,String>{
-    let mut result:String=CLASS_FILE0_PENDING.with(|pending|pending.borrow_mut().drain(..).collect());
-    let raw=class_read_text(scope,false,false)?;
-    for line in class_file0_split(&raw){result.push_str(&line);}
-    Ok(result)
-}
-// TextIOWrapper.read(size)/readline(size) count decoded characters; the unread rest stays pending.
-fn class_file0_take(line:String,limit:usize)->String{
-    match line.char_indices().nth(limit){
-        Some((cut,_))=>{let rest=line[cut..].to_owned();CLASS_FILE0_PENDING.with(|pending|pending.borrow_mut().push_front(rest));line[..cut].to_owned()}
-        None=>line,
-    }
+    class_file0_read_limited(scope,None)
 }
 fn class_file0_readline_limited(scope:&ClassScope,limit:Option<usize>)->Result<String,String>{
-    match limit{None=>class_file0_readline(scope),Some(0)=>Ok(String::new()),Some(limit)=>Ok(class_file0_take(class_file0_readline(scope)?,limit))}
+    scope.io.borrow_mut().input.read_universal_text(limit,true).map_err(StandardInputError::native_message)
 }
 fn class_file0_read_limited(scope:&ClassScope,limit:Option<usize>)->Result<String,String>{
-    let Some(mut remaining)=limit else{return class_file0_read(scope);};
-    let mut result=String::new();
-    while remaining>0{
-        let line=class_file0_readline(scope)?;if line.is_empty(){break;}
-        let part=class_file0_take(line,remaining);remaining-=part.chars().count();result.push_str(&part);
-    }
-    Ok(result)
+    scope.io.borrow_mut().input.read_universal_text(limit,false).map_err(StandardInputError::native_message)
 }
 fn class_file0_readlines(scope:&ClassScope)->Result<Vec<String>,String>{
     let mut lines=Vec::new();

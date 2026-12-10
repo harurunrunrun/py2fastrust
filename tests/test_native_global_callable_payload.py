@@ -55,7 +55,7 @@ PROJECTS={'binding_error_after_argument': {'helpers.py': 'def calc(value):return
                                       'if flag:current=first\n'
                                       'else:current=second\n'
                                       'print(current(7))\n'},
- 'function_metadata_boundary': {'helpers.py': 'def calc(value=3):return value+1\n',
+ 'function_metadata_update': {'helpers.py': 'def calc(value=3):return value+1\n',
                                 'main.py': 'from helpers import calc\n'
                                            'calc.__defaults__=(20,)\n'
                                            'print(calc())\n'},
@@ -208,13 +208,6 @@ class GlobalPayloadProofs(unittest.TestCase):
    # A call-only value may have no private module/environment fields. Its
    # normal exact namespace read still checks existence before arguments.
    self.assertRegex(result.rust_source,r"fn class_global_(?:get|payload)_[^\n]*NameError: name 'later' is not defined")
- def test_observed_mutable_function_metadata_keeps_positioned_diagnostic(self):
-  for mode in ('i64','i128','bigint'):
-   result,baseline,calls=self.compile_pair('function_metadata_boundary',mode)
-   self.assertFalse(result.success)
-   self.assertEqual(result.diagnostics,baseline.diagnostics)
-   self.assertTrue(all(d.code=='E006'and d.line>0 and d.column>0 for d in result.diagnostics))
-
 @unittest.skipUnless(shutil.which('rustc'),'rustc required')
 class GlobalPayloadExecution(unittest.TestCase):
  def exercise(self,name):_modules.NativeLinkedModuleTests.exercise(self,PROJECTS[name])
@@ -227,6 +220,7 @@ class GlobalPayloadExecution(unittest.TestCase):
  def test_lookup_binding_and_body_error_order(self):
   for name in ('deleted_global_before_argument','binding_error_after_argument','keyword_binding_error_after_argument','body_exception_frames'):
    with self.subTest(name=name):self.exercise(name)
+ def test_mutable_function_metadata_updates_imported_callable(self):self.exercise('function_metadata_update')
  def test_actual_failed_module_generations(self):self.exercise('failed_module_generation_aliases')
  def test_other_native_callable_paths_remain_available(self):
   for name in ('plain_import_and_defaults','recursive_callable_declines','local_parameter_not_global','builtin_shadow_fallback'):

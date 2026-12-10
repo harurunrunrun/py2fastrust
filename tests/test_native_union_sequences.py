@@ -338,7 +338,7 @@ class UnionSequenceProofTests(unittest.TestCase):
         from native_boundaries import converted_or_positioned
         # Former boundary now converts and must match CPython.
         converted_or_positioned(self,'class Operate:\n def run(self,a,b):\n  a+=b\n  return a\nprint(Operate().run([1],(2,3)))\n')
-        sources=(('class Index:\n def __index__(self):return 0\nclass Reader:\n def read(self,a,b):return a[b]\nprint(Reader().read([3],Index()))\n', '__index__'),)
+        sources=(('class Index:\n def __index__(self):return 0\nclass Reader:\n def read(self,a,b):return a[b]\nprint(Reader().read((3,),Index()))\n', '__index__'),)
         for source,detail in sources:
             for integer in ("i64","i128","bigint"):
                 with self.subTest(detail=detail,integer=integer),patch("py2fastrust.codegen.generate",side_effect=AssertionError("VM entered")):

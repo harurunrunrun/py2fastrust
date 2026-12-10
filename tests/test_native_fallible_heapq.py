@@ -311,6 +311,13 @@ class Item:
  def __lt__(self,other):return True
 heapq.heapify([(0,Item()),(0,Item())])
 '''
+CASES['nested_container_source_comparison']='''import heapq
+class Item:
+ def __lt__(self,other):
+  print('compare')
+  return True
+heapq.heapify([([Item()],),([Item()],)])
+'''
 
 
 class FallibleHeapExecutionTests(iterator_tests.IteratorExecutionTests):
@@ -325,19 +332,10 @@ for _name in tuple(vars(iterator_tests.IteratorExecutionTests)):
 
 
 class FallibleHeapGuards(unittest.TestCase):
- def test_unsupported_live_nested_source_and_float_identity_are_explicit(self):
-  sources=['''import heapq
-class Item:
- def __lt__(self,other):return True
-heapq.heapify([([Item()],),([Item()],)])
-''']
+ def test_float_identity_is_explicit(self):
   # Former boundary: NaN tuple keys now convert and must match CPython.
   from native_boundaries import converted_or_positioned
   converted_or_positioned(self,"import heapq\nheapq.heapify([(0,float('nan')),(0,float('nan'))])\n")
-  for source in sources:
-   result=transpile(source,TranspileOptions(license='none'))
-   self.assertFalse(result.success)
-   self.assertTrue(any('comparison'in diagnostic.message or'identity'in diagnostic.message for diagnostic in result.diagnostics),result.diagnostics)
 
  def test_total_primitive_path_keeps_its_existing_helpers(self):
   for values in ['[3,1,2]','[(3,4),(1,2)]','[3.0,1.0,2.0]']:

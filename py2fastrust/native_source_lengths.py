@@ -43,7 +43,7 @@ def sites(model):
     return model.source_length_sites
 
 
-def analyze_slot(model,plan,node,value,environment,slot,identity=None):
+def analyze_slot(model,plan,node,value,environment,slot,identity=None,*,arguments=()):
     from .native_classes import shape,ClassUnsupported
     from .native_guard_flow import AnalysisPending
     from .native_aot_callables import analyze_values
@@ -57,8 +57,9 @@ def analyze_slot(model,plan,node,value,environment,slot,identity=None):
         return site
     namespace=model.class_namespaces
     namespace.observe_method(selected,node)
+    positional=[value,*arguments]
     callback=analyze_values(model.callable_cells,plan,node,namespace.field(selected,node),
-        CallArguments((Argument(node),),()),[value],[],environment,
+        CallArguments(tuple(Argument(node)for _ in positional),()),positional,[],environment,
         identity=('source_special_protocol',slot,kind,identity))
     site=ProtocolSite(selected,callback,slot)
     sites(model)[plan.index,id(node),kind,slot,identity]=site
@@ -69,7 +70,7 @@ def analyze_slot(model,plan,node,value,environment,slot,identity=None):
     return site
 
 
-def emit_slot(emitter,node,value,site):
+def emit_slot(emitter,node,value,site,*,arguments=()):
     from .native_classes import Expression,shape
     from .native_module_linking import ClassReferenceType
     from .native_class_binding_contexts import CapturedClassContext
@@ -78,11 +79,11 @@ def emit_slot(emitter,node,value,site):
     # selection. Clone its existing shared handle, never replay its producer.
     setup,owner=emitter.capture(Expression('('+value.code+').clone()',value.kind));reference=emitter.fresh()
     setup+='let '+reference+'={'+owner.code+'.borrow().class_definition.clone()};'
-    context=Expression(reference,ClassReferenceType(site.member.owner.index))
+    context=Expression(reference,ClassReferenceType(emitter.model.classes[value.kind.name].index))
     function=emitter.model.class_namespaces.emit_get(emitter,node,context,site.member)
     before,function=emitter.capture(function);setup+=before
     wanted=shape(site.callback.result)or'int'
-    result=emit_values(emitter,node,site.callback,function,[owner],[],wanted,
+    result=emit_values(emitter,node,site.callback,function,[owner,*arguments],[],wanted,
         captured_class_context=CapturedClassContext(site.member,context))
     before,result=emitter.capture(result)
     return setup+before,result
@@ -168,18 +169,33 @@ def emit_length(emitter,node,value,*,identity=None):
 
 def analyze_hint(model,plan,node,value,environment,consumer):
     """List construction consults the original owner's length after iter()."""
+    from .native_classes import ClassUnsupported, InstanceType, shape
+    from .native_iterator_hints import analyze_source_hint
+    from .native_types import alternatives
+
+    for kind in alternatives(shape(value)):
+        record = getattr(kind, 'record', None)
+        owner = record.instance_kind if getattr(record, 'operation', None) == 'source_next' else kind
+        if isinstance(owner, InstanceType) and member(model, owner, ('__length_hint__',), node) is not None:
+            name = consumer[0] if isinstance(consumer, tuple) else consumer
+            raise ClassUnsupported(node, name + ' needs the original iterable __length_hint__ callback and fallback protocol; this materializer has no callback adapter',
+                                   types=(('iterable', kind),), proof='ordered original-iterable length hint')
+    if analyze_source_hint(model,plan,node,value,environment,consumer):
+        return None
     return analyze_length(model,plan,node,value,environment,identity=('length_hint',consumer))
 
 
-def emit_hint(emitter,node,value,consumer):
+def emit_hint(emitter,node,value,consumer,*,identity=None,measure=None):
     from .native_classes import InstanceType,Expression
     from .native_types import alternatives
     from .native_unions import project
     if not any(isinstance(kind,InstanceType)for kind in alternatives(value.kind)):return None
     model=emitter.model
+    key=('length_hint',consumer)if identity is None else identity
     def leaf(kind,code):
-        size=emit_length_size(emitter,node,Expression('('+code+').clone()',kind),identity=('length_hint',consumer))
+        size=emit_length_size(emitter,node,Expression('('+code+').clone()',kind),identity=key)
         if size is None:return '8_usize'
+        if measure is not None:size=measure(size)
         from .native_class_calls import entry_result
         body='Ok::<usize,NativeError>('+size+')'
         call=('(||->ClassResult<usize>{'+body+'})()'if entry_result(model,emitter.plan)else'(async{'+body+'}).await')
@@ -195,8 +211,8 @@ def emit_hint(emitter,node,value,consumer):
     return project(value.kind,value.code,leaf)
 
 
-def emit_optional_length(emitter,node,value,*,identity):
-    """``try: len(value) except (TypeError, AttributeError)`` as Option<usize> for one source instance."""
+def emit_optional_length(emitter,node,value,*,identity,suppressed=('TypeError','AttributeError')):
+    """Read a source length and treat the selected exceptions as a missing size."""
     size=emit_length_size(emitter,node,value,identity=identity)
     if size is None:return 'None::<usize>'
     model=emitter.model
@@ -204,7 +220,7 @@ def emit_optional_length(emitter,node,value,*,identity):
     body='Ok::<usize,NativeError>('+size+')'
     call=('(||->ClassResult<usize>{'+body+'})()'if entry_result(model,emitter.plan)else'(async{'+body+'}).await')
     typed=model.exceptions.used
-    suppress=_suppressed(model,('TypeError','AttributeError'))
+    suppress=_suppressed(model,suppressed)
     frame='('+str(node.lineno)+','+emitter.location_code()+')'
     clean='if error.frames.last()==Some(&'+frame+'){error.frames.pop();}'
     if typed:clean+='class_exception_sync(&error);'

@@ -31,6 +31,20 @@ class NativeCapturedPowTests(unittest.TestCase):
     def test_negative_two_argument_alias(self):
         self.exercise({'main.py': 'from builtins import pow as power\nprint(power(2,-3))\n'})
 
+    def test_fixed_tuple_expansion_preserves_types_and_argument_order(self):
+        self.exercise({'main.py': '''def mark(value):
+    print('arg', value)
+    return value
+power = pow
+operands = (mark(3), mark(2))
+print(power(*operands), pow(*(3, 2, 5)))
+print(power(*(mark(2), mark(3)), mod=mark(5)))
+try:
+    power(*(mark(2),), base=mark(4))
+except TypeError as error:
+    print(str(error))
+'''})
+
     def test_binary64_base_with_an_integral_exponent(self):
         self.exercise({'main.py': 'from builtins import pow as power\nprint(power(2.0,3))\n'})
 

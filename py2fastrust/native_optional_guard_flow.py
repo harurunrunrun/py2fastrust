@@ -4,7 +4,7 @@ import ast
 
 def branches(model,plan,test,environment):
     from .native_classes import Cell,Environment,shape
-    from .native_guard_flow import descendant_readonly,AnalysisPending
+    from .native_guard_flow import refinable_binding,AnalysisPending
     from .native_union_sequences import branches as alternatives
     inverted=False;operand=test
     while isinstance(operand,ast.UnaryOp)and isinstance(operand.op,ast.Not):
@@ -25,11 +25,8 @@ def branches(model,plan,test,environment):
         if not isinstance(subject.target,ast.Name):return None
         subject=subject.target
     binding=model.namespace.owners.get(model.unit.ordinal(subject))if model.unit is not None else None
-    scope=model.lexical.scope(plan)
-    if binding is None or binding.owner!=scope or model.module_owner(scope):return None
     name=model.resolved_name(plan,subject)
-    captured=model.lexical.environments.get(scope)
-    if captured is not None and name in captured.fields and not descendant_readonly(model,scope,name):return None
+    if not refinable_binding(model, plan, binding, name):return None
     if name not in environment or name not in environment.definite:return None
     observed=model.records.get((plan.index,id(observer)))
     value=environment[name]

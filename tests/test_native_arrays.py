@@ -208,12 +208,47 @@ class ArrayExecutionTests(iterator_tests.IteratorExecutionTests):
 for _name in tuple(vars(iterator_tests.IteratorExecutionTests)):
  if _name.startswith('test_'):setattr(ArrayExecutionTests,_name,None)
 
+
+class ArrayTypecodeBindingTests(unittest.TestCase):
+ cases = {
+  'same_text_at_all_stores': '''from array import array
+code = 'h'
+print(array(code, [1]))
+def build(flag):
+ if flag:
+  code = 'H'
+ else:
+  code = 'H'
+ return array(code, [65535])
+print(build(True), build(False))
+''',
+  'invalid_code_keeps_argument_effects': '''from array import array
+code = 'xx'
+def initializer():
+ print('evaluated')
+ return [1]
+print(array(code, initializer()))
+''',
+ }
+ check = iterator_tests.IteratorExecutionTests.check
+
+ def test_single_text_value(self):
+  for name in self.cases:
+   with self.subTest(name=name):self.check(name)
+
+ def test_varying_typecode_stays_positioned(self):
+  result = transpile("from array import array\n"
+                     "code = 'h' if input() else 'H'\n"
+                     "print(array(code, [1]))\n")
+  self.assertFalse(result.success)
+  self.assertEqual(result.diagnostics[0].line, 3)
+  self.assertIn('array typecode', result.diagnostics[0].message)
+
 class ArrayGuards(unittest.TestCase):
  def test_unimplemented_array_apis_are_explicit(self):
   # array('I').tounicode() now converts (ValueError at run time; see test_native_unicode_arrays).
   cases=(("from array import array\nprint(array('u','abc'))\n",'deprecated'),
          ("from array import array\ncode=input()\nprint(array(code))\n",'typecode'),
-         ("from array import array\nrow=array('I',[1])\nrow[:]=array('I',[2])\n",'slice assignment'),
          ("from array import array\nrows=[array('I',[1]),array('H',[1])]\nfor row in rows:del row[0]\n",'deletion'),
          ("from array import array\nrows=[array('I'),array('H')]\nfor row in rows:print(array('I')+row)\n",'alternatives'))
   for source,fragment in cases:

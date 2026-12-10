@@ -44,20 +44,26 @@ def binding_error(identity,arguments):
     if name=='isinstance':
         if keywords:return 'TypeError: isinstance() takes no keyword arguments'
         if count!=2:return f'TypeError: isinstance expected 2 arguments, got {count}'
+    if name == 'reversed':
+        if keywords:
+            return 'TypeError: reversed() takes no keyword arguments'
+        if count != 1:
+            return f'TypeError: reversed expected 1 argument, got {count}'
     if name=="enumerate":
         from .native_enumerate import bind
         return bind([None]*count,[(item.name,None)for item in keywords])[1]
     if name=="globals"and(count or keywords):return f"TypeError: globals() takes no arguments ({count+len(keywords)} given)"
+    if name=="locals":
+        if keywords:return 'TypeError: locals() takes no keyword arguments'
+        if count:return f'TypeError: locals() takes no arguments ({count} given)'
     if name=="print":
         unknown=next((item.name for item in keywords if item.name not in {"sep","end","file","flush"}),None)
         return f"TypeError: print() got an unexpected keyword argument {unknown!r}"if unknown else None
-    if name=="map":
-        if count<2:return "TypeError: map() must have at least two arguments."
-        unknown=next((item.name for item in keywords if item.name!="strict"),None)
-        if unknown is not None:return f"TypeError: map() got an unexpected keyword argument {unknown!r}"
-    if name=="zip":
-        unknown=next((item.name for item in keywords if item.name!="strict"),None)
-        if unknown is not None:return f"TypeError: zip() got an unexpected keyword argument {unknown!r}"
+    if name in {"map","zip"}:
+        if len(keywords)>1:return f"TypeError: {name}() takes at most 1 keyword argument ({len(keywords)} given)"
+        if keywords and keywords[0].name!="strict":
+            return f"TypeError: {name}() got an unexpected keyword argument {keywords[0].name!r}"
+        if name=="map"and count<2:return "TypeError: map() must have at least two arguments."
     if name in {"filter","iter","next","any","all"}:
         if keywords:return f"TypeError: {name}() takes no keyword arguments"
         if name=="filter"and count!=2:return f"TypeError: filter expected 2 arguments, got {count}"

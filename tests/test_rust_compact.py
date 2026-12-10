@@ -136,6 +136,38 @@ class RustCompactTests(unittest.TestCase):
                         self.assertEqual((actual.returncode, actual.stdout), (expected.returncode, expected.stdout))
 
     @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
+    def test_nested_tuple_ordering_builds_without_warnings(self):
+        source = 'score = float("nan")\nprint(((score, 0), 0) < ((score, 1), 1))\n'
+        expected = subprocess.check_output([sys.executable, '-c', source], text=True)
+        with tempfile.TemporaryDirectory(prefix='pytors-tuple-braces-') as folder:
+            for flag in (False, True):
+                with self.subTest(compact=flag):
+                    result = transpile(source, TranspileOptions(compact=flag))
+                    self.assertTrue(result.success, result.diagnostics)
+                    built, actual = _run(result.rust_source, '', folder, f'tuple_{int(flag)}')
+                    self.assertEqual(built.returncode, 0, built.stderr)
+                    self.assertEqual(built.stderr, '')
+                    self.assertEqual(actual.returncode, 0, actual.stderr)
+                    self.assertEqual(actual.stdout, expected)
+
+    @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
+    def test_discarded_text_read_builds_without_warnings(self):
+        source = 'import sys\ntry:\n    sys.stdin.readline()\nexcept ValueError:\n    pass\n'
+        cases = ((source, ''), (source + 'print(sys.stdin.readline().strip())\n', 'header\nkept\n'))
+        with tempfile.TemporaryDirectory(prefix='pytors-discarded-read-') as folder:
+            for index, (program, stdin) in enumerate(cases):
+                expected = subprocess.run([sys.executable, '-c', program], input=stdin, capture_output=True, text=True, timeout=60)
+                for flag in (False, True):
+                    with self.subTest(index=index, compact=flag):
+                        result = transpile(program, TranspileOptions(compact=flag))
+                        self.assertTrue(result.success, result.diagnostics)
+                        built, actual = _run(result.rust_source, stdin, folder, f'discard_{index}_{int(flag)}')
+                        self.assertEqual(built.returncode, 0, built.stderr)
+                        self.assertEqual(built.stderr, '')
+                        self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
+                                         (expected.returncode, expected.stdout, expected.stderr))
+
+    @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
     def test_uncaught_errors_keep_their_class_when_messages_are_unobserved(self):
         source = 'n = int(input())\nprint(n)\nprint([1, 2][n])\n'
         with tempfile.TemporaryDirectory(prefix='pytors-compact-error-') as folder:

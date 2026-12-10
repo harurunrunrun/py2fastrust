@@ -8,6 +8,7 @@ instead of a key-function list, or AttributeError for an upstream method). Such
 uses are positioned conversion errors instead.
 """
 INDEPENDENT_PACKAGES = frozenset({'sortedcontainers'})
+BUILTIN_BASES = {('sortedcontainers', 'SortedDict'): 'dict'}
 
 
 def independent(model, module_name):
@@ -18,6 +19,16 @@ def independent(model, module_name):
             and module_name.split('.')[0] in INDEPENDENT_PACKAGES)
 
 
+def has_builtin_base(model, owner, name):
+    """Upstream ancestry of a bundled class backed by composition."""
+    while owner is not None:
+        module = getattr(owner, 'module_name', None)
+        if BUILTIN_BASES.get((module, owner.node.name)) == name and independent(model, module):
+            return True
+        owner = getattr(owner, 'base', None)
+    return False
+
+
 def check_binding(model, plan, node, error):
     """A call of independent vendored code that Python would reject at binding time."""
     if independent(model, getattr(plan, 'module_name', None)):
@@ -25,6 +36,41 @@ def check_binding(model, plan, node, error):
         raise ClassUnsupported(node, 'this call uses arguments that the bundled ' + plan.module_name.split('.')[0]
                                + ' implementation does not accept (' + str(error) + '); that part of the upstream API is not implemented',
                                proof='implemented vendored API surface')
+
+
+def check_values(model, plan, node, bound):
+    """Verify operand protocols of the supported independent view operations."""
+    owner = getattr(plan, 'owner', None)
+    slot = getattr(plan.node, 'name', None)
+    if (not model.final or owner is None or slot not in {'__and__', '__rand__'}
+            or owner.node.name not in {'SortedKeysView', 'SortedItemsView'}
+            or not independent(model, getattr(owner, 'module_name', None))):
+        return
+    from .native_classes import ClassUnsupported, domain, shape
+    from .native_instance_calls import defines_slot
+    from .native_mapping_views import view_kind
+    from .native_types import alternatives
+    import ast
+
+    operand = bound.get('other')
+    if operand is None:
+        return
+    kind = shape(operand)
+    parts = alternatives(kind)
+    if (slot == '__rand__' and isinstance(node, (ast.BinOp, ast.AugAssign))
+            and any(view_kind(part) and part.record.mode in {'keys', 'items'} for part in parts)):
+        raise ClassUnsupported(node, 'builtin dict keys/items views on the left need their own intersection operator before a SortedDict reflected method',
+                               types=(('operand', kind),), proof='builtin dictionary view operator precedence')
+    # The source definitions return NotImplemented for the supported
+    # non-iterable scalars. Other objects need the upstream Iterable test.
+    iterable_or_scalar = {'list', 'tuple', 'tuple_sequence', 'range', 'str', 'bytes',
+                          'bytearray', 'array', 'dict', 'set', 'dict_view', 'iterator',
+                          'generator', 'deque', 'enumerate', 'none', 'int', 'bool',
+                          'int_bool', 'float', 'complex'}
+    if not all(domain(part) in iterable_or_scalar or defines_slot(model, part, '__iter__')
+               for part in parts):
+        raise ClassUnsupported(node, 'SortedDict view intersection needs a proved iterable operand; a sequence-only source or dynamic Iterable registration requires its protocol adapter',
+                               types=(('operand', kind),), proof='sorted dictionary view Iterable protocol')
 
 
 def _instance_names(owner):

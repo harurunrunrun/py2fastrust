@@ -426,8 +426,9 @@ CI targets Rust 1.85 and stable.
 
 `check_standalone.py` converts one submission in every integer mode, builds
 debug and optimized executables, and runs them without Python on PATH; the
-output must equal CPython's. Its `--wheel` and `--output` options check a
-packaged compiler and retain the generated sources, binaries and report.
+output must equal CPython's. Use `--wheel` to check a packaged compiler and
+`--output` to retain the generated sources and the report, which includes
+executable sizes and hashes.
 
 ## Licenses and generated headers
 

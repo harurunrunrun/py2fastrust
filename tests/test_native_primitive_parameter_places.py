@@ -246,7 +246,10 @@ class PrimitiveParameterProofs(unittest.TestCase):
   result,baseline,observed=self.checked('namespace_globals')
   self.assertEqual(result.rust_source,baseline.rust_source)
   self.assertTrue(all(not emitter.primitive_parameters for emitter,_ in observed))
-  for project in ('mutation_except_target','observer_locals','observer_frame','match_mapping_rest','definition_parameter_shadow'):
+  result,baseline,observed=self.checked('observer_locals')
+  self.assertEqual(result.rust_source,baseline.rust_source)
+  self.assertTrue(all(not emitter.primitive_parameters for emitter,_ in observed))
+  for project in ('mutation_except_target','observer_frame','match_mapping_rest','definition_parameter_shadow'):
    result,baseline,_=inspect(project)
    self.assertFalse(result.success);self.assertEqual(result.diagnostics,baseline.diagnostics)
    self.assertTrue(all(item.code=='E006'and item.line>0 for item in result.diagnostics))
@@ -270,6 +273,7 @@ class PrimitiveParameterProofs(unittest.TestCase):
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class PrimitiveParameterExecution(unittest.TestCase):
  def exercise(self,name):execution.NativeLinkedModuleTests.exercise(self,PROJECTS[name])
+ def test_locals_observer_preserves_parameter(self):self.exercise('observer_locals')
  def test_actual_copy_primitives_and_default_argument_effects(self):
   for project in ('copy_method_defaults_keywords','copy_argument_effects_and_definition_defaults'):
    with self.subTest(project=project):self.exercise(project)

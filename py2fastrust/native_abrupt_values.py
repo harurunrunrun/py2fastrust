@@ -59,10 +59,18 @@ def emit_tuple(emitter,node,wanted):
 
 
 def emit_statement(emitter,node):
-    if not isinstance(node,(ast.Assign,ast.AnnAssign))or node.value is None:return None
-    value=emitter.model.records.get((emitter.plan.index,id(node.value)))
+    if isinstance(node, ast.AugAssign):
+        # An abrupt target read never reaches the right operand or a store.
+        # Emit that original read before selecting a writable place.
+        operand = node.target
+        value = emitter.model.augmented.get((emitter.plan.index, id(node)))
+    elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+        operand = node.value
+        value = emitter.model.records.get((emitter.plan.index, id(operand)))
+    else:
+        return None
     if value is None or not empty(value):return None
-    return emitter.expression(node.value).code+';'
+    return emitter.expression(operand).code+';'
 
 
 def subscript_operand(model,plan,node,value,position):

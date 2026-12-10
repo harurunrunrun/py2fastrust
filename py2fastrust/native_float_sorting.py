@@ -57,14 +57,20 @@ def emit(emitter,node,values,key_kind,reverse,*,decorated):
     if not floating(key_kind):return None
     from .native_classes import Expression,ClassUnsupported
     from .native_float_identity import builtin_container
-    from .native_class_calls import entry_result
     if not builtin_container(key_kind):
         raise ClassUnsupported(node,'floating sorting keys require the registered builtin numeric/list/tuple less-than and identity protocols; this nominal or custom key protocol has no native adapter',types=(('key',key_kind),),proof='typed floating sorting comparison')
-    first,second,order,error=(emitter.fresh()for _ in range(4))
     suffix='.0'if decorated else''
-    left=Expression(values+'['+first+']'+suffix,key_kind,owned=False)
-    right=Expression(values+'['+second+']'+suffix,key_kind,owned=False)
-    less=emitter.comparison(ast.Lt(),left,right,node)
+    def compare(first,second):
+        left=Expression(values+'['+first+']'+suffix,key_kind,owned=False)
+        right=Expression(values+'['+second+']'+suffix,key_kind,owned=False)
+        return emitter.comparison(ast.Lt(),left,right,node)
+    return sort_indices(emitter,node,values,reverse,compare)
+
+
+def sort_indices(emitter,node,values,reverse,compare):
+    from .native_class_calls import entry_result
+    first,second,order,error=(emitter.fresh()for _ in range(4))
+    less=compare(first,second)
     asynchronous=not entry_result(emitter.model,emitter.plan)
     modes=getattr(emitter.model,'cmp_sort_modes',None)
     if modes is None:modes=set();emitter.model.cmp_sort_modes=modes

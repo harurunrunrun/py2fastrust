@@ -3,9 +3,12 @@
 
 FIXED_RANGE_LEN = r'''fn class_random_range_len(range:&ClassRange)->Result<usize,String>{
  let (start,stop,step)=(range.start as i128,range.stop as i128,range.step as i128);
- let count=if step>0&&start<stop{(stop-start+step-1)/step}else if step<0&&start>stop{(start-stop-step-1)/(-step)}else{0};
+ let distance=if step>0&&start<stop{(stop as u128).wrapping_sub(start as u128)}
+              else if step<0&&start>stop{(start as u128).wrapping_sub(stop as u128)}
+              else{return Ok(0);};
+ let count=1+(distance-1)/step.unsigned_abs();
  // len(population) raises when the length does not fit a Py_ssize_t.
- if count>isize::MAX as i128{return Err("OverflowError: Python int too large to convert to C ssize_t".to_owned());}
+ if count>isize::MAX as u128{return Err("OverflowError: Python int too large to convert to C ssize_t".to_owned());}
  Ok(count as usize)
 }'''
 
@@ -24,6 +27,8 @@ BIG_RANGE_LEN = r'''fn class_random_range_len(range:&ClassRange)->Result<usize,S
 
 def runtime(model):
     if not getattr(model,'native_random_required',False):return ''
+    from .native_random_counts import RUST as SAMPLE_COUNTS
+    sample_counts=SAMPLE_COUNTS if getattr(model,'native_random_counts_required',False) else ''
     from_native='value.clone()'if model.integer=='bigint'else'Int::exact_small(*value as i128)'
     to_native='value'if model.integer=='bigint'else'value.normalized().to_i128().expect("normalized random integer")as NativeInt'
     return (r'''
@@ -295,4 +300,4 @@ fn class_random_shuffle_immutable(stream:&ClassRandomStream,length:usize,name:&s
 fn class_random_shuffle<T>(stream:&ClassRandomStream,values:&mut[T])->Result<(),String>{
  class_random_with_stream(stream,|state|{for index in(1..values.len()).rev(){let limit=Int::exact_small((index+1)as i128);let selected=state.below(&limit)?.to_usize().ok_or_else(||"RuntimeError: random index escaped its exact range".to_owned())?;values.swap(index,selected);}Ok(())})
 }
-''').replace('__FROM_NATIVE__',from_native).replace('__TO_NATIVE__',to_native)
+''').replace('__FROM_NATIVE__',from_native).replace('__TO_NATIVE__',to_native)+sample_counts

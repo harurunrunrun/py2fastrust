@@ -91,6 +91,10 @@ class Generators:
                 raise AnalysisPending()
             if receiver is not None and shape(receiver)is not None:
                 def accepted(kind):
+                    from .native_types import list_type
+                    if (list_type(kind) and parent.func.attr == 'extend' and position == 0
+                            and len(parent.args) == 1 and not parent.keywords):
+                        return True
                     adapters=(*self.model.callable_cells.member_adapters.values(),*self.model.callable_cells.method_adapters)
                     for adapter in adapters:
                         if keyword is not None:

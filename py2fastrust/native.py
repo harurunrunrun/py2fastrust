@@ -309,6 +309,13 @@ _HELPERS+=_MODULAR_POWER_HELPERS
 
 
 _OUTPUT_HELPERS = r'''
+#[inline]
+fn native_stdout_line_buffered()->bool {
+    use std::io::IsTerminal;
+    static TERMINAL:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+    *TERMINAL.get_or_init(||std::io::stdout().is_terminal())
+}
+
 fn native_flush_output(output:&mut String)->Result<(),String> {
     use std::io::Write;
     let mut stdout=std::io::stdout().lock();
@@ -316,22 +323,19 @@ fn native_flush_output(output:&mut String)->Result<(),String> {
     output.clear();
     stdout.flush().map_err(|error|format!("OSError: {error}"))
 }
-// input() flushes stdout first. That flush is only observable by a process
-// that reads our output while it supplies stdin, which a regular-file stdin
-// excludes; a terminal stdout keeps CPython's visible interleaving.
-fn native_input_needs_flush()->bool {
-    use std::io::IsTerminal;
-    use std::sync::atomic::{AtomicU8,Ordering};
-    static STATE:AtomicU8=AtomicU8::new(0);
-    match STATE.load(Ordering::Relaxed){
-        1=>false,
-        2=>true,
-        _=>{
-            let regular=std::fs::metadata("/dev/stdin").map(|metadata|metadata.is_file()).unwrap_or(false);
-            let flush=!regular||std::io::stdout().is_terminal();
-            STATE.store(if flush{2}else{1},Ordering::Relaxed);
-            flush
-        }
+
+#[inline]
+fn native_flush_terminal_output(output:&mut String)->Result<(),String> {
+    if native_stdout_line_buffered(){native_flush_output(output)}else{Ok(())}
+}
+
+#[inline]
+fn native_write_output(output:&mut String,text:&str)->Result<(),String> {
+    output.push_str(text);
+    if native_stdout_line_buffered()&&text.as_bytes().iter().any(|&byte|matches!(byte,b'\n'|b'\r')) {
+        native_flush_output(output)
+    } else {
+        Ok(())
     }
 }
 '''
@@ -342,7 +346,7 @@ struct NativeInput { reader: StandardInput, line: String }
 impl NativeInput {
     fn new() -> Self {Self {reader:StandardInput::new(),line:String::new()}}
     fn line(&mut self,output:&mut String)->Result<&str,String> {
-        if !output.is_empty()&&native_input_needs_flush(){native_flush_output(output)?;}
+        if !output.is_empty(){native_flush_output(output)?;}
         self.reader.read_text_into(&mut self.line,None,true).map_err(StandardInputError::native_message)?;
         if self.line.is_empty(){return Err("EOFError: EOF when reading a line".into());}
         if self.line.ends_with('\n'){self.line.pop();}
@@ -1759,7 +1763,7 @@ class _Generator:
             assigned=self.coerce(value,value.kind) if reference_cloneable(value.kind) and not value.owned else value.code
             lines = [f"let {name} = {assigned};"]
             for index,target in enumerate(node.targets):
-                item=self.coerce(_Expression(name,value.kind),value.kind) if index+1<len(node.targets) else name
+                item=self.coerce(_Expression(name,value.kind,owned=False),value.kind) if index+1<len(node.targets) else name
                 lines.append(f"{self.bind(target.id, value, environment)} = {item};")
             return "\n".join(lines), environment
         if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Subscript):
@@ -1807,6 +1811,10 @@ class _Generator:
         if isinstance(node, ast.If):
             if self.function is None and self.functions and "__name__" not in environment and _main_guard(node):
                 return self.statements(node.body, environment)
+            from .native_guard_flow import literal_if_truth
+            known = literal_if_truth(node.test)
+            if known is not None:
+                return self.statements(node.body if known else node.orelse, environment)
             test = self.condition(node.test, environment)
             yes, yes_environment = self.statements(node.body, environment)
             no, no_environment = self.statements(node.orelse, environment)
@@ -1993,6 +2001,7 @@ class _Generator:
                     return f"let _ = {expression.code};", environment
                 raise _Unsupported
             if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "print":
+                from .native_stdout import append as write_stdout
                 separator, end = " ", "\n"
                 flush = False
                 seen = set()
@@ -2023,21 +2032,23 @@ class _Generator:
                         item = self.temporary() if star else name
                         if star:
                             lines.append(f"for {item} in {name}.iter() {{")
-                        lines.append(f"if !{first} {{ native_output.push_str({_string(separator)}); }}")
+                        lines.append(f"if !{first} {{" + write_stdout(self, node, _string(separator), literal=separator) + "}")
                         lines.append(f"{first} = false;")
                         formatted = item if value.kind != "bool" else f'(if {item} {{ "True" }} else {{ "False" }})'
-                        lines.append(f'write!(&mut native_output, "{{}}", {formatted}).unwrap();')
+                        if value.kind == 'str':lines.append(write_stdout(self, node, f'&({item})'))
+                        else:lines.append(f'write!(&mut native_output, "{{}}", {formatted}).unwrap();')
                         if star:
                             lines.append("}")
-                    lines.append(f"native_output.push_str({_string(end)});")
+                    lines.append(write_stdout(self, node, _string(end), literal=end))
                     if flush: lines.append(self.at("native_flush_output(&mut native_output)", node) + ";")
                     return "\n".join(lines), environment
                 for index, (name, value) in enumerate(zip(names, values)):
                     if index:
-                        lines.append(f"native_output.push_str({_string(separator)});")
+                        lines.append(write_stdout(self, node, _string(separator), literal=separator))
                     formatted = name if value.kind != "bool" else f'(if {name} {{ "True" }} else {{ "False" }})'
-                    lines.append(f'write!(&mut native_output, "{{}}", {formatted}).unwrap();')
-                lines.append(f"native_output.push_str({_string(end)});")
+                    if value.kind == 'str':lines.append(write_stdout(self, node, f'&({name})'))
+                    else:lines.append(f'write!(&mut native_output, "{{}}", {formatted}).unwrap();')
+                lines.append(write_stdout(self, node, _string(end), literal=end))
                 if flush: lines.append(self.at("native_flush_output(&mut native_output)", node) + ";")
                 return "\n".join(lines), environment
             expression = self.expression(call, environment)

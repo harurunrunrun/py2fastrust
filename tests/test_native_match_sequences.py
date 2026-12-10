@@ -5,7 +5,115 @@ from py2fastrust import TranspileOptions, transpile
 from test_native_exception_handlers import compare
 
 
+MATCH_MUTATIONS = '''class Ref:
+    def __init__(self, items):
+        self.items = items
+
+    @property
+    def tag(self):
+        self.items[1] = 9
+        return 1
+
+    @property
+    def trim(self):
+        self.items.pop()
+        return 1
+
+    @property
+    def keep_first(self):
+        self.items.pop()
+        self.items.pop()
+        return 1
+
+    @property
+    def clear(self):
+        self.items.clear()
+        return 1
+
+items = [1, 2]
+ref = Ref(items)
+match items:
+    case [ref.tag, captured]:
+        print(captured, items)
+
+items = [1, 2]
+ref = Ref(items)
+match items:
+    case [ref.tag, 2]:
+        print("matched before mutation")
+    case _:
+        print("missed")
+
+items = [1, 2, 3, 4]
+ref = Ref(items)
+match items:
+    case [ref.trim, *middle, last]:
+        print(middle, last, items)
+
+items = [1, 2, 3, 4]
+ref = Ref(items)
+match items:
+    case [ref.trim, *_, last]:
+        print(last, items)
+
+items = [1, 2, 3]
+ref = Ref(items)
+match items:
+    case [ref.keep_first, *_, second, last]:
+        print(second, last, items)
+
+items = [1, 2]
+ref = Ref(items)
+try:
+    match items:
+        case [ref.clear, *_, last]:
+            print(last)
+except IndexError:
+    print("item disappeared")
+
+items = [1, 2]
+ref = Ref(items)
+match items:
+    case [ref.tag, 3] | [ref.tag, 9]:
+        print("retried with current items")
+
+items = [1, 2]
+ref = Ref(items)
+match items:
+    case [first, second] if ref.tag == 3:
+        print("missed guard")
+    case _:
+        print(first, second, items)
+'''
+
+
+NESTED_MUTATIONS = '''class Ref:
+    def __init__(self, rows, second):
+        self.rows = rows
+        self.second = second
+
+    @property
+    def tag(self):
+        self.rows[1] = [8, 9]
+        self.second[0] = 7
+        return [1, 2]
+
+second = [3, 4]
+rows = [[1, 2], second]
+ref = Ref(rows, second)
+match rows:
+    case [ref.tag, [first, last] as saved]:
+        print(first, last, saved is second, rows[1] is saved)
+'''
+
+
 class NativeMatchSequenceTests(unittest.TestCase):
+    def test_callbacks_do_not_change_unpacked_items(self):
+        compare(self, MATCH_MUTATIONS, '')
+
+    def test_nested_unpack_uses_current_contents_of_captured_reference(self):
+        compare(self, NESTED_MUTATIONS, '')
+
     def test_command_words_with_stars_guards_and_alternatives(self):
         compare(self, '''def run(line):
     match line.split():

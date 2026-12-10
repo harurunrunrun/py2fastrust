@@ -138,7 +138,7 @@ class Namespace:
         joined=self.model.join(before,possible,node)
         self.model.replace_environment(before,joined)
 
-    def join_values(self,left,right,node,name,role="join"):
+    def join_values(self,left,right,node,name,role="join",*,context=None):
         from .native_classes import Cell,shape
         if left.root()is right.root():return left
         if not(self.is_flow(left)or self.is_flow(right)):
@@ -148,7 +148,7 @@ class Namespace:
             a,b=shape(left),shape(right)
             if not(isinstance(a,ListType)and isinstance(b,ListType)
                     and complete(a)and complete(b)and a!=b):return None
-        result=self.join_cells.setdefault((id(node),name,role),Cell())
+        result=self.join_cells.setdefault((context,id(node),name,role),Cell())
         self.contribute(result,left,node,force=True)
         self.contribute(result,right,node,force=True)
         return result
@@ -308,9 +308,13 @@ class Namespace:
         return True
 
     def delete(self,plan,node,environment):
-        from .native_classes import Cell,ClassUnsupported,shape
+        from .native_classes import ClassUnsupported
         if not isinstance(node,ast.Name):
             raise ClassUnsupported(node,"this delete needs attribute/item binding deletion; only canonical lexical name deletion is implemented here",proof="lexical binding ownership")
+        self.clear_binding(plan,node,environment)
+
+    def clear_binding(self,plan,node,environment):
+        from .native_classes import Cell,ClassUnsupported,shape
         name=self.model.resolved_name(plan,node)
         if not self.owns(plan,node):
             if self.model.is_module_plan(plan) or name not in plan.declared:
@@ -341,15 +345,44 @@ class Namespace:
             target=lexical.plans.get(self.model.unit.ordinal(node))
             if target is not None and not self.model.module_owner(lexical.parents[lexical.scope(target)]):return(target,)
         if caller.class_body is not None:
-            return (caller.class_body.methods[self.model.resolved_name(caller,node)],)
+            registry=getattr(self.model,'class_namespaces',None)
+            target=(registry.method_definition(caller,node) if registry is not None else
+                    caller.class_body.methods[self.model.resolved_name(caller,node)])
+            return (target,)
         return (self.model.functions.definitions[node],)
 
     def define(self,caller,node,environment):
         if isinstance(node,ast.ClassDef):
-            body=self.model.classes[self.model.definition_name(node)].body_plan
-            if body is not None:self.model.bind_call(caller,node,body,[],[],environment)
+            owner=self.model.classes[self.model.definition_name(node)]
+            record=None
+            if getattr(owner,'source_decorators',False):
+                from .native_source_class_decorators import prepare
+                record=prepare(self.model,caller,owner,environment)
+                if record.abrupt:return False
+            body=owner.body_plan
+            if body is not None:
+                self.model.bind_call(caller,node,body,[],[],environment)
+                if hasattr(self.model, 'class_namespaces'):
+                    from .native_source_set_name import analyze
+                    analyze(self.model, caller, node, owner, environment)
+            if record is not None:
+                from .native_source_class_decorators import apply
+                apply(self.model,caller,owner,record,environment)
+                if record.abrupt:return False
+            if hasattr(self.model,'module_linker') and self.model.is_module_plan(caller):
+                # Slot storage can contain later replacements. The successful
+                # definition publishes this exact class at this program point.
+                key=self.model.definition_name(node)
+                definition=self.incoming[key][('class_definition',self.model.unit.ordinal(node))]
+                environment[key]=self.module_point(node,definition)
+                environment.definite.add(key)
             return
+        from .native_source_decorators import prepare, apply
+        decorators = None
         for plan in self.defined_plans(caller,node):
+            if self.model.is_module_plan(caller) and plan.source_decorators:
+                decorators = prepare(self.model, caller, plan, environment)
+                if decorators is not None and decorators.abrupt:return False
             for name,expression in plan.defaults.items():
                 if name in plan.default_literals:continue
                 for child in ast.walk(expression):
@@ -363,11 +396,25 @@ class Namespace:
                         resolved=self.model.resolved_name(caller,child)
                         if resolved not in environment:self.active.add(resolved)
                 value=self.model.expression(caller,expression,environment)
+                if decorators is not None:
+                    from .native_abrupt_values import empty, mark
+                    decorators.defaults.append(name)
+                    if empty(value):
+                        decorators.abrupt = True
+                        mark(self.model)
+                        return False
                 self.model.contribute(plan.default_cells[name],value,expression)
         provider=getattr(self.model,"callable_cells",None)
         key=self.model.definition_name(node)
         if self.model.is_module_plan(caller) and provider is not None and key in provider.function_bindings:
-            environment[key]=self.module_point(node,provider.definition_value(node))
+            value = provider.definition_value(node)
+            if decorators is not None:
+                value = apply(self.model, caller, plan, decorators, value, environment)
+                if decorators.abrupt:return False
+            if plan.source_decorators:
+                self.incoming.setdefault(key, {})[('definition', provider.definition(plan))] = value
+                self.refresh(key, node)
+            environment[key]=self.module_point(node,value)
             environment.definite.add(key)
 
     def snapshot(self):
@@ -389,6 +436,9 @@ class Namespace:
 
 
 def default_read(emitter,plan,name):
+    from .native_function_defaults import read_keyword
+    keyword=read_keyword(emitter,plan,name)
+    if keyword is not None:return keyword
     lexical=emitter.model.lexical.default_read(emitter,plan,name)
     if lexical is not None:return lexical
     from .native_classes import Expression,shape
@@ -403,19 +453,38 @@ def define(emitter,node):
     if isinstance(node,ast.ClassDef):
         body=emitter.model.classes[emitter.model.definition_name(node)].body_plan
         from .native_globals_view import store
-        if body is None:return store(emitter,node)
+        publication = '' if hasattr(emitter.model, 'class_namespaces') else store(emitter,node)
+        if body is None:return publication
         from .native_class_calls import call
-        return call(emitter,f'class_function_{body.index}(class_scope.clone())',body,node)+";"+store(emitter,node)
+        return call(emitter,f'class_function_{body.index}(class_scope.clone())',body,node)+";"+publication
+    from .native_function_instances import module_instanced
+    if module_instanced(emitter.model,node):
+        from .native_globals_view import store
+        return emitter.model.callable_cells.definition_emission(emitter,node)+store(emitter,node)
+    from .native_source_decorators import capture, emit_application, site
+    decorators = site(emitter, node)
+    captured = ()
+    if decorators is not None:
+        prefix, captured = capture(emitter, decorators)
+        if decorators.abrupt and not decorators.defaults and not decorators.applications:return prefix
+        code.append(prefix)
     fields=sorted(namespace.defaults)
+    from .native_function_defaults import publish_keywords
     for plan in namespace.defined_plans(emitter.plan,node):
         for name,expression in plan.defaults.items():
-            if name in plan.default_literals:continue
+            if name in plan.default_literals or decorators is not None and name not in decorators.defaults:continue
             before,value=emitter.capture(emitter.expression(expression))
+            if decorators is not None:
+                from .native_types import EmptyType
+                if isinstance(value.kind, EmptyType):return ''.join(code) + before
             index=fields.index((plan.index,name))
             from .native_classes import shape
             code.append(before+f'class_scope.globals.borrow_mut().default_{index}=Some({emitter.coerce(value,shape(plan.default_cells[name]),expression)});')
+        code.append(publish_keywords(emitter,plan,node))
     provider=getattr(emitter.model,"callable_cells",None)
-    if provider is not None:code.append(provider.definition_emission(emitter,node))
+    if decorators is not None:
+        code.append(emit_application(emitter, node, plan, decorators, captured))
+    elif provider is not None:code.append(provider.definition_emission(emitter,node))
     from .native_globals_view import store
     code.append(store(emitter,node))
     return "".join(code)
@@ -504,20 +573,22 @@ def assign(emitter,node,value):
     return f"class_scope.globals.borrow_mut().value_{index}=Some({emitter.coerce(value,kind,node)});"
 
 
-def delete(emitter,node):
+def delete(emitter,node,*,checked=True):
     from .native import _string
     namespace=emitter.model.namespace
     name=emitter.model.resolved_name(emitter.plan,node)
     if not namespace.owns(emitter.plan,node):
         stored=namespace.local_kind(emitter.plan,name)
         slot=emitter.slot(name,stored)
+        if not checked:return f'{slot}=None;'
         message=_string(f"UnboundLocalError: cannot access local variable '{emitter.model.display_name(name)}' where it is not associated with a value")
         code=f'if {slot}.take().is_none(){{Err({message}.to_owned())}}else{{Ok(())}}'
         return emitter.at(code,node)+";"
     index=namespace.index(name)
+    from .native_globals_view import store
+    if not checked:return f'class_scope.globals.borrow_mut().value_{index}=None;'+store(emitter,node,present=False)
     message=_string(f"NameError: name '{emitter.model.display_name(name)}' is not defined")
     code=f'if class_scope.globals.borrow_mut().value_{index}.take().is_none(){{Err({message}.to_owned())}}else{{Ok(())}}'
-    from .native_globals_view import store
     return emitter.at(code,node)+";"+store(emitter,node,present=False)
 
 

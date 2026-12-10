@@ -12,6 +12,20 @@ class GuardFlowExecutionTests(unittest.TestCase):
     compile=helpers.NativeUnionOrderingTests.compile
     exercise=helpers.NativeUnionOrderingTests.exercise
 
+    def test_module_slot_optional_identity_guards(self):
+        self.exercise('''score = None
+if int(input()):
+    score = 2
+if score is not None:
+    print(-score)
+if None is score:
+    print("empty")
+else:
+    print(-score + 1)
+if not (score is None):
+    print(-score + 2)
+''', ('0\n', '1\n'))
+
     def test_module_slot_list_or_scalar(self):
         self.exercise('''record = [2] if int(input()) else 4
 if isinstance(record, list):
@@ -102,7 +116,7 @@ print(ledger)
 
 class GuardFlowCapabilityTests(unittest.TestCase):
     def test_zero_trip_loop_join_still_names_its_unsupported_operand(self):
-        result=transpile('def f(flag):\n if flag:x="abc"\n else:x=[1,2]\n for i in range(2):\n  if isinstance(x,str):x=[ord(c) for c in x]\n return x.copy()\nprint(f(True),f(False))\n')
+        result=transpile('def f(flag):\n if flag:x="abc"\n else:x=[1,2]\n for i in range(int(input())):\n  if isinstance(x,str):x=[ord(c) for c in x]\n return x.copy()\nprint(f(True),f(False))\n')
         self.assertFalse(result.success)
         self.assertEqual(result.diagnostics[0].code,'E006')
         self.assertIn('copy',str(result.diagnostics[0]))

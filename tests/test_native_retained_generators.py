@@ -57,6 +57,25 @@ print(list(left),list(right))
 g=(_ for _,_ in [(1,'a'),(2,'b')])
 print(list(g))
 ''',
+ 'nested_assignment_expressions':'''total=0
+stream=((total:=x+y) for x in [1,2] for y in [3,4])
+print(total)
+print(next(stream),total)
+total=100
+print(next(stream),total)
+print(list(stream),total)
+
+def make():
+ pick=0
+ stream=(pick for x in [0,10] if (pick:=x) >= 0
+              for y in [0,1] if (pick:=x+y))
+ def read():return pick
+ return stream,read
+
+stream,read=make()
+print(read(),next(stream),read())
+print(next(stream),read(),list(stream),read())
+''',
  'yielded_iterators_and_unpacking':'''rows=['1 2','3 4','5 6']
 g=(map(int,row.split()) for row in rows)
 print([a*10+b for a,b in g])
@@ -235,6 +254,8 @@ class RetainedExpressionExecutionTests(unittest.TestCase):
  def test_nested_value_iterators_and_close(self):
   for name in ('yielded_iterators_and_unpacking','close_before_and_after_pull','created_never_pulled','empty_close'):
    with self.subTest(name=name):self.check(name)
+ def test_nested_assignment_expressions(self):
+  self.check('nested_assignment_expressions')
  def test_errors_and_locations(self):
   for name in ('outer_error_now','body_error_later','filter_error_later','close_running','deferred_unbound_free','close_argument_errors'):
    with self.subTest(name=name):self.check(name)

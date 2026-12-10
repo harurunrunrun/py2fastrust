@@ -5,6 +5,7 @@ The callable and arguments have already been evaluated by each caller.
 """
 
 from .native_class_stdout import CALLABLES as OUTPUT_CALLABLES
+from .native_buffered_stdin import MEMBERS as BINARY_MEMBERS, METHODS as BINARY_METHODS
 
 READERS = {
     'reader_text': (False, True),
@@ -12,7 +13,7 @@ READERS = {
     'read_text': (False, False),
     'read_bytes': (True, False),
 }
-CALLABLES = frozenset(READERS) | OUTPUT_CALLABLES
+CALLABLES = frozenset(READERS) | OUTPUT_CALLABLES | BINARY_METHODS.keys()
 
 
 def _imports(model, node):
@@ -49,6 +50,8 @@ def member(receiver, name):
     output = output_member(receiver, name)
     if output is not None:
         return output
+    if receiver == 'stdin_buffer' and name in BINARY_MEMBERS:
+        return BINARY_MEMBERS[name]
     if receiver not in {'stdin', 'stdin_buffer'} or name not in {'read', 'readline'}:
         return None
     return ('reader_' if name == 'readline' else 'read_') + ('bytes' if receiver == 'stdin_buffer' else 'text')
@@ -65,8 +68,14 @@ def analyze(model, plan, node, reader, arguments, keywords, *, factory=None):
     if reader in OUTPUT_CALLABLES:
         from .native_class_stdout import analyze as analyze_output
         return analyze_output(model, plan, node, reader, arguments, keywords, factory=factory)
-    if reader not in READERS:
+    if reader not in READERS and reader not in BINARY_METHODS:
         return None
+    from .native_open_stdin import competing_reader
+    competing_reader(model)
+    cell = (lambda *value: model.cell(plan, node, *value)) if factory is None else factory
+    if reader in BINARY_METHODS:
+        from .native_buffered_stdin import analyze as analyze_binary_reader
+        return analyze_binary_reader(model, plan, node, reader, arguments, keywords, cell)
     from .native_classes import ClassUnsupported, domain, shape
     from .native_types import alternatives
     _binding(node, reader, arguments, keywords)
@@ -75,7 +84,6 @@ def analyze(model, plan, node, reader, arguments, keywords, *, factory=None):
             if domain(kind) == 'object':
                 raise ClassUnsupported(node, 'this read size requires the user-defined __index__ protocol; the native standard-input adapter currently accepts builtin integers, booleans and the reader-specific None default',
                                        types=(('size', kind),), proof='standard-input size index protocol')
-    cell = (lambda tag: model.cell(plan, node, tag)) if factory is None else factory
     return cell('bytes' if READERS[reader][0] else 'str')
 
 
@@ -83,6 +91,9 @@ def emit(emitter, node, reader, arguments, keywords, wanted):
     if reader in OUTPUT_CALLABLES:
         from .native_class_stdout import emit as emit_output
         return emit_output(emitter, node, reader, arguments, keywords, wanted)
+    if reader in BINARY_METHODS:
+        from .native_buffered_stdin import emit as emit_binary_reader
+        return emit_binary_reader(emitter, node, reader, arguments, keywords, wanted)
     if reader not in READERS:
         return None
     from .native_classes import Expression, domain
@@ -154,6 +165,8 @@ def analyze_lines(model, plan, node, receiver, arguments, keywords):
     tag = _lines_receiver(shape(receiver), node)
     if tag is None:
         return None
+    from .native_open_stdin import competing_reader
+    competing_reader(model)
     if keywords or len(arguments) > 1:
         raise ClassUnsupported(node, 'this readlines() binding is not implemented; an optional positional size hint is',
                                proof='standard-input readlines hint protocol')

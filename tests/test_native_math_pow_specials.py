@@ -13,6 +13,8 @@ CASES = (
     ('i64', '', "import math\nnan = math.copysign(math.nan, -1.0)\ninf = math.inf\nvalues = [nan, math.nan, inf, -inf, 0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0]\nfor x in values:\n    row = []\n    for y in values:\n        try:\n            r = math.pow(x, y)\n            row.append(repr(r) + ('-' if math.copysign(1.0, r) < 0 else '+'))\n        except ValueError:\n            row.append('V')\n        except OverflowError:\n            row.append('O')\n    print(' '.join(row))\n"),
     ('i64', '', "import math\nnan = math.copysign(math.nan, -1.0)\ninf = math.inf\nvalues = [nan, math.nan, inf, -inf, 0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0]\nfor x in values:\n    row = []\n    for y in values:\n        try:\n            r = math.pow(x, y)\n            row.append(repr(r) + ('-' if math.copysign(1.0, r) < 0 else '+'))\n        except ValueError:\n            row.append('V')\n        except OverflowError:\n            row.append('O')\n    print(' '.join(row))\nprint(hash(1))\n"),
     ('i64', '', 'import math\nnan = math.copysign(math.nan, -1.0)\nprint(math.copysign(1.0, math.pow(nan, 1.0)))\n'),
+    ('i64', '', 'print(pow(2, 3))\nfrom math import pow\nprint(pow(2, 3))\ncopy = pow\nprint(copy(2, 3))\n'),
+    ('bigint', '', 'from math import copysign, pow\nnan = copysign(float("nan"), -1.0)\nprint(copysign(1.0, pow(nan, 1.0)))\n'),
 )
 
 

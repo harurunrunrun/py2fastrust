@@ -1,8 +1,8 @@
-"""Captured ``list.__getitem__`` bound methods with their receiver identity.
+"""Captured builtin sequence ``__getitem__`` methods with receiver identity.
 
-The bound method keeps the same list object: a later item store is seen by a
+The bound method keeps the same list or array object: a later item store is seen by a
 later call, exactly as CPython's method-wrapper does. Its value is the list
-handle itself; calling it indexes the list with Python's index protocol.
+or array handle itself; calling it indexes the sequence with Python's index protocol.
 """
 import ast
 from dataclasses import dataclass
@@ -14,17 +14,19 @@ _INVALID_INDICES = frozenset({'none', 'float', 'complex', 'str', 'bytes', 'list'
 
 
 @dataclass(frozen=True)
-class ListItemMethod:
+class SequenceItemMethod:
     receiver: object
-    _native_list_item_method = True
+    _native_sequence_item_method = True
     _native_stored_reference = True
     _native_reference_cloneable = True
-    _native_python_type_name = 'builtin_function_or_method'
+    @property
+    def _native_python_type_name(self):
+        return 'builtin_function_or_method' if type(self.receiver) is ListType else 'method-wrapper'
 
     @property
     def _native_kind_tag(self):
         from .native_types import kind_tag
-        return 'list_getitem_' + kind_tag(self.receiver)
+        return 'sequence_getitem_' + kind_tag(self.receiver)
 
     @property
     def _native_owned_kinds(self):return (self.receiver,)
@@ -36,16 +38,22 @@ class Invocation:
     error: str | None = None
 
 
-def is_method(kind):return isinstance(kind, ListItemMethod)
+def is_method(kind):return isinstance(kind, SequenceItemMethod)
+
+
+def supports(receiver, name):
+    from .native_arrays import ArrayType
+    kinds = alternatives(receiver)
+    return (name == '__getitem__' and bool(kinds)
+            and all(type(kind) is ListType or isinstance(kind, ArrayType) for kind in kinds))
 
 
 def acquire(model, plan, node, receiver):
     from .native_classes import shape
-    if not isinstance(node, ast.Attribute) or node.attr != '__getitem__':return None
+    if not isinstance(node, ast.Attribute) or not supports(shape(receiver), node.attr):return None
     kinds = alternatives(shape(receiver))
-    if not kinds or not all(type(kind) is ListType for kind in kinds):return None
     result = model.cell(plan, node)
-    for kind in kinds:model.contribute(result, model.cell_for_kind(ListItemMethod(kind)), node)
+    for kind in kinds:model.contribute(result, model.cell_for_kind(SequenceItemMethod(kind)), node)
     return model.remember(plan, node, result)
 
 
@@ -57,23 +65,28 @@ def read(emitter, node, wanted):
     if not choices or not all(is_method(kind) for kind in choices):return None
     setup, receiver = emitter.capture(emitter.expression(node.value))
     def branch(kind, code):
-        return emitter.coerce(Expression('(' + code + ').clone()', ListItemMethod(kind)), wanted, node)
+        return emitter.coerce(Expression('(' + code + ').clone()', SequenceItemMethod(kind)), wanted, node)
     return Expression('{' + setup + project(receiver.kind, receiver.code, branch) + '}', wanted)
 
 
 def analyze_call(model, plan, node, kind, positional, keywords):
     from .native_classes import Cell, ClassUnsupported, domain, shape
-    result = model.cell(plan, node, identity=('list_getitem_call', kind))
+    result = model.cell(plan, node, identity=('sequence_getitem_call', kind))
     if keywords or len(positional) != 1:
         count = len(positional) + len(keywords)
         model.contribute(result, Cell(EMPTY), node)
-        message = ('TypeError: list.__getitem__() takes no keyword arguments' if keywords
-                   else f'TypeError: list.__getitem__() takes exactly one argument ({count} given)')
+        if type(kind.receiver) is ListType:
+            message = ('TypeError: list.__getitem__() takes no keyword arguments' if keywords
+                       else f'TypeError: list.__getitem__() takes exactly one argument ({count} given)')
+        else:
+            message = ('TypeError: wrapper __getitem__() takes no keyword arguments' if keywords
+                       else f'TypeError: expected 1 argument, got {count}')
         return Invocation(result, message)
     indices = alternatives(shape(positional[0]))
     for index in indices:
         if index is not None and domain(index) not in _INTEGRAL_INDICES | _INVALID_INDICES:
-            raise ClassUnsupported(node, 'list.__getitem__ with this argument needs its slice or __index__ protocol; integer indices are implemented', types=(('index', index),), proof='captured list item index')
+            raise ClassUnsupported(node, 'captured __getitem__ with this argument needs its slice or __index__ protocol; builtin integer indices are implemented',
+                                   types=(('index', index),), proof='captured native sequence index')
     if any(index in _INTEGRAL_INDICES for index in indices):
         model.contribute(result, model.cell_for_kind(kind.receiver.element), node)
     elif None not in indices:
@@ -91,6 +104,13 @@ def emit_call(emitter, node, kind, record, callee, positional, keywords, wanted)
 
     def select(index_kind, code):
         index = Expression('(' + code + ').clone()', index_kind)
+        if type(kind.receiver) is not ListType:
+            if index_kind not in _INTEGRAL_INDICES:
+                message = _string('TypeError: array indices must be integers') + '.to_owned()'
+                return _error(emitter, node, wanted, message).code
+            from .native_arrays import emit_index
+            owner = Expression('(' + callee + ')', kind.receiver)
+            return emit_index(emitter, node, owner, index, wanted).code
         if index_kind in _INTEGRAL_INDICES:
             raw = emitter.at('class_list_get(&(' + callee + '),&(' + emitter.number(index) + '))', node)
             return project_element(emitter, raw, kind.receiver.element, wanted, node).code
@@ -104,4 +124,6 @@ def emit_call(emitter, node, kind, record, callee, positional, keywords, wanted)
 def comparison(emitter, operator, left, right, node):
     if not (is_method(left.kind) or is_method(right.kind)):return None
     from .native_classes import ClassUnsupported
-    raise ClassUnsupported(node, 'comparing a captured list.__getitem__ method needs its method-wrapper identity adapter', proof='captured list method observer')
+    kind = left.kind if is_method(left.kind) else right.kind
+    noun = 'list' if type(kind.receiver) is ListType else 'array'
+    raise ClassUnsupported(node, f'comparing a captured {noun}.__getitem__ method needs its method-wrapper identity adapter', proof='captured sequence method observer')

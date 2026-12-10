@@ -27,20 +27,11 @@ def sites(model):
     return model.source_item_sites
 
 
-def check_key(node):
-    from .native_classes import ClassUnsupported
-    def slice_value(expression):
-        return isinstance(expression,ast.Slice)or isinstance(expression,ast.Tuple)and any(slice_value(child)for child in expression.elts)
-    if slice_value(node.slice):
-        raise ClassUnsupported(node.slice,'source item access with a slice key needs a Python slice-object carrier; native source __getitem__/__setitem__ currently pass ordinary values and tuple keys',proof='source item slice object identity')
-
-
 def analyze(model,plan,node,owner,key,environment,value=None,slot=None):
     from .native_classes import ClassUnsupported
     from .native_aot_callables import analyze_values
     declaration=source_owner(model,owner)
     if declaration is None:return None
-    check_key(node)
     slot=slot or('__getitem__'if value is None else'__setitem__')
     if slot not in declaration.methods:
         raise ClassUnsupported(node,'source item access requires '+slot+'; this class has no registered ordinary source '+slot+' protocol',proof='source item method availability')

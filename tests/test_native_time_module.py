@@ -6,6 +6,45 @@ from test_native_exception_handlers import compare
 
 
 class NativeTimeModuleTests(unittest.TestCase):
+    def test_clock_information_uses_clock_identity_and_checks_names(self):
+        compare(self, 'from time import get_clock_info as info\n'
+                'for name in ("time", "monotonic", "perf_counter", "process_time", "thread_time"):\n'
+                '    clock = info(name)\n'
+                '    print(clock.monotonic, clock.adjustable)\n'
+                'for name in ("bad", "\\0", 7):\n'
+                '    try:\n'
+                '        print(info(name).monotonic)\n'
+                '    except ValueError as e:\n'
+                '        print("ValueError", e)\n'
+                '    except TypeError as e:\n'
+                '        print("TypeError", e)\n', '')
+
+    def test_gmtime_uses_utc_calendar_and_floors_fractional_seconds(self):
+        compare(self, 'import time\nfrom time import gmtime as utc\n'
+                'for timestamp in (-2203891200, -86400, -1, 0, 86400, 951782400, 1709164800, 4107542400):\n'
+                '    stamp = utc(timestamp)\n'
+                '    print(stamp.tm_year, stamp.tm_mon, stamp.tm_mday, stamp.tm_wday, stamp.tm_yday)\n'
+                'for timestamp in (-86400.01, -1.01, -0.01, 0.01, 60.99):\n'
+                '    stamp = utc(timestamp)\n'
+                '    print(stamp.tm_hour, stamp.tm_min, stamp.tm_sec, stamp.tm_isdst, stamp.tm_zone, stamp.tm_gmtoff)\n'
+                'print(utc(True).tm_sec, abs(time.gmtime().tm_year - utc(None).tm_year) <= 1)\n', '')
+
+    def test_gmtime_timestamp_and_arity_errors(self):
+        compare(self, 'import time\n'
+                'for call in [lambda: time.gmtime(1e100), lambda: time.gmtime(float("nan")),\n'
+                '             lambda: time.gmtime("1"), lambda: time.gmtime(0, 1),\n'
+                '             lambda: time.gmtime(seconds=0), lambda: time.gmtime(72057594037927936)]:\n'
+                '    try:\n'
+                '        call()\n'
+                '    except OverflowError as e:\n'
+                '        print("OverflowError", e)\n'
+                '    except ValueError as e:\n'
+                '        print("ValueError", e)\n'
+                '    except TypeError as e:\n'
+                '        print("TypeError", e)\n'
+                '    except OSError as e:\n'
+                '        print("OSError", e)\n', '')
+
     def test_clocks_measure_elapsed_work(self):
         compare(self, 'import time\nstart = time.time()\ntotal = 0\nfor i in range(200000):\n    total += i * i\nend = time.time()\n'
                 'print(total, end >= start, type(end).__name__, end > 1.6e9)\n'

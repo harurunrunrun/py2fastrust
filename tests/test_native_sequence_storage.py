@@ -265,7 +265,7 @@ print(a.sort(reverse=direction,key=key_none()),a)
             self.profiles(source,data)
             self.profiles("class Marker:\n pass\n"+source,data)
 
-    def test_unproved_user_truth_protocol_is_an_explicit_diagnostic(self):
+    def test_user_truth_protocol_runs_once_before_sort(self):
         source='''class Direction:
  def __bool__(self):
   print("truth")
@@ -274,13 +274,7 @@ a=[2,1]
 a.sort(reverse=Direction())
 print(a)
 '''
-        for mode in ("i64","i128","bigint"):
-            with self.subTest(mode=mode):
-                result=transpile(source,TranspileOptions(integer=mode,filename="truth-protocol.py"))
-                self.assertFalse(result.success)
-                self.assertIsNone(result.rust_source)
-                self.assertEqual(result.diagnostics[0].code,"E006")
-                self.assertGreater(result.diagnostics[0].line,0)
+        self.profiles(source)
 
 
 if __name__=="__main__":unittest.main()

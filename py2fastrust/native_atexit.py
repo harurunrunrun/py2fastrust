@@ -31,6 +31,7 @@ class MemberCall:
     result:object
     error:str|None=None
     registration:object=None
+    unregister:bool=False
 
 
 def registry(model):
@@ -42,6 +43,27 @@ def registry(model):
 class Registry:
     def __init__(self,model):
         self.model=model;self.records=[];self.sites={};self.used=False
+        self.unregister_kinds={}
+
+    def unregister(self,node,value,result):
+        from .native_aot_callables import function_kind
+        from .native_classes import ClassUnsupported,InstanceType,domain,shape
+        from .native_types import alternatives,EmptyType
+
+        # CPython also accepts noncallables. Builtin values with closed
+        # equality cannot match one of the registered callback families.
+        noncallable={'int','bool','int_bool','wide','float','complex','none','str','bytes',
+                     'range','list','tuple','tuple_sequence','dict','set','deque','array','bytearray'}
+        for kind in alternatives(shape(value)):
+            if kind is None or isinstance(kind,EmptyType)or function_kind(kind)or kind in STREAM_METHODS:
+                continue
+            if domain(kind) in noncallable:
+                continue
+            if isinstance(kind,InstanceType)and '__eq__'not in self.model.classes[kind.name].methods:
+                continue
+            raise ClassUnsupported(node,'atexit.unregister() would invoke equality on this comparison operand; source __eq__ callbacks and their registry mutations are not implemented',
+                                   types=(('unregister operand',kind),),proof='closed atexit callback equality')
+        return MemberCall(result,unregister=True)
 
     def registration(self,parent,node,metadata,positional,keywords,environment):
         from .native_classes import Cell,ClassUnsupported,shape
@@ -269,6 +291,14 @@ class Registry:
         from .native import _string
         if record.error:
             return Expression(emitter.at('Err::<'+emitter.rust_type(shape(record.result))+',String>('+_string(record.error)+'.to_owned())',node),shape(record.result))
+        if record.unregister:
+            from .native_aot_callables import function_kind
+            from .native_types import alternatives
+            value=positional[0]
+            if not any(function_kind(kind)or kind in STREAM_METHODS for kind in alternatives(value.kind)):
+                return Expression('{let _='+value.code+';()}','none')
+            index=self.unregister_kinds.setdefault(value.kind,len(self.unregister_kinds))
+            return Expression('class_atexit_unregister_'+str(index)+'(&('+value.code+'))','none')
         if record.registration is None:
             if record.result.root().tag=='int':
                 return Expression('class_from_usize(CLASS_ATEXIT_CALLBACKS.with(|entries|entries.borrow().len()))','int')
@@ -315,14 +345,40 @@ class Registry:
                  'fn needs_identity(&self)->bool{'+match(needs)+'}'
                  'fn describe(&self,scope:&ClassScope,address:usize)->ClassResult<String>{'+match(descriptions)+'}'
                  'fn same_callback(&self,other:&Self)->bool{'+('match(self,other){'+','.join(equal)+'}'if equal else'match *self{}')+'}}')
-        return enum+methods+RUNTIME
+        unregisters=[]
+        for kind,index in self.unregister_kinds.items():
+            arms=[]
+            for entry in entries:
+                left=Expression('registered',shape(entry.callback))
+                right=Expression('requested',kind)
+                equal=_unregister_equal(emitter,left,right)
+                arms.append('ClassAtexitEntry::R'+str(entry.index)+'{callback:registered,..}=>'+equal)
+            matched='match entry{'+','.join(arms)+'}'if arms else'match *entry{}'
+            unregisters.append('fn class_atexit_unregister_'+str(index)+'(requested:&'+emitter.rust_type(kind)+'){'
+                               'CLASS_ATEXIT_CALLBACKS.with(|entries|entries.borrow_mut().retain(|entry|!('+matched+')));}')
+        return enum+methods+''.join(unregisters)+RUNTIME
 
 
 STREAM_METHODS={'write_text':('write','stdout'),'flush_text':('flush','stdout'),'write_error':('write','stderr'),'flush_error':('flush','stderr')}
 
 
+def _unregister_equal(emitter,left,right):
+    from .native_aot_callables import function_kind
+    from .native_callable_carriers import comparison
+    from .native_classes import Expression
+    from .native_unions import project
+
+    def compare(kind,code):
+        if left.kind in STREAM_METHODS:
+            return str(left.kind==kind).lower()
+        if function_kind(left.kind)and function_kind(kind):
+            return comparison(emitter,left,Expression(code,kind))
+        return 'false'
+    return project(right.kind,right.code,compare)
+
+
 class AtexitAdapter:
-    NAMES=frozenset({'register','_clear','_ncallbacks'})
+    NAMES=frozenset({'register','unregister','_clear','_ncallbacks'})
 
     @staticmethod
     def analyze(model,plan,node,identity,metadata,positional,keywords,environment,*,factory):
@@ -332,6 +388,12 @@ class AtexitAdapter:
         if identity.name=='register':
             if not positional:return MemberCall(factory(EMPTY),'TypeError: register() takes at least 1 argument (0 given)')
             return state.registration(plan,node,metadata,positional,keywords,environment)
+        if identity.name=='unregister':
+            if keywords:return MemberCall(factory(EMPTY),'TypeError: atexit.unregister() takes no keyword arguments')
+            if len(positional)!=1:
+                return MemberCall(factory(EMPTY),'TypeError: atexit.unregister() takes exactly one argument ('+
+                                  str(len(positional))+' given)')
+            return state.unregister(node,positional[0],factory('none'))
         error=('TypeError: atexit.'+identity.name+'() takes no keyword arguments'if keywords else
                'TypeError: atexit.'+identity.name+'() takes no arguments ('+str(len(positional))+' given)'if positional else None)
         return MemberCall(factory(EMPTY if error else'int'if identity.name=='_ncallbacks'else'none'),error)
@@ -391,7 +453,7 @@ def runtime(source,model):
     marker='std::io::stdout().write_all(scope.io.borrow().output.as_bytes()).unwrap();'
     boundary=source.find(marker,tokens[opening].end,tokens[closing].start)
     if boundary<0:raise ClassUnsupported(model.tree,'atexit shutdown cannot prove the native buffered-output finalization boundary',proof='native atexit output/status finalization')
-    status=('if let Some(exit)=&error.native_exit{if exit.print_payload{eprintln!("{}",(exit.render)());}exit.status}else{class_exception_render_error(error);1}'
+    status=('if let Some(exit)=&error.native_exit{native_exit_print(exit);exit.status}else{class_exception_render_error(error);1}'
             if getattr(model,'native_exit_used',False)else'class_exception_render_error(error);1')
     tail='let class_exit_status=match &result{Ok(_)=>0,Err(error)=>{'+status+'}};'
     flush='{let output=std::mem::take(&mut scope.io.borrow_mut().output);std::io::stdout().write_all(output.as_bytes()).unwrap();}class_stderr_flush(&scope);'

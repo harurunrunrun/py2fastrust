@@ -39,6 +39,23 @@ CASES = {'argmin_indices': 'values=[8,3,3,9]\n'
                                'print(min(mark(1),mark(2),default=mark(3)))\n',
  'invalid_keyword': 'def mark(value):print(value);return value\n'
                     'print(max(mark([1]),wrong=mark(2)))\n',
+ 'excess_keywords': '''def mark(value):
+    print('argument', value)
+    return value
+captured = max
+try:
+    print(min(mark([1]), key=mark(None), default=mark(0), unknown=mark(1)))
+except TypeError as error:
+    print(str(error))
+try:
+    print(captured(mark(1), mark(2), extra=mark(3), key=mark(None), default=mark(0)))
+except TypeError as error:
+    print(str(error))
+try:
+    print(max(key=mark(None), default=mark(0), unknown=mark(1)))
+except TypeError as error:
+    print(str(error))
+''',
  'invalid_zero_args': 'def mark(value):print(value);return value\n'
                       'min(key=mark(None),default=mark(1))\n',
  'iterable_string_keys': "values=['bbb','a','cc']\n"
@@ -126,6 +143,9 @@ class NativeExtremaTests(unittest.TestCase):
     def test_ordering(self):
         for name in ('key_and_default_capture', 'callback_error_frames', 'generator_callback_stop_iteration', 'generator_body_stop_iteration', 'noncallable_empty_key', 'noncallable_nonempty_key', 'key_result_none_error', 'key_none_and_captured_alias', 'closure_and_bound_keys', 'optional_key', 'recursive_key'):
             with self.subTest(name=name):self.check(name)
+
+    def test_excess_keywords(self):
+        self.check('excess_keywords')
 
     def test_binding_and_context(self):
         for name in ('varargs_candidates', 'mapping_view_candidates', 'unicode_keys', 'float_literal_values', 'invalid_default_positional', 'invalid_keyword', 'invalid_zero_args', 'noniterable_error_after_arguments', 'empty_error', 'key_wrong_signature', 'key_mutates_prior_candidate'):

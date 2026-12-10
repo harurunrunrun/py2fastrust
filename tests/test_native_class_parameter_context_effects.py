@@ -137,7 +137,7 @@ CASES = {'scalar_attribute': [{'main.py': 'from library import Gauge\n'
                                                    'class Child(Base):\n'
                                                    '    base = 23\n'},
                                     ['']],
- 'custom_descriptor_boundary': [{'main.py': 'from library import Shelf\n'
+ 'custom_descriptor': [{'main.py': 'from library import Shelf\n'
                                             'print(Shelf.read())\n',
                                  'library.py': 'class Descriptor:\n'
                                                '    def __get__(self, '
@@ -314,7 +314,7 @@ class ClassParameterContextProofs(unittest.TestCase):
         self.assertTrue(all(not summary.incoming_module for summary in summaries))
 
     def test_unimplemented_protocol_boundaries_keep_exact_diagnostics(self):
-        for name in ("saved_class_global_rebound", "custom_descriptor_boundary", "frame_observer_boundary"):
+        for name in ("saved_class_global_rebound", "frame_observer_boundary"):
             for integer in ("i64", "i128", "bigint"):
                 with self.subTest(case=name, integer=integer):
                     result, _, _ = convert(name, integer)
@@ -341,6 +341,9 @@ class ClassParameterContextExecution(unittest.TestCase):
 
     def test_inherited_classmethod_binds_the_subclass(self):
         self.exercise("inherited_classmethod_boundary")
+
+    def test_classmethod_reads_a_descriptor_in_its_defining_module(self):
+        self.exercise("custom_descriptor")
 
     def test_later_argument_mutates_current_attribute(self):
         self.exercise("argument_mutates_attribute")

@@ -108,12 +108,10 @@ print(s)
 UNSUPPORTED = {
     'frozen_assignment': 'from dataclasses import dataclass\n@dataclass(frozen=True)\nclass P:\n    x: int\np = P(1)\np.x = 2\n',
     'non_constant_option': 'from dataclasses import dataclass\nflag = True\n@dataclass(frozen=flag)\nclass P:\n    x: int\nprint(P(1))\n',
-    'dict_key': 'from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\nd = {}\nd[P(1)] = 2\n',
     'options': 'from dataclasses import dataclass\n@dataclass(order=True)\nclass P:\n    x: int\nprint(P(1))\n',
     'deleted_field': 'from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\np = P(1)\ndel p.x\n',
     'container_equality': 'from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\nprint([P(1)] == [P(1)])\n',
     'self_reference': 'from dataclasses import dataclass\n@dataclass\nclass N:\n    x: int\n    nxt: list\nprint(N(1, [N(2, [])]))\n',
-    'other_decorator': 'def deco(c):\n    return c\n@deco\nclass P:\n    x: int\nprint(P)\n',
 }
 
 
@@ -142,6 +140,13 @@ class Dataclasses(unittest.TestCase):
 
     def test_nested_instances_and_properties(self):
         self.compare(NESTED)
+
+    def test_mutable_dataclass_is_unhashable_as_a_dict_key(self):
+        from test_native_exception_handlers import compare
+        compare(self, 'from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\n'
+                      'def value():\n    print("value")\n    return 2\n'
+                      'def key():\n    print("key")\n    return P(1)\n'
+                      'd = {}\nd[key()] = value()\n', '')
 
     def test_unimplemented_layouts_are_diagnostics(self):
         for name, source in UNSUPPORTED.items():

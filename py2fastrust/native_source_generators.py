@@ -4,7 +4,7 @@ Each source family has a typed frame and a source-specific resume function.
 Only program counters are dispatched; all Python operations remain native Rust.
 """
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 from types import MethodType,SimpleNamespace
 
 from .native_typed_continuations import Builder,Block
@@ -14,6 +14,9 @@ from .native_typed_continuations import Builder,Block
 class SourceGenerator:
     yields:tuple
     record:object=None
+    return_payloads:dict=field(default_factory=dict)
+    explicit_raise:bool=False
+    has_finally:bool=False
 
 
 def reject_statement(node):
@@ -26,8 +29,6 @@ def reject_statement(node):
         construct='raise statement';required='explicit raised-exception and exception-chain state'
     elif isinstance(node,ast.Delete):
         construct='del statement';required='suspended binding-deletion and ownership state'
-    elif isinstance(node,ast.FunctionDef):
-        construct='nested function definition '+repr(node.name);required='retained nested-function bindings and lexical environments'
     else:
         construct='nested class definition '+repr(node.name);required='retained class publication and namespace state'
     raise ClassUnsupported(node,'source generator '+construct+' requires '+required+'; that suspended control protocol is not implemented',operation='source generator '+construct,proof='source generator suspended control protocol')
@@ -42,6 +43,14 @@ def own_nodes(node):
         stack.extend(reversed(list(ast.iter_child_nodes(current))))
 
 
+def _supported_finally(node):
+    if not isinstance(node,ast.Try) or node.handlers or node.orelse or not node.finalbody:return False
+    abrupt=(ast.Try,ast.TryStar,ast.Return,ast.Break,ast.Continue)
+    if any(isinstance(item,abrupt) for item in own_nodes(node)):return False
+    return not any(isinstance(child,(ast.Yield,ast.YieldFrom,ast.Await,*abrupt))
+                   for statement in node.finalbody for child in ast.walk(statement))
+
+
 def initialize(model,plan):
     if not isinstance(plan.node,ast.FunctionDef):return False
     yields=tuple(node for node in own_nodes(plan.node)if isinstance(node,(ast.Yield,ast.YieldFrom)))
@@ -49,14 +58,18 @@ def initialize(model,plan):
     from .native_classes import ClassUnsupported
     parents={id(child):node for node in own_nodes(plan.node)for child in ast.iter_child_nodes(node)}
     for node in yields:
-        if isinstance(node,ast.YieldFrom):
-            raise ClassUnsupported(node,'yield from requires delegated send/throw/close and StopIteration.value propagation; that source generator delegation protocol is not implemented',proof='delegated source generator protocol')
+        if isinstance(node,ast.YieldFrom) and not isinstance(parents.get(id(node)),ast.Expr):
+            raise ClassUnsupported(node,"using yield from as an expression requires binding the delegate's exhaustion value; statement delegation over builtin lists is implemented",proof='delegated exhaustion value binding')
         if not isinstance(parents.get(id(node)),ast.Expr):
             raise ClassUnsupported(node,'a yield used as an expression requires send() values on resumption; only statement yields are implemented',proof='source generator send-result binding')
-    for node in own_nodes(plan.node):
-        if isinstance(node,(ast.With,ast.AsyncWith,ast.Try,ast.TryStar,ast.Raise,ast.Delete,ast.FunctionDef,ast.ClassDef)):
+    body=tuple(own_nodes(plan.node))
+    for node in body:
+        if isinstance(node,(ast.Try,ast.TryStar)) and not _supported_finally(node):
             reject_statement(node)
-    plan.source_generator=SourceGenerator(yields)
+        if isinstance(node,(ast.With,ast.AsyncWith,ast.Delete,ast.ClassDef)):
+            reject_statement(node)
+    plan.source_generator=SourceGenerator(yields,explicit_raise=any(isinstance(node,ast.Raise) for node in body),
+                                          has_finally=any(isinstance(node,ast.Try) for node in body))
     model.source_generators_used=True
     if hasattr(model,'iterators'):attach(model,plan)
     return True
@@ -82,25 +95,93 @@ def prepare(model):
 
 
 def analyze_yield(model,plan,node,environment):
-    from .native_classes import Cell,ClassUnsupported
+    from .native_classes import Cell, ClassUnsupported, shape
+    from .native_types import EmptyType, ListType, alternatives
+
     spec=getattr(plan,'source_generator',None)
-    if spec is None or isinstance(node,ast.YieldFrom):raise ClassUnsupported(node)
+    if spec is None:raise ClassUnsupported(node)
     value=Cell('none')if node.value is None else model.expression(plan,node.value,environment)
     model.exceptions.require(node)
-    model.iterators._contribute(spec.record.element,value,node)
+    if isinstance(node, ast.YieldFrom):
+        kind = shape(value)
+        if isinstance(kind, EmptyType):
+            return model.remember(plan, node, value)
+        if kind is None and not model.final:
+            return model.cell(plan, node, 'none')
+        choices = alternatives(kind)
+        if not choices or not all(isinstance(choice, ListType) for choice in choices):
+            raise ClassUnsupported(node, 'yield from currently supports statement delegation to builtin lists; this delegate needs its own suspension, control and exhaustion protocol',
+                                   types=(('delegate', kind),), proof='typed builtin list delegation')
+        if value.root().tag == 'list':
+            model.iterators._contribute(spec.record.element, value.root().args[0], node)
+        else:
+            for choice in choices:
+                model.iterators._contribute(spec.record.element, model.cell_for_kind(choice.element), node)
+    else:
+        model.iterators._contribute(spec.record.element,value,node)
     return model.cell(plan,node,'none')
 
 
 def analyze_return(model,plan,node,value):
-    from .native_classes import ClassUnsupported
-    if node.value is not None and not(isinstance(node.value,ast.Constant)and node.value.value is None):
-        raise ClassUnsupported(node,'a source generator return value requires retaining StopIteration.value; only return or return None is implemented',proof='source generator exhaustion value')
+    from .native_classes import shape
+    from .native_exception_values import CLASSES
+    from .native_types import EmptyType,alternatives
+
+    returns=plan.source_generator.return_payloads
+    kind=shape(value)
+    if kind is None:return
+    if any(part!='none'and not isinstance(part,EmptyType)for part in alternatives(kind)):
+        returns[id(node)]=model.exceptions.construct(plan,node,CLASSES['StopIteration'],[value],[])
+    else:returns.pop(id(node),None)
+
+
+def _resume_type(emitter,record):
+    from .native_classes import shape
+
+    yielded='Option<'+emitter.rust_type(shape(record.element))+'>'
+    # Completion carries a StopIteration separately from a body error handled by PEP 479.
+    if record.generator_plan.source_generator.return_payloads:return 'ClassResult<'+yielded+'>'
+    return yielded
+
+
+def _complete(spec,value):
+    return 'Ok('+value+')'if spec.return_payloads else value
+
+
+def _emit_return(emitter,node,record):
+    from .native_exception_values import ExceptionValue
+    from .native_types import NullableType
+
+    before,value=emitter.capture(emitter.expression(node.value))
+    if isinstance(value.kind,NullableType):
+        before+=f'if {value.code}.is_none(){{return Ok(Ok(None));}}'
+    packed=emitter.model.exceptions.emit_construct(emitter,node,record,[value],[],ExceptionValue(record))
+    setup,item=emitter.capture(packed)
+    error=emitter.fresh()
+    return (before+setup+f'let mut {error}=class_exception_raise({item.code}.payload.clone(),{item.code}.trace.clone(),'
+            f'{node.lineno},{emitter.location_code()});{error}.origin_visible=false;class_exception_sync(&{error});'
+            f'return Ok(Err({error}));')
+
+
+def analyze_finally(model,plan,node,environment):
+    from .native_classes import Environment
+    model.exceptions.require(node)
+    possible=Environment(environment)
+    current=environment
+    for statement in node.body:
+        current=model.block(plan,[statement],current)
+        if current is None:break
+        possible=model.join(possible,current,node,'source_generator_cleanup_entry')
+    result=model.block(plan,node.finalbody,possible)
+    return result if current is not None else None
 
 
 def owned_sources(model,plan):
     """Actual original sources plus canonical __iter__ result handles."""
     loops=[node for node in own_nodes(plan.node)if isinstance(node,ast.For)]
     values=[model.records.get((plan.index,id(node.iter)))for node in loops]
+    values.extend(model.records.get((plan.index, id(node.value))) for node in plan.source_generator.yields
+                  if isinstance(node, ast.YieldFrom))
     sites=getattr(model.iterators,'source_protocol_sites',{})
     keys={(plan.index,id(node))for node in loops}
     values.extend(site.callback.result for key,site in sites.items()if key[:2]in keys)
@@ -135,39 +216,44 @@ class Adapter:
     def fields(self,emitter,record):
         return 'frame:Option<ClassSourceGeneratorFrame_'+str(record.generator_plan.index)+'>,running:bool'
 
+    @staticmethod
+    def show(emitter, value, node, representation):
+        from .native import _string
+        plan = value.kind.record.generator_plan
+        name = getattr(plan, 'qualified_name', plan.node.name)
+        return ('format!("<generator object {} at 0x{:x}>",' + _string(name)
+                + ',Rc::as_ptr(&(' + value.code + '))as usize)')
+
     def pull(self,registry,emitter,node,value,active):
         from .native_classes import Expression,shape
-        from .native_iterator_stop_policy import callback_call
+        from .native_iterator_stop_policy import callback_call,generator_exit
         record=value.kind.record
         handle,state,frame,outcome=(emitter.fresh()for _ in range(4))
         error=emitter.at('Err::<(),String>("ValueError: generator already executing".to_owned())',node)
         resumed=callback_call(emitter,'class_source_generator_resume_'+str(record.generator_plan.index)+'(frame)',record.generator_plan,node)
-        called='(||{Ok::<Option<'+emitter.rust_type(shape(record.element))+'>,NativeError>('+resumed+')})()'
+        spec=record.generator_plan.source_generator
+        called='(||{Ok::<'+_resume_type(emitter,record)+',NativeError>('+resumed+')})()'
+        absent=_complete(spec,'Ok(None)')
+        suspended=_complete(spec,'Ok(Some(_))')
+        propagate='??'if spec.return_payloads else'?'
+        can_resume='&&'+frame+'.as_ref().is_some_and(|frame|frame.pc!=usize::MAX)' if spec.explicit_raise or spec.has_finally else ''
         code=('{let '+handle+'=('+value.code+').clone();let mut '+frame+'={'
               'let mut '+state+'='+handle+'.borrow_mut();if '+state+'.running{'+error+';}'
               +state+'.running=true;'+state+'.frame.take()};'
-              'let '+outcome+'=match '+frame+'.as_mut(){Some(frame)=>'+called+',None=>Ok(None)};'
+              'let '+outcome+'=match '+frame+'.as_mut(){Some(frame)=>'+called+',None=>'+absent+'};'
               '{let mut '+state+'='+handle+'.borrow_mut();'+state+'.running=false;'
-              'if matches!(&'+outcome+',Ok(Some(_)))||(matches!(&'+outcome+',Err(_))&&!'+emitter.iterator_callback_context+'){'+state+'.frame='+frame+';}}'
-              +outcome+'.map_err(|error|{if class_exception_is_stop(&error){'+emitter.iterator_callback_context+'=false;class_exception_generator_stop(error,'+str(node.lineno)+','+emitter.location_code()+')}else{error}})?}')
+              'if matches!(&'+outcome+','+suspended+')||(matches!(&'+outcome+',Err(_))&&!'+emitter.iterator_callback_context+can_resume+'){'+state+'.frame='+frame+';}}'
+              +generator_exit(emitter,node,outcome)+propagate+'}')
         return Expression(code,shape(record.element))
 
 
 ADAPTER=Adapter()
 
 
-def guard_call(model,plan,node,environment):
-    if not isinstance(node.func,ast.Attribute)or node.func.attr not in {'send','throw','close'}:return
-    value=model.expression(plan,node.func.value,environment)
-    from .native_classes import ClassUnsupported,shape
-    from .native_types import alternatives
-    if any(getattr(getattr(kind,'record',None),'operation',None)=='source_generator'for kind in alternatives(shape(value))):
-        raise ClassUnsupported(node,'source generator '+node.func.attr+'() requires resumption injection/cleanup state that is not implemented; next() and ordinary iteration are supported',proof='source generator '+node.func.attr+' protocol')
-
-
 class GeneratorBuilder(Builder):
     def __init__(self,emitter):
         self.emitter=emitter;self.plan=emitter.plan
+        self.cleanups=[]
         self.registry=SimpleNamespace(source=lambda plan:plan,omitted=lambda plan,node:
             emitter.model.reached_statements is not None and
             (plan.index,id(node))not in emitter.model.reached_statements)
@@ -191,15 +277,69 @@ class GeneratorBuilder(Builder):
 
     def condition(self,node):return self.emitter.condition(node).code
 
+    def delegate_list(self, node):
+        from .native_classes import Expression, shape
+        from .native_types import EmptyType
+        from .native_unions import project
+
+        emitter = self.emitter
+        source = emitter.expression(node.value)
+        if isinstance(source.kind, EmptyType):
+            self.emit('let _=' + source.code + ';')
+            self.end(('stop',))
+            return
+        owner = 'delegated_list_' + str(len(self.extra))
+        position = owner + '_position'
+        self.extra[owner] = ('Option<' + emitter.rust_type(source.kind) + '>', 'None')
+        self.extra[position] = ('usize', '0')
+        self.emit(f'frame.{owner}=Some({source.code});frame.{position}=0;')
+        head, after = self.new(), self.new()
+        self.end(('jump', head))
+        self.current = head
+        wanted = shape(self.plan.source_generator.record.element)
+
+        def pull(kind, code):
+            captured, value = emitter.fresh(), emitter.fresh()
+            item = emitter.coerce(Expression(value, kind.element), wanted, node)
+            return (f'{{let {captured}=({code}).borrow().get(frame.{position}).cloned();'
+                    f'{captured}.map(|{value}|{item})}}')
+
+        retained = f'(*frame.{owner}.as_ref().expect("active yield from list"))'
+        self.end(('delegate_list', project(source.kind, retained, pull), owner, position, after, node.lineno))
+        self.resume_states.add(head)
+        self.current = after
+
     def statement(self,node):
         from .native_classes import Expression,shape,domain,ClassUnsupported
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.YieldFrom):
+            self.delegate_list(node.value)
+            return
         if isinstance(node,ast.Expr)and isinstance(node.value,ast.Yield):
             value=Expression('()','none')if node.value.value is None else self.emitter.expression(node.value.value)
             resume=self.new()
-            self.end(('yield',self.emitter.coerce(value,shape(self.plan.source_generator.record.element),node),resume))
+            self.end(('yield',self.emitter.coerce(value,shape(self.plan.source_generator.record.element),node),resume,node.lineno))
             self.resume_states.add(resume)
             self.current=resume;return
-        if isinstance(node,ast.Return):self.end(('stop',));return
+        if isinstance(node,ast.Return):
+            payload=self.plan.source_generator.return_payloads.get(id(node))
+            if payload is not None:self.end(('return_value',_emit_return(self.emitter,node,payload)))
+            else:
+                if node.value is not None and not isinstance(node.value,ast.Constant):
+                    value=self.emitter.expression(node.value)
+                    self.emit('let _='+value.code+';')
+                self.end(('stop',))
+            return
+        if isinstance(node,ast.Raise):
+            self.emit('frame.pc=usize::MAX;'+self.emitter.statement(node))
+            self.end(('abort',));return
+        if isinstance(node,ast.Try) and _supported_finally(node):
+            index=len(self.cleanups)
+            self.cleanups.append(node.finalbody)
+            self.emit(f'frame.cleanup=Some({index});')
+            self.statements(node.body)
+            if self.current is not None:
+                self.emit(f'class_source_generator_cleanup_{self.plan.index}(frame)?;')
+            return
         if isinstance(node,(ast.If,ast.While)):
             entry=self.current
             super().statement(node)
@@ -211,6 +351,11 @@ class GeneratorBuilder(Builder):
             return
         if isinstance(node,ast.For):
             source=self.emitter.expression(node.iter)
+            from .native_types import EmptyType,ListType
+            if isinstance(source.kind,ListType)and isinstance(source.kind.element,EmptyType):
+                self.emit('let _='+source.code+';')
+                self.statements(node.orelse)
+                return
             original=self.emitter.model.records[self.plan.index,id(node.iter)]
             from .native_source_iteration import has_protocol
             source_node=node if has_protocol(self.emitter.model,source.kind)else node.iter
@@ -229,7 +374,9 @@ class GeneratorBuilder(Builder):
             if self.current is not None:self.end(('jump',after))
             self.control_loops[head]=(body,otherwise,after,cursor)
             self.current=after;return
-        if isinstance(node,(ast.With,ast.AsyncWith,ast.Try,ast.TryStar,ast.Raise,ast.Delete,ast.FunctionDef,ast.ClassDef)):
+        if isinstance(node,ast.FunctionDef):
+            self.emit(self.emitter.statement(node));return
+        if isinstance(node,(ast.With,ast.AsyncWith,ast.Try,ast.TryStar,ast.Delete,ast.ClassDef)):
             reject_statement(node)
         return super().statement(node)
 
@@ -262,13 +409,24 @@ class GeneratorBuilder(Builder):
                 join=self.branch_joins.get(index,stop)
                 tail='if '+end[1]+'{'+render(end[2],join,active)+'}else{'+render(end[3],join,active)+'}'
                 if join is not None and join!=stop:tail+=render(join,stop,active)
-            elif tag=='yield':tail='let yielded='+end[1]+';frame.pc='+str(end[2])+';return Ok(Some(yielded));'
-            else:tail='return Ok(None);'
+            elif tag=='yield':
+                yielded=_complete(self.plan.source_generator,'Ok(Some(yielded))')
+                trace='frame.throw_line='+str(end[3])+';' if getattr(self.plan.source_generator.record,'native_throw',False) else ''
+                tail='let yielded='+end[1]+';frame.pc='+str(end[2])+';'+trace+'return '+yielded+';'
+            elif tag == 'delegate_list':
+                _, item, owner, position, after, line = end
+                trace = f'frame.throw_line={line};' if getattr(self.plan.source_generator.record, 'native_throw', False) else ''
+                yielded = _complete(self.plan.source_generator, 'Ok(Some(yielded))')
+                tail = (f'if let Some(yielded)={item}{{frame.{position}+=1;frame.pc={index};{trace}'
+                        f'return {yielded};}}frame.{owner}=None;' + render(after, stop, active))
+            elif tag=='return_value':tail=end[1]
+            elif tag=='abort':tail=''
+            else:tail='return '+_complete(self.plan.source_generator,'Ok(None)')+';'
             return prefix+tail
         return 'match frame.pc{'+','.join(str(index)+'=>{'+render(index)+'}'for index in sorted(self.resume_states))+',_=>unreachable!("source generator position")} '
 
 
-def _loop_local_schema(model,plan,name,values):
+def _loop_local_schema(model,plan,name,values,routed_cursors):
     """Certify obsolete unknown projections against every current loop store.
 
     Only compiler-unknown histories from an exclusively loop-bound local may
@@ -295,8 +453,15 @@ def _loop_local_schema(model,plan,name,values):
         source=model.records.get((plan.index,id(loop.iter)))
         if source is None or not complete(shape(source)):return None
         from .native_source_generator_cursor_ownership import cursor as owned_cursor
+        from .native_source_iteration import has_protocol
+        kind=shape(source)
+        if has_protocol(model,kind):
+            # This is the original lexical loop's analyzed __iter__ site.
+            # The loop frame retains its returned cursor, not the source object.
+            kind=model.iterators.source(plan,loop,source,('generator_for',id(loop)))
+            routed_cursors.add(kind)
         if any(domain(part)not in {'list','tuple','tuple_sequence','range','str','bytes','none','int','bool','int_bool','float'}
-               and not owned_cursor(model,plan,part)for part in alternatives(shape(source))):return None
+               and not owned_cursor(model,plan,part)for part in alternatives(kind)):return None
         current=model.records.get((plan.index,id(target)))
         if current is None:return None
         kind=shape(current)
@@ -319,14 +484,15 @@ def generate(emitter):
     model=emitter.model;plan=emitter.plan;record=spec.record;record.emitted=True
     if not entry_result(model,plan):
         raise ClassUnsupported(plan.node,'source generator body calls require a resumable recursive call continuation; this generator slice supports bounded ordinary native calls',proof='source generator synchronous typed call region')
-    from .native_types import ListType,TupleType,TupleSequenceType,NullableType,UnionType,EmptyType
+    from .native_types import ListType,TupleType,TupleSequenceType,NullableType,UnionType
+    from .native_source_generator_cursor_ownership import owned_leaf
     def closed(kind):
-        if kind in {'int','bool','int_bool','none','float','str','bytes','range'}or isinstance(kind,EmptyType):return True
+        if owned_leaf(kind):return True
         if isinstance(kind,(ListType,TupleSequenceType)):return closed(kind.element)
         if isinstance(kind,TupleType):return all(closed(part)for part in kind.fields)
         if isinstance(kind,NullableType):return closed(kind.value)
         if isinstance(kind,UnionType):return all(closed(part)for part in kind.alternatives)
-        if isinstance(kind,InstanceType):return not model.gc_classes
+        if isinstance(kind,InstanceType):return kind.name not in model.gc_reaching_classes
         from .native_source_generator_cursor_ownership import cursor as owned_cursor
         return owned_cursor(model,plan,kind)
     from .native_primitive_parameter_places import borrowed_parameter
@@ -342,15 +508,16 @@ def generate(emitter):
     direct.extend(shape(value)for value in owned_sources(model,plan))
     from .native_source_generator_environments import retained_kinds
     retained.extend(retained_kinds(model,plan))
+    routed_cursors=set()
     for name,values in plan.locals.items():
-        stored=_loop_local_schema(model,plan,name,values)
+        stored=_loop_local_schema(model,plan,name,values,routed_cursors)
         local=[stored]if stored is not None else[shape(value)for value in values]
         retained.extend(local);direct.extend(local)
     for kind in retained:
         if not closed(kind):
-            raise ClassUnsupported(plan.node,'this source generator retains a callable, iterator or object whose suspended lifetime/ownership is not implemented; the current frame supports builtin values and owned shared instance handles',types=(('retained value',kind),),proof='owned source generator frame payload')
+            raise ClassUnsupported(plan.node,'this source generator retains a callable, iterator or object whose suspended lifetime/ownership is not implemented; the current frame supports builtin values, linked modules and owned shared instance handles',types=(('retained value',kind),),proof='owned source generator frame payload')
     from .native_source_generator_cursor_ownership import frame as owned_cursor_frame
-    owned_cursor_frame(model,plan,retained,direct=direct)
+    owned_cursor_frame(model,plan,(*retained,*routed_cursors),direct=direct)
     # All frame places remain owned across Rust calls and suspension. Never
     # retain temporary native borrows or an optimizer's stack-local Vec place.
     emitter.primitive_parameters={};emitter.readonly_owned_parameters={}
@@ -362,6 +529,12 @@ def generate(emitter):
     except Unproved as error:
         raise ClassUnsupported(plan.node,'this source generator body needs a suspension-aware lowering for one of its statements ('+str(error)+')',proof='source generator continuation block')from None
     fields,initial=builder.declarations()
+    if spec.has_finally:
+        fields['cleanup']='Option<usize>'
+        initial['cleanup']='None'
+    if getattr(record,'native_throw',False):
+        fields['throw_line']='usize'
+        initial['throw_line']=str(plan.node.lineno)
     frame_fields(emitter,fields,initial)
     context=parameter(model,plan)
     if context:
@@ -373,5 +546,18 @@ def generate(emitter):
     factory='fn '+emitter.function_name(plan)+'('+signature+')->ClassResult<ClassIterator_'+str(record.index)+'>{'+factory_initialize(emitter)+'Ok(Rc::new(RefCell::new(ClassIteratorState_'+str(record.index)+'{running:false,frame:Some('+name+'{scope:class_scope,pc:0,'+','.join(key+':'+value for key,value in initial.items())+'})}))) }'
     body=builder.body()
     captured='let class_defining_class=&frame.class_definition;'if context else''
-    resume='fn class_source_generator_resume_'+i+'(frame:&mut '+name+')->ClassResult<Option<'+emitter.rust_type(shape(record.element))+'>>{let class_scope=frame.scope.clone();'+captured+resume_initialize(emitter)+body+'}'
-    return layout+'\n'+factory+'\n'+resume
+    prefix='let class_scope=frame.scope.clone();'+captured+resume_initialize(emitter)
+    result='ClassResult<'+_resume_type(emitter,record)+'>'
+    cleanup=''
+    if spec.has_finally:
+        arms=''.join(f'Some({index})=>{{'+emitter.statements(statements)+'},'
+                     for index,statements in enumerate(builder.cleanups))
+        cleanup=('fn class_source_generator_cleanup_'+i+'(frame:&mut '+name+')->ClassResult<()>{'+prefix
+                 +'match frame.cleanup.take(){'+arms+'None=>{},_=>unreachable!("source generator cleanup position")}Ok(())}')
+        body=('let outcome=(||->'+result+'{'+body+'})();'
+              +'match outcome{Err(previous)=>{frame.pc=usize::MAX;'
+              +'match class_source_generator_cleanup_'+i+'(frame){'
+              +'Ok(())=>Err(previous),Err(mut error)=>{class_exception_attach_context(&mut error,previous);Err(error)}}},'
+              +'value=>value}')
+    resume='fn class_source_generator_resume_'+i+'(frame:&mut '+name+')->'+result+'{'+prefix+body+'}'
+    return '\n'.join(piece for piece in (layout,factory,cleanup,resume) if piece)

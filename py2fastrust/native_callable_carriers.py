@@ -10,13 +10,14 @@ from dataclasses import dataclass
 
 
 def tag(target):
-    from .native_bound_methods import BoundMethodTarget
+    from .native_bound_methods import BoundMethodTarget,SuperMethodTarget
     from .native_module_calls import BuiltinRef
     from .references import BuiltinIdentity
     if getattr(target,'_native_instance_function_target',False):return 'I'+str(target.definition)+'O'+str(target.class_definition)
     if isinstance(target,BoundMethodTarget):
         from .native_class_descriptors import ClassMethodTarget
         if isinstance(target,ClassMethodTarget):return 'D'+str(target.definition)+'C'+str(target.class_definition)
+        if isinstance(target,SuperMethodTarget):return f'D{target.definition}Super{target.receiver_class}'
         return 'D'+str(target.definition)
     if isinstance(target,BuiltinRef):return 'M_'+target.module+'_'+target.name
     if isinstance(target,BuiltinIdentity):return 'B_'+target.name
@@ -96,7 +97,7 @@ class Registry:
         self.finalized=True
 
     def logical_layout(self,target):
-        from .native_bound_methods import BoundMethodTarget
+        from .native_bound_methods import BoundMethodTarget,structure as bound_structure
         from .native_class_descriptors import ClassMethodTarget
         from .native_value_classes import identity_equal
         from .native_classes import InstanceType
@@ -105,7 +106,7 @@ class Registry:
         model=self.model;provider=model.callable_cells
         if isinstance(target,BoundMethodTarget):
             from .native_source_function_descriptors import structure
-            field_type='Rc<'+(structure(target)if getattr(target,'_native_instance_function_target',False)else'ClassBoundMethod'+str(target.definition))+'>'
+            field_type='Rc<'+(structure(target)if getattr(target,'_native_instance_function_target',False)else bound_structure(target))+'>'
             if getattr(target,'_native_instance_function_target',False):
                 equal=identity_equal(model,target._native_receiver_kind,'left.bound.receiver','right.bound.receiver')+'&&left.bound.function==right.bound.function'
             elif isinstance(target,ClassMethodTarget):
@@ -122,18 +123,23 @@ class Registry:
         if isinstance(plan.node,ast.Lambda):
             fields.append(('environment','Rc<'+model.lambda_cells.payload_type(plan)+'>'))
             equal.append('Rc::ptr_eq(&left.environment,&right.environment)')
-        elif parent:
+        else:
             from .native_function_instances import instanced,reference_type
             if instanced(model.lexical,plan):
                 fields.append(('environment',reference_type(model.lexical,plan)))
-                equal.extend(('Rc::ptr_eq(&left.environment.data,&right.environment.data)',
-                              'Rc::ptr_eq(&left.environment.environment,&right.environment.environment)'))
-            else:
+                equal.append('Rc::ptr_eq(&left.environment.data,&right.environment.data)')
+                if parent:equal.append('Rc::ptr_eq(&left.environment.environment,&right.environment.environment)')
+            elif parent:
                 fields.append(('environment','Rc<'+model.lexical.environment_type(parent)+'>'))
                 equal.append('Rc::ptr_eq(&left.environment,&right.environment)')
         if getattr(model,'module_linker',None)is not None:
             fields.append(('module','ClassModuleRef'))
             equal.append('Rc::ptr_eq(&left.module,&right.module)')
+        from .native_functools_wraps import metadata_kind, metadata_name
+        wrapped = metadata_kind(model, target)
+        if wrapped is not None:
+            self.register(wrapped)
+            fields.append(('wraps_metadata', f'Rc<RefCell<Option<{metadata_name(target)}>>>'))
         code='&&'.join(equal)or'true'
         return Layout(target,tuple(fields),code,code)
 
@@ -155,7 +161,8 @@ class Registry:
         provider=self.model.callable_cells
         self.complete()
         declarations=[]
-        from .native_bound_methods import BoundMethodTarget
+        from .native_bound_methods import BoundMethodTarget,structure as bound_structure
+        from .native_functools_wraps import metadata_declaration
         from .native_class_descriptors import ClassMethodTarget
         declared=set()
         for target in tuple(self.targets.values()):
@@ -176,10 +183,12 @@ class Registry:
                 from .native_callable_field_demand import demand
                 if getattr(provider.bound_methods,'linked',False)and demand(self.model,target).module:fields+=',module:ClassModuleRef'
             from .native_source_function_descriptors import structure
-            name=structure(target)if getattr(target,'_native_instance_function_target',False)else'ClassBoundMethod'+str(target.definition)
+            name=structure(target)if getattr(target,'_native_instance_function_target',False)else bound_structure(target)
             declarations.append('struct '+name+'{'+fields+'}')
         for target in tuple(self.targets.values()):
             layout=self.layout(target);name=payload_type(target)
+            if any(field == 'wraps_metadata' for field, _ in layout.fields):
+                declarations.append(metadata_declaration(self.model, target))
             declarations.append('#[derive('+('Clone'if layout.fields else'Clone,Copy')+')]\nstruct '+name+'{'+','.join(field+':'+kind for field,kind in layout.fields)+'}')
             declarations.append('impl PartialEq for '+name+'{fn eq(&self,other:&Self)->bool{let left=self;let right=other;'+layout.same_value+'}}')
             declarations.append('impl '+name+'{fn class_same_identity(&self,other:&Self)->bool{let left=self;let right=other;'+layout.same_identity+'}}')
@@ -212,17 +221,21 @@ def construct(provider,target,*values):
     current.register(AotFunctionType.from_targets((target,)))
     layout=current.layout(target)
     logical=current.logical_layout(target)
-    if len(values)!=len(logical.fields):raise RuntimeError('callable payload schema differs from its original source capture')
+    original=tuple((name,kind)for name,kind in logical.fields if name!='wraps_metadata')
+    if len(values)!=len(original):raise RuntimeError('callable payload schema differs from its original source capture')
     retained={name for name,_ in layout.fields}
-    return payload_type(target)+'{'+','.join(name+':'+value for(name,_),value in zip(logical.fields,values)if name in retained)+'}'
+    fields=[name+':'+value for(name,_),value in zip(original,values)if name in retained]
+    if 'wraps_metadata' in retained:fields.append('wraps_metadata:Rc::new(RefCell::new(None))')
+    return payload_type(target)+'{'+','.join(fields)+'}'
 
 
 def pattern(provider,target,kind,*,call=False):
     current=registry(provider.model);current.register(kind)
     layout=current.layout(target)
     names={'environment':'class_selected_environment','module':'class_defining_module','bound':'class_selected_method'}
-    fields=','.join(name+':'+names[name]for name,_ in layout.fields)if call else'..'
-    value=payload_type(target)+'{'+fields+'}'
+    fields=[name+':'+names[name]for name,_ in layout.fields if name in names] if call else ['..']
+    if call and any(name not in names for name,_ in layout.fields):fields.append('..')
+    value=payload_type(target)+'{'+','.join(fields)+'}'
     return value if len(kind.targets)==1 else family_type(kind)+'::'+tag(target)+'('+value+')'
 
 

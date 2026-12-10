@@ -19,8 +19,8 @@ class BuiltinRef:
     _native_reference = True
 
 
-from .native_math_calls import UNARY_NAMES as _UNARY, BINARY_NAMES as _BINARY
-MATH_FLOAT_FUNCTIONS = _UNARY + _BINARY
+from .native_math_calls import ANGLE_SCALES, UNARY_NAMES as _UNARY, BINARY_NAMES as _BINARY
+MATH_FLOAT_FUNCTIONS = _UNARY + _BINARY + tuple(ANGLE_SCALES)
 MODULES = {name: ModuleRef(name) for name in ("math", "bisect", "heapq")}
 MEMBERS = {
     "math": {name: BuiltinRef("math",name) for name in
@@ -170,7 +170,12 @@ def try_statement(g,node,environment):
     else:return None
     for name,value in values:
         module="sys"if value is SYS else value.name if isinstance(value,ModuleRef) else value.module
-        if module not in g.trusted_imports or name in g.BUILTINS|{"__name__","__builtins__"}:raise _Unsupported
+        if module not in g.trusted_imports or name in {"__name__", "__builtins__"}:
+            raise _Unsupported
+        # A canonical module member has its own adapter, resolved from the
+        # current environment before a same-named builtin call is considered.
+        if name in g.BUILTINS and not (isinstance(value, BuiltinRef) and value.name == name):
+            raise _Unsupported
         environment[name]=value
     return "",environment
 

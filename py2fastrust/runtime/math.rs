@@ -1,7 +1,7 @@
 // Python math compatibility using Rust std, without an external crate or FFI.
 //
-// Lanczos coefficients, gamma/lgamma, sinpi, the error-function series and
-// continued fraction, and compensated-sum rounding are adapted from CPython:
+// Lanczos coefficients, gamma/lgamma, sinpi, and the error-function series and
+// continued fraction are adapted from CPython:
 // https://github.com/python/cpython/blob/3.14/Modules/mathmodule.c
 // https://github.com/python/cpython/blob/3.10/Modules/mathmodule.c
 // Copyright (c) 2001-2026 Python Software Foundation. All rights reserved.
@@ -16,81 +16,9 @@ fn math_overflow() -> PyException {
     pyerr("OverflowError", "math range error")
 }
 
-// Error-free summation, followed by one nearest-even rounding of the expansion.
-struct MathFsum {
-    partials: Vec<f64>,
-    infinity: f64,
-    special: f64,
-}
-impl MathFsum {
-    fn new() -> Self {
-        Self {
-            partials: Vec::new(),
-            infinity: 0.0,
-            special: 0.0,
-        }
-    }
-    fn push(&mut self, mut x: f64) -> PyResult<()> {
-        let original = x;
-        let mut count = 0;
-        for j in 0..self.partials.len() {
-            let mut y = self.partials[j];
-            if x.abs() < y.abs() {
-                std::mem::swap(&mut x, &mut y);
-            }
-            let high = x + y;
-            let low = y - (high - x);
-            if low != 0.0 {
-                self.partials[count] = low;
-                count += 1;
-            }
-            x = high;
-        }
-        self.partials.truncate(count);
-        if x != 0.0 {
-            if !x.is_finite() {
-                if original.is_finite() {
-                    return Err(pyerr("OverflowError", "intermediate overflow in fsum"));
-                }
-                if original.is_infinite() {
-                    self.infinity += original;
-                }
-                self.special += original;
-                self.partials.clear();
-            } else {
-                self.partials.push(x);
-            }
-        }
-        Ok(())
-    }
-    fn finish(mut self) -> PyResult<f64> {
-        if self.special != 0.0 {
-            if self.infinity.is_nan() {
-                return Err(pyerr("ValueError", "-inf + inf in fsum"));
-            }
-            return Ok(self.special);
-        }
-        let mut high = self.partials.pop().unwrap_or(0.0);
-        let mut low = 0.0;
-        while let Some(y) = self.partials.pop() {
-            let x = high;
-            high = x + y;
-            low = y - (high - x);
-            if low != 0.0 {
-                break;
-            }
-        }
-        if self.partials.last().map_or(false, |&last| {
-            (low < 0.0 && last < 0.0) || (low > 0.0 && last > 0.0)
-        }) {
-            let twice = low * 2.0;
-            let rounded = high + twice;
-            if rounded - high == twice {
-                high = rounded;
-            }
-        }
-        Ok(high)
-    }
+fn math_accuracy_vm_error(error: &'static str) -> PyException {
+    let (kind, message) = error.split_once(": ").unwrap();
+    pyerr(kind, message)
 }
 
 fn math_two_sum(a: f64, b: f64) -> (f64, f64) {
@@ -166,70 +94,6 @@ fn math_scale(mut x: f64, mut exponent: i64) -> f64 {
     }
     x * f64::from_bits(((exponent + 1023) as u64) << 52)
 }
-fn math_nextafter(x: f64, y: f64, steps: u64) -> f64 {
-    if steps == 0 {
-        return x;
-    }
-    if x.is_nan() {
-        return x;
-    }
-    if y.is_nan() || x == y {
-        return y;
-    }
-    let sign = 1u64 << 63;
-    let a = x.to_bits();
-    let b = y.to_bits();
-    let ax = a & !sign;
-    let ay = b & !sign;
-    if (a ^ b) & sign != 0 {
-        if ax + ay <= steps {
-            y
-        } else if ax < steps {
-            f64::from_bits((b & sign) | (steps - ax))
-        } else {
-            f64::from_bits((a & sign) | (ax - steps))
-        }
-    } else if ax > ay {
-        if steps >= ax - ay {
-            y
-        } else {
-            f64::from_bits((a & sign) | (ax - steps))
-        }
-    } else if steps >= ay - ax {
-        y
-    } else {
-        f64::from_bits((a & sign) | (ax + steps))
-    }
-}
-fn math_remainder(x: f64, y: f64) -> PyResult<f64> {
-    if x.is_nan() {
-        return Ok(x);
-    }
-    if y.is_nan() {
-        return Ok(y);
-    }
-    if x.is_infinite() || y == 0.0 {
-        return Err(math_domain());
-    }
-    if y.is_infinite() {
-        return Ok(x);
-    }
-    let a = x.abs();
-    let b = y.abs();
-    let remainder = a % b;
-    let complement = b - remainder;
-    let r = if remainder < complement {
-        remainder
-    } else if remainder > complement {
-        -complement
-    } else if (0.5 * (a - remainder)) % b == 0.0 {
-        remainder
-    } else {
-        -remainder
-    };
-    Ok(if x.is_sign_negative() { -r } else { r })
-}
-
 fn math_sinpi(x: f64) -> f64 {
     let y = x.abs() % 2.0;
     let result = match (2.0 * y).round() as u32 {
@@ -682,14 +546,14 @@ impl Runtime {
                 return Ok(result);
             }
             "fsum" => {
-                let mut accumulator = MathFsum::new();
+                let mut accumulator = MathFsum::default();
                 let iterator = self.iter(args[0].clone())?;
                 self.math_keep(root, base, iterator.clone());
                 while let Some(value) = self.next(iterator.clone())? {
                     let value = self.math_keep(root, base + 1, value);
-                    accumulator.push(self.math_float(&value)?)?;
+                    math_fsum_push(&mut accumulator, self.math_float(&value)?).map_err(math_accuracy_vm_error)?;
                 }
-                return Ok(Value::Float(accumulator.finish()?.into()));
+                return Ok(Value::Float(math_fsum_finish(accumulator).map_err(math_accuracy_vm_error)?.into()));
             }
             "sumprod" => {
                 let first = self.iter(args[0].clone())?;
@@ -863,15 +727,15 @@ impl Runtime {
                     .map(|(_, value)| value.clone())
                     .unwrap_or(Value::None);
                 let steps = if matches!(steps, Value::None) {
-                    1
+                    None
                 } else {
                     let n = self.as_int(&steps)?;
                     if n.is_negative() {
                         return Err(pyerr("ValueError", "steps must be a non-negative integer"));
                     }
-                    n.to_i128()
+                    Some(n.to_i128()
                         .map(|n| n.min(u64::MAX as i128) as u64)
-                        .unwrap_or(u64::MAX)
+                        .unwrap_or(u64::MAX))
                 };
                 return Ok(Value::Float(math_nextafter(x, y, steps).into()));
             }
@@ -928,7 +792,7 @@ impl Runtime {
             0.0
         };
         if name == "remainder" {
-            return math_remainder(x, y).map(|value| Value::Float(value.into()));
+            return math_remainder(x, y).map(|value| Value::Float(value.into())).map_err(math_accuracy_vm_error);
         }
         if name == "fmod" {
             if x.is_nan() {

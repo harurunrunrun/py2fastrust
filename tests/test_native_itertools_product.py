@@ -128,6 +128,42 @@ CASES={'argument_order': 'from itertools import product\n'
                             ' print(v)\n'
                             ' return v\n'
                             'print(product(mark([1]),other=mark(2)))\n',
+ 'keyword_count_before_names_and_repeat': '''from itertools import product
+
+def pool():
+    print("pool argument")
+    return [1]
+
+def pull(value):
+    print("unexpected pool consumption", value)
+    return value
+
+def keyword(label, value):
+    print(label)
+    return value
+
+try:
+    product(map(pull, pool()), repeat=keyword("repeat argument", "bad"), depth=keyword("depth argument", 1))
+except TypeError as error:
+    print(str(error))
+
+try:
+    product([1], colors=1, depth=1)
+except TypeError as error:
+    print(str(error))
+
+try:
+    product(repeat=-1, colors=1, depth=1)
+except TypeError as error:
+    print(str(error))
+
+try:
+    product(1, depth=1)
+except TypeError as error:
+    print(str(error))
+
+print(list(product([1, 2], repeat=2)))
+''',
  'zero_inputs': 'from itertools import product\n'
                 'print(list(product()),list(product(repeat=0)),list(product(repeat=3)))\n',
  'zero_repeat_does_not_consume': 'from itertools import product\n'
@@ -160,7 +196,7 @@ class ProductTests(unittest.TestCase):
             with self.subTest(name=name):self.check(name)
 
     def test_errors_and_constructor_validation(self):
-        for name in ('constructor_source_error', 'invalid_repeat_before_source_pull', 'noniterable_source', 'negative_repeat', 'none_repeat', 'float_repeat', 'unknown_keyword_effects'):
+        for name in ('constructor_source_error', 'invalid_repeat_before_source_pull', 'noniterable_source', 'negative_repeat', 'none_repeat', 'float_repeat', 'unknown_keyword_effects', 'keyword_count_before_names_and_repeat'):
             with self.subTest(name=name):self.check(name)
 
     def test_loops_and_tuple_sequence_unpacking(self):

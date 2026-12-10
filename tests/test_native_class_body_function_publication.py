@@ -1,6 +1,5 @@
 """Class-body callable reads preserve actual preceding source publication."""
 import unittest
-from py2fastrust import transpile,TranspileOptions
 import test_native_class_iterators as iterator_tests
 import test_native_module_linking as linked_tests
 
@@ -212,6 +211,12 @@ type=choose(False)
 def argument():print('argument');return 5
 class Box:value=type(argument())
 '''
+CASES['decorated_source_publication']='''def decorate(function):return function
+@decorate
+def type(value):return value+7
+class Box:value=type(3)
+print(Box.value)
+'''
 
 class FunctionPublicationExecutionTests(iterator_tests.IteratorExecutionTests):
  cases=CASES
@@ -228,12 +233,6 @@ class FunctionPublicationModuleTests(unittest.TestCase):
    'main.py':'import left\nimport right\nprint(left.Box.value,right.Box.value,left.saved is left.type)\n',
    'left.py':'state=[]\ndef type(value,items=state):\n items.append(value)\n return len(items)\nsaved=type\nclass Box:value=type(3)\n',
    'right.py':'def type(value):return value+20\nclass Box:value=type(3)\n'})
-
-class FunctionPublicationBoundaries(unittest.TestCase):
- def test_decorated_source_publication_keeps_explicit_boundary(self):
-  result=transpile('def decorate(function):return function\n@decorate\ndef type(value):return value+7\nclass Box:value=type(3)\nprint(Box.value)\n',TranspileOptions(license='none'))
-  self.assertFalse(result.success)
-  self.assertTrue(any('decorat'in diagnostic.message.lower()for diagnostic in result.diagnostics),result.diagnostics)
 
 class FunctionPublicationProofTests(unittest.TestCase):
  def model(self,source,others=None):
@@ -258,9 +257,8 @@ class FunctionPublicationProofTests(unittest.TestCase):
   cleanup=[row for row in model.unit.bindings if row.role=='store'and row.name.endswith(':len')]
   self.assertEqual(len(cleanup),1)
   self.assertTrue(_is_unbinding(cleanup[0],nodes))
-  result=transpile(source,TranspileOptions(license='none'))
-  self.assertFalse(result.success)
-  self.assertTrue(any('caught exception object'in diagnostic.message for diagnostic in result.diagnostics),result.diagnostics)
+  from tests.test_native_exception_handlers import compare
+  compare(self,source+'print(Box.value)\n','')
  def test_unreferenced_function_proof_and_all_reference_barriers(self):
   import ast
   from py2fastrust.native_class_body_function_reads import _unbinding_can_execute,_effects_closed

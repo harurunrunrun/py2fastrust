@@ -218,9 +218,12 @@ class ConstantFieldProjectionTests(unittest.TestCase):
     def test_boolean_only_slots_project_in_every_integer_mode(self):
         for mode in ('i64','i128','bigint'):
             result,registry=self.capture(CASES['boolean_only_all_integer_modes'][0],mode)
-            owner=next(owner for owner in registry.model.classes.values()if owner.node.name=='Toggle')
-            self.assertIn((owner.index,0),registry.fields)
-            self.assertNotIn('field_0:',self.items(result.rust_source)['struct','ClassData_'+str(owner.index)])
+            owners=[owner for owner in registry.model.classes.values() if owner.used and owner.node.name=='Toggle']
+            self.assertTrue(owners)
+            items=self.items(result.rust_source)
+            for owner in owners:
+                self.assertIn((owner.index,0),registry.fields)
+                self.assertNotIn('field_0:',items['struct','ClassData_'+str(owner.index)])
 
     def test_reference_backed_integer_owner_keeps_original_storage(self):
         source=CASES['literal_and_dynamic_fields'][0]

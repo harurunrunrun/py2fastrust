@@ -263,7 +263,7 @@ static CLASS_LINE_BUFFER:ClassLineBuffer=ClassLineBuffer(std::cell::UnsafeCell::
 #[allow(dead_code)]
 fn class_read_line_view(scope:&ClassScope)->Result<&'static String,String> {
     let mut io=scope.io.borrow_mut();
-    if !io.output.is_empty()&&native_input_needs_flush(){native_flush_output(&mut io.output)?;}
+    if !io.output.is_empty(){native_flush_output(&mut io.output)?;}
     let value=unsafe{&mut *CLASS_LINE_BUFFER.0.get()};
     io.input.read_text_into(value,None,true).map_err(StandardInputError::native_message)?;
     if value.is_empty(){return Err("EOFError: EOF when reading a line".into());}

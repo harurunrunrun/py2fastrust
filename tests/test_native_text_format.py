@@ -31,6 +31,14 @@ CASES={
  'string_spec_error':'print("{:d}".format("x"))\n',
  'bytes_spec_error':'print("{:d}".format(b"x"))\n',
  'constructor_field_fixed_point':'class Values:\n def __init__(self,n):self.n=n\n def describe(self,p):return "p={0}, n={1}".format(p,self.n)\nprint(Values(9).describe(3))\n',
+ 'dynamic_input':'template=input()\nscore=int(input())\nprint(template.format(score))\n',
+ 'dynamic_roots':'for template in ("{{score}} {0:0{1}d} {name!r}", "{:{}} {name!s}", "{0!s:^6}", "{name!a}", "{2}", "{missing!q}", "{} {0}", "{0} {}", "{0! ", "{0! }", "{0!", "{0!s", "{0!sr}", "{0", "}", "{", "{0:{1:{2}}}", "{9999999999999999999x}"):\n'
+                 ' try:print(template.format(7,4,name="hello"))\n'
+                 ' except (ValueError,IndexError,KeyError) as error:print(str(error))\n',
+ 'unicode_dynamic_roots':'print(input().format(7,4,name="β😊"))\n',
+ 'dynamic_without_arguments':'print(input().format())\n',
+ 'literal_tuple_fields':'point=(int(input()),("x",int(input())))\nprint("{0[0]:04d}:{point[1][1]}:{point[1][0]!r}".format(point,point=point))\n',
+ 'literal_tuple_failure_order':'print("{0[9].!q}".format((7,)))\n',
 }
 
 
@@ -43,7 +51,7 @@ class TextFormatProtocolTests(unittest.TestCase):
 
     def test_unimplemented_template_protocols_are_explicit(self):
         for source,detail in (
-            ('template="{}"\nprint(template.format(3))\n','nonliteral template'),
+            ('template="{}"\nprint(template.format([3]))\n','nonliteral template'),
             ('print("{0.real}".format(3))\n','attribute or subscript traversal'),
             ('print("{0[0]}".format([3]))\n','attribute or subscript traversal')):
             result=transpile(source)
@@ -56,6 +64,18 @@ class TextFormatProtocolTests(unittest.TestCase):
 class TextFormatExecutionTests(unittest.TestCase):
     cases=CASES
     check=helpers.IteratorExecutionTests.check
+    inputs={'dynamic_input':'gain={:04d}\n7\n',
+            'unicode_dynamic_roots':'{٠:0{١}d}|{name!a}\n',
+            'dynamic_without_arguments':'{{literal}}\n',
+            'literal_tuple_fields':'4\n11\n'}
+
+    def test_runtime_templates_and_error_order(self):
+        for name in ('dynamic_input','dynamic_roots','unicode_dynamic_roots','dynamic_without_arguments'):
+            with self.subTest(name=name):self.check(name)
+
+    def test_original_literal_tuple_traversal(self):
+        for name in ('literal_tuple_fields','literal_tuple_failure_order'):
+            with self.subTest(name=name):self.check(name)
 
     def test_roots_conversions_and_specs(self):
         for name in ('roots_and_extra','automatic_escaping','conversion_fields','numeric_specs',

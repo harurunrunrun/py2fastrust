@@ -36,7 +36,10 @@ class Catalog:
                 if unit.scopes[binding.owner].kind=='module'and binding.role not in {'load','parameter'}and binding.name!='*'))
             records={item.node:item for item in unit.imports}
             for node in ast.walk(unit.tree):
-                if is_star(node):self.stars[id(node)]=Star(node,unit,records[unit.ordinal(node)].module)
+                if is_star(node):
+                    record = records.get(unit.ordinal(node))
+                    if record is not None and record.origin != 'missing':
+                        self.stars[id(node)]=Star(node,unit,record.module)
             self.exports[unit.name]=self.explicit_exports(unit)
         for module in program.modules:
             if module.name not in self.exports:
@@ -80,8 +83,13 @@ class Catalog:
         if isinstance(statement,ast.AnnAssign)and statement.target is target:value=statement.value
         if value is None or statement not in unit.tree.body:return Exports((),error=reason)
         if any(binding.name=='__all__'and binding.role=='load'and unit.scopes[binding.owner].kind=='module'for binding in unit.bindings):return Exports((),error=reason)
-        try:literal=ast.literal_eval(value)
-        except (ValueError,TypeError,SyntaxError):return Exports((),error=reason)
+        try:
+            if isinstance(value,ast.Call):raise ValueError
+            literal=ast.literal_eval(value)
+        except (ValueError,TypeError,SyntaxError):
+            from .native_closed_source_values import Unproved,derive
+            try:literal=derive(unit,statement,value)
+            except Unproved as error:return Exports((),error=reason+' ('+str(error)+')')
         if isinstance(literal,(str,bytes,list,tuple)):
             items=tuple(literal);names=tuple(dict.fromkeys(item for item in items if isinstance(item,str)))
             return Exports(names,True,items)
@@ -194,7 +202,7 @@ def emit(emitter,node):
 
 
 def resolve_package_children(resolver,module,importer,node):
-    """Resolve literal from-list children as metadata, never execute a module."""
+    """Resolve proved from-list children as metadata without executing a module."""
     unit=resolver.units.get(module.name)
     if unit is None:return ()
     table=Catalog.explicit_exports(unit)

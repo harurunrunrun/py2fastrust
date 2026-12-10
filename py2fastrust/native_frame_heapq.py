@@ -1,6 +1,31 @@
 """Captured heapq operations on the original shared builtin list handle."""
 from dataclasses import dataclass,field
-from .native_heapq import CORE,NAMES,orderable
+from .native_heapq import CORE,NAMES
+
+
+def requires_stream_merge(analysis):
+    from .native_module_calls import BuiltinRef
+    return any(BuiltinRef('heapq','merge') in call.identity.alternatives
+               for facts in analysis.scopes.values()for call in facts.calls.values())
+
+
+def requires_shared_list_keys(analysis):
+    from .native_module_calls import BuiltinRef
+    from .native_types import ListType, alternatives
+
+    if 'heapq' not in analysis.graph.unit.native_imports:return False
+    for facts in analysis.scopes.values():
+        for site, call in facts.calls.items():
+            if not any(isinstance(identity, BuiltinRef) and identity.module == 'heapq'
+                       and identity.name.removesuffix('_max') in CORE for identity in call.identity.alternatives):
+                continue
+            term = analysis.graph.expressions.get(site)
+            if term is None or term.operation != 'call' or not term.operands[1]:continue
+            receiver = facts.expressions.get(term.operands[1][0].site)
+            for kind in alternatives(receiver):
+                if isinstance(kind, ListType) and any(isinstance(item, ListType) for item in alternatives(kind.element)):
+                    return True
+    return False
 
 
 @dataclass
@@ -36,9 +61,11 @@ class HeapAdapter:
     @staticmethod
     def analyze(model,plan,node,identity,call_arguments,arguments,keywords,environment,*,factory):
         from .native_classes import Cell,ClassUnsupported,shape,domain
-        from .native_types import alternatives
         from .call_semantics import FunctionSignature
         from .native_union_sequences import branches
+        if identity.name=='merge':
+            from .native_heap_merge import analyze
+            return analyze(model,plan,node,arguments,keywords,environment,factory)
         if identity.name in {"nlargest","nsmallest"}:
             from .native_heap_selection import analyze
             return analyze(model,plan,node,identity,call_arguments,arguments,keywords,environment,factory=factory)
@@ -56,13 +83,9 @@ class HeapAdapter:
             if heap.tag=='list':
                 known=True
                 if len(arguments)==2:model.contribute(heap.args[0],arguments[1],node)
-                element=shape(heap.args[0])
                 from .native_fallible_heapq import analyze as fallible_comparison
                 comparator=fallible_comparison(model,plan,node,identity.name,heap,environment)
                 if comparator is not None:record.comparators[shape(heap)]=comparator
-                if model.final and element is not None:
-                    if model.integer=='bigint'and element!='float'and any(kind=='float'for kind in alternatives(element)):
-                        raise ClassUnsupported(node,'this heap needs exact BigInt/float comparison; that numeric interoperation adapter is not implemented',proof='BigInt and binary64 heap ordering')
                 if operation not in {'heapify','heappush'}:
                     if not model.namespace.contribute(result,heap.args[0],node,force=True):model.contribute(result,heap.args[0],node)
             elif heap.tag is not None:known=True
@@ -76,6 +99,9 @@ class HeapAdapter:
         from .native_class_builtins import _type_name,_error
         from .native_heapq import _comparator
         from .native import _string
+        if identity.name=='merge':
+            from .native_heap_merge import emit
+            return emit(emitter,node,record,arguments,keywords)
         if identity.name in {"nlargest","nsmallest"}:
             from .native_heap_selection import emit
             return emit(emitter,node,identity,record,arguments,keywords)
@@ -111,7 +137,8 @@ class HeapAdapter:
 def runtime(model):
     names=getattr(model,'native_frame_heaps',())
     from .native_fallible_heapq import runtime as fallible_runtime
-    fallible=fallible_runtime(model)
+    from .native_heap_selection_cmp import runtime as cmp_selection_runtime
+    fallible="\n".join(filter(None,(fallible_runtime(model),cmp_selection_runtime(model))))
     if not names:return fallible
     from .native_heapq import HELPERS
     from .rust_pruning import select_named_rust_items

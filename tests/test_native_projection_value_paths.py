@@ -226,16 +226,20 @@ class ProjectionValuePathModelTests(unittest.TestCase):
   self.assertEqual(facts.header_storage[unit.ordinal(loop)]['row'],SharedListType('int'))
   self.assertTrue(any(isinstance(part,Variable)for part in facts.values[site].alternatives))
 
- def test_unknown_and_recursive_source_allocations_keep_positioned_boundaries(self):
-  for source in ('rows=[]\nrows.append(rows)\nprint(rows)\n','rows=[eval(input())]\nprint(rows[0])\n'):
-   unit=build_program(source,'projection_boundary.py').main
-   self.assertIsNone(analyze(unit).scope().allocations[unit.ordinal(unit.tree.body[0].value)])
-   for mode in ('i64','i128','bigint'):
-    with self.subTest(mode=mode,source=source),patch('py2fastrust.codegen.generate',side_effect=AssertionError('VM backend used')):
-     result=transpile(source,TranspileOptions(integer=mode,filename='projection_boundary.py',license='none'))
-     self.assertFalse(result.success);self.assertIsNone(result.rust_source)
-     self.assertEqual((result.diagnostics[0].code,result.diagnostics[0].line,result.diagnostics[0].filename),('E006',1,'projection_boundary.py'))
-     self.assertIn('finite',result.diagnostics[0].message)
+ def test_recursive_list_does_not_enter_scalar_allocation_inference(self):
+  unit=build_program('rows=[]\nrows.append(rows)\nprint(rows)\n','projection_boundary.py').main
+  self.assertIsNone(analyze(unit).scope().allocations[unit.ordinal(unit.tree.body[0].value)])
+
+ def test_unknown_source_allocation_has_positioned_boundary(self):
+  source='rows=[eval(input())]\nprint(rows[0])\n'
+  unit=build_program(source,'projection_boundary.py').main
+  self.assertIsNone(analyze(unit).scope().allocations[unit.ordinal(unit.tree.body[0].value)])
+  for mode in ('i64','i128','bigint'):
+   with self.subTest(mode=mode),patch('py2fastrust.codegen.generate',side_effect=AssertionError('VM backend used')):
+    result=transpile(source,TranspileOptions(integer=mode,filename='projection_boundary.py',license='none'))
+    self.assertFalse(result.success);self.assertIsNone(result.rust_source)
+    self.assertEqual((result.diagnostics[0].code,result.diagnostics[0].line,result.diagnostics[0].filename),('E006',1,'projection_boundary.py'))
+    self.assertIn('finite',result.diagnostics[0].message)
 
  def test_indirect_table_backedges_resolve_row_value_types(self):
   unit=build_program(PROGRAMS['indirected_numeric_table'],'indirect_table.py').main
@@ -247,6 +251,11 @@ class ProjectionValuePathModelTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class ProjectionValuePathExecutionTests(unittest.TestCase):
+ def test_recursive_list_repr(self):
+  from test_native_exception_handlers import compare
+  compare(self,'rows=[]\nprint(rows)\nrows.append(rows)\nprint(rows)\n'
+               'rows.append(rows)\nprint(repr(rows),str(rows))\nrows.clear()\nprint(rows)\n','')
+
  def check(self,name):
   source=PROGRAMS[name];filename='projection_case.py'
   controls={}

@@ -44,11 +44,15 @@ def _bind(arguments,keywords,*,method):
     return values,None
 
 
-def _analyze(model,plan,node,source,key,environment,*,method,error=None):
+def _analyze(model,plan,node,source,key,environment,*,method,error=None,reverse=None):
     from .native_classes import Cell,shape,Environment
+    from .native_source_lengths import analyze_truth
     from .native_types import alternatives,EmptyType
     kind=None
-    if method:element=source.root().args[0]
+    if method:
+        if error is None and reverse is not None:
+            analyze_truth(model, plan, node, reverse, environment, identity='sort_reverse')
+        element=source.root().args[0]
     else:
         from .native_immediate_generators import GeneratorType
         if isinstance(shape(source),GeneratorType):
@@ -61,6 +65,8 @@ def _analyze(model,plan,node,source,key,environment,*,method,error=None):
                 from .native_source_lengths import analyze_hint
                 analyze_hint(model,plan,node,source,environment,'sorted')
                 element=model.iterators.demand(plan,node,Cell(kind),environment)
+        if error is None and reverse is not None:
+            analyze_truth(model, plan, node, reverse, environment, identity='sort_reverse')
     site=SortSite(key,element,source_kind=kind,error=error)
     _sites(model)[(plan.index,id(node))]=site
     if not error and not isinstance(shape(element),EmptyType)and any(value!='none'for value in alternatives(shape(key))):
@@ -70,7 +76,8 @@ def _analyze(model,plan,node,source,key,environment,*,method,error=None):
         ordinary=model.cell(plan,node,identity=('sorting_ordinary_key',method))
         has_ordinary=False
         for branch in alternatives(shape(key)):
-            if isinstance(branch,CmpKeyType):site.comparators[branch]=analyze_comparison(model,plan,node,branch,element,inside)
+            if isinstance(branch,CmpKeyType):
+                site.comparators[branch]=analyze_comparison(model,plan,node,branch,element,inside,truth_operator=ast.Lt())
             elif branch!='none':
                 cell=Cell('function',branch.targets)if getattr(branch,'_native_function_reference',False)else Cell(branch)
                 model.contribute(ordinary,cell,node);has_ordinary=True
@@ -91,14 +98,16 @@ def analyze_builtin(model,plan,node,arguments,keywords,environment,*,factory):
     if error and len(arguments)!=1:
         _sites(model)[(plan.index,id(node))]=SortSite(Cell('none'),Cell(),error=error)
         return factory('none')
-    site=_analyze(model,plan,node,arguments[0],(values or{}).get('key',Cell('none')),environment,method=False,error=error)
+    values = values or {}
+    site=_analyze(model,plan,node,arguments[0],values.get('key',Cell('none')),environment,method=False,error=error,reverse=values.get('reverse'))
     return factory('list',(site.element,))
 
 
 def analyze_method(model,plan,node,receiver,arguments,keywords,environment):
     from .native_classes import Cell
     values,error=_bind(arguments,keywords,method=True)
-    _analyze(model,plan,node,receiver,(values or{}).get('key',Cell('none')),environment,method=True,error=error)
+    values = values or {}
+    _analyze(model,plan,node,receiver,values.get('key',Cell('none')),environment,method=True,error=error,reverse=values.get('reverse'))
     return model.cell(plan,node,'none')
 
 
@@ -211,31 +220,29 @@ def _sort(emitter,node,values,element,reverse,key,site):
     return code
 
 
-def emit_builtin(emitter,node,arguments,keywords,wanted):
+def prepare_sorted_values(emitter,node,source,keywords,site):
     from .native_classes import Expression,shape
-    from .native_types import ListType,alternatives
-    site=_sites(emitter.model)[(emitter.plan.index,id(node))]
-    if site.error and site.source_kind is None:return Expression(_error(emitter,node,site.error,wanted),wanted)
+    from .native_types import alternatives
     key=keywords.get('key',Expression('()','none'));reverse=keywords.get('reverse',Expression('false','bool'))
     values,direction,current=(emitter.fresh()for _ in range(3))
     element=shape(site.element)
     from .native_classes import domain
     from .native_class_mappings import mapping_kind
     from .native_immediate_generators import GeneratorType
-    if isinstance(arguments[0].kind,GeneratorType):
+    if isinstance(source.kind,GeneratorType):
         def append(e,item):
             reserve=e.at(f'{values}.try_reserve(1).map_err(|_|"MemoryError: cannot allocate list".to_owned())',node)
             return reserve+';'+f'{values}.push({e.coerce(item,element,node)});'
-        consumed=emitter.model.generators.consume(emitter,node,'sorted',arguments[0],[],{},'none',append_item=append)
+        consumed=emitter.model.generators.consume(emitter,node,'sorted',source,[],{},'none',append_item=append)
         materialize=f'let mut {values}=Vec::<{emitter.rust_type(element)}>::new();'+consumed.code+';'
-    elif all(mapping_kind(kind)for kind in alternatives(arguments[0].kind)):
+    elif all(mapping_kind(kind)for kind in alternatives(source.kind)):
         from .native_float_sorting import guard_source
-        guard_source(emitter,node,arguments[0])
-        materialize=f'let mut {values}='+emitter.model.mappings.sorted_values(emitter,node,arguments[0],element)+';'
-    elif domain(arguments[0].kind)=='list'and arguments[0].kind.element==element:
-        materialize=f'let mut {values}={arguments[0].code}.borrow().clone();'
+        guard_source(emitter,node,source)
+        materialize=f'let mut {values}='+emitter.model.mappings.sorted_values(emitter,node,source,element)+';'
+    elif domain(source.kind)=='list'and source.kind.element==element:
+        materialize=f'let mut {values}={source.code}.borrow().clone();'
     else:
-        original=arguments[0]
+        original=source
         from .native_source_iteration import has_protocol
         setup=''
         if has_protocol(emitter.model,original.kind):
@@ -252,8 +259,18 @@ def emit_builtin(emitter,node,arguments,keywords,wanted):
         materialize=(setup+f'let mut {values}=Vec::<{emitter.rust_type(element)}>::new();'+reserve_hint(emitter,node,values,hint)+
             f'loop{{let Some({current})=({pulled.code})else{{break;}};{values}.push({item});}}')
     body=(materialize+
-        ( _error(emitter,node,site.error,'none')+';'if site.error else'')+f'let {direction}={emitter.truth(reverse)};'+
-        _sort(emitter,node,values,element,direction,key,site)+f'Ok(class_list({values}))')
+        ( _error(emitter,node,site.error,'none')+';'if site.error else'')+f'let {direction}={emitter.truth(reverse,node,identity="sort_reverse")};'+
+        _sort(emitter,node,values,element,direction,key,site))
+    return body,values,element
+
+
+def emit_builtin(emitter,node,arguments,keywords,wanted):
+    from .native_classes import Expression
+    from .native_types import ListType
+    site=_sites(emitter.model)[(emitter.plan.index,id(node))]
+    if site.error and site.source_kind is None:return Expression(_error(emitter,node,site.error,wanted),wanted)
+    body,values,element=prepare_sorted_values(emitter,node,arguments[0],keywords,site)
+    body+=f'Ok(class_list({values}))'
     from .native_class_calls import entry_result
     if entry_result(emitter.model,emitter.plan):code='( ||->Result<'+emitter.rust_type(ListType(element))+',NativeError>{'+body+'})()?'
     else:code='(async{'+body+'}).await?'
@@ -280,7 +297,7 @@ def emit_method(emitter,node):
     from .native_class_calls import entry_result
     operation=_sort(emitter,node,values,element,direction,key,site)+'Ok::<(),NativeError>(())'
     operation=('(||->Result<(),NativeError>{'+operation+'})()'if entry_result(emitter.model,emitter.plan)else'(async{'+operation+'}).await')
-    body=(f'let {direction}={emitter.truth(reverse)};let mut {values}=std::mem::take(&mut *{receiver.code}.borrow_mut());'
+    body=(f'let {direction}={emitter.truth(reverse,node,identity="sort_reverse")};let mut {values}=std::mem::take(&mut *{receiver.code}.borrow_mut());'
         f'let {result}='+operation+';'
         # A zero-sized element Vec always reports capacity usize::MAX; use its length.
         f'let {modified}={{let detached={receiver.code}.borrow();if std::mem::size_of_val(detached.as_slice())==0&&detached.capacity()==usize::MAX{{!detached.is_empty()}}else{{detached.capacity()!=0}}}};*{receiver.code}.borrow_mut()={values};'

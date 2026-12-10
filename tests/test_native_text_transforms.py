@@ -20,6 +20,49 @@ class NativeTextTransformTests(unittest.TestCase):
         compare(self, 'for fill in ["", "ab"]:\n    try:\n        print("a".ljust(3, fill))\n    except TypeError as error:\n        print(error)\n'
                 '', '')
 
+    def test_invalid_argument_types_raise_after_evaluation(self):
+        compare(self, '''def fill():
+    print('fill evaluated')
+    return None
+try:
+    print('R'.center(None, fill()))
+except TypeError as error:
+    print(str(error))
+try:
+    print('R'.center(3, fill()))
+except TypeError as error:
+    print(str(error))
+try:
+    print('R'.removeprefix(1))
+except TypeError as error:
+    print(str(error))
+try:
+    print('R'.removesuffix(None))
+except TypeError as error:
+    print(str(error))
+''', '')
+
+    def test_nullable_padding_and_affix_operands_keep_valid_arms(self):
+        source = '''valid = int(input())
+width = 3 if valid else None
+affix = 'L' if valid else None
+try:
+    print('R'.zfill(width))
+except TypeError as error:
+    print(str(error))
+try:
+    print('R'.rjust(3, affix))
+except TypeError as error:
+    print(str(error))
+try:
+    print('LR'.removeprefix(affix))
+except TypeError as error:
+    print(str(error))
+'''
+        for stdin in ('0\n', '1\n'):
+            with self.subTest(stdin=stdin):
+                compare(self, source, stdin)
+
 
 if __name__ == '__main__':
     unittest.main()

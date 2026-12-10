@@ -43,6 +43,11 @@ def analyze(model,plan,node,identity,arguments,keywords,*,factory):
     from .native_types import EMPTY
     model.native_exit_used=True
     if not isinstance(identity,BuiltinRef):model.native_quitter_used=True
+    if binding_error(identity,len(arguments),keywords) is None:
+        payload=arguments[0]if arguments else dict(keywords).get('code')
+        if payload is not None:
+            from .native_exit_display import register
+            register(model,plan,node,identity,payload)
     return factory(EMPTY)
 
 
@@ -60,22 +65,25 @@ def never_returns(model,plan,node):
             and all(is_exit(target)for target in kind.targets)for kind in choices)
 
 
-def _payload_supported(kind,seen=None):
+def _payload_supported(model,kind,seen=None,representation=False):
     from .native_types import alternatives,ListType,TupleType,TupleSequenceType,EmptyType
-    from .native_classes import shape
+    from .native_classes import InstanceType,shape
+    from .native_source_display import selected
     seen=set()if seen is None else seen
-    if kind in seen:return True
-    seen.add(kind)
+    if (kind,representation) in seen:return True
+    seen.add((kind,representation))
     if isinstance(kind,EmptyType):return True
     for item in alternatives(kind):
         if item!=kind:
-            if not _payload_supported(item,seen):return False
+            if not _payload_supported(model,item,seen,representation):return False
         elif isinstance(item,(ListType,TupleSequenceType)):
-            if not _payload_supported(item.element,seen):return False
+            if not _payload_supported(model,item.element,seen,True):return False
         elif isinstance(item,TupleType):
-            if not all(_payload_supported(field,seen)for field in item.fields):return False
+            if not all(_payload_supported(model,field,seen,True)for field in item.fields):return False
         elif getattr(item,'_native_class_mapping',False):
-            if not all(_payload_supported(shape(cell),seen)for cell in (item.record.key,item.record.value)):return False
+            if not all(_payload_supported(model,shape(cell),seen,True)for cell in (item.record.key,item.record.value)):return False
+        elif isinstance(item,InstanceType):
+            if selected(model,item,representation) is None:return False
         elif item not in {'int','bool','int_bool','none','str','bytes','float'} and not getattr(item,'_native_builtin_singleton',False):return False
     return True
 
@@ -91,13 +99,13 @@ def emit(emitter,node,identity,arguments,keywords,wanted):
     error=binding_error(identity,len(arguments),keywords)
     if error:return Expression(emitter.at(f'Err::<{emitter.rust_type(wanted)},String>({_string(error)}.into())',node),wanted)
     value=arguments[0]if arguments else dict(keywords).get('code',Expression('()','none'))
-    if not _payload_supported(value.kind):
-        raise ClassUnsupported(node,'this exit status needs deferred Python __str__/__repr__ dispatch for its payload; native termination currently retains builtin scalar and container payloads',types=(('status',value.kind),),proof='deferred SystemExit payload display protocol')
+    from .native_exit_display import payload_kinds,renderer
+    if not all(_payload_supported(emitter.model,kind)for kind in payload_kinds(value.kind,not site)):
+        raise ClassUnsupported(node,'this exit status needs a retained Python display slot or a supported container representation for deferred __str__/__repr__',types=(('status',value.kind),),proof='deferred SystemExit payload display protocol')
 
     def lower(kind,code,context_override=None):
         payload=emitter.fresh();failure=emitter.fresh()
         value=Expression(payload,kind)
-        shown=emitter.show(value,node)
         if kind=='int':
             number=f'{payload}.to_i128().and_then(|n|i64::try_from(n).ok())'if emitter.model.integer=='bigint'else f'i64::try_from({payload}).ok()'
             status=f'{number}.map(|n|n as i32).unwrap_or(-1)'
@@ -110,8 +118,9 @@ def emit(emitter,node,identity,arguments,keywords,wanted):
         printable=kind not in {'none','int','int_bool','bool'}
         # SystemExit() has no args; Quitter always raises SystemExit(code).
         context_value=(site or kind!='none')if context_override is None else context_override
-        mark=f'NativeExit{{status:{status},print_payload:{str(printable).lower()},context_value:{str(context_value).lower()},render:Rc::new(move||{shown})}}'
-        setup=f'let {payload}=({code}).clone();let native_exit={mark};'
+        before,render=renderer(emitter,node,identity,payload,kind)
+        mark=f'NativeExit{{status:{status},print_payload:{str(printable).lower()},context_value:{str(context_value).lower()},render:{render}}}'
+        setup=f'let {payload}=({code}).clone();{before}let native_exit={mark};'
         if site:setup+='class_scope.io.borrow_mut().input.closed=true;'
         setup+=f'let mut {failure}=native_at::<()>(Err(String::new()),{node.lineno},{emitter.location_code()}).unwrap_err();'
         setup+=f'{failure}.native_exit=Some(native_exit);'
@@ -151,9 +160,12 @@ def runtime(source,model):
         prefix=''if source[:close.start].rstrip().endswith(',')else','
         field='native_exit:Option<NativeExit>'if index and tokens[index-1].text=='struct'else'native_exit:None'
         edits.append((close.start,close.start,prefix+field))
+    callbacks=getattr(model,'atexit_callbacks',None)
+    late_output=getattr(model,'native_exit_source_display',False)and (callbacks is None or not callbacks.used)
+    flush='native_flush_output(&mut scope.io.borrow_mut().output).unwrap();'if late_output else''
     anchor='if let Err(error)=result {'
     start=source.rfind(anchor);assert start>=0
-    edits.append((start+len(anchor),start+len(anchor),'if let Some(exit)=&error.native_exit{if exit.print_payload{eprintln!("{}",(exit.render)());}std::process::exit(exit.status);}'))
+    edits.append((start+len(anchor),start+len(anchor),'if let Some(exit)=&error.native_exit{native_exit_print(exit);'+flush+'std::process::exit(exit.status);}'))
     for begin,end,text in sorted(edits,reverse=True):source=source[:begin]+text+source[end:]
     if getattr(model,'native_quitter_used',False):
         tokens,_,pairs=_lex(source);edits=[]
@@ -176,14 +188,27 @@ def runtime(source,model):
         constructor='pending:Vec::with_capacity(8196), eof:false'
         assert source.count(constructor)==1
         source=source.replace(constructor,constructor+',closed:false',1)
+    if late_output:
+        boundary='std::io::stdout().write_all(scope.io.borrow().output.as_bytes()).unwrap();'
+        source=source.replace(boundary,flush,1)
+        failure=source.index('std::process::exit(1);',source.rfind(anchor))
+        source=source[:failure]+flush+source[failure:]
     # The legacy cleanup renderer has an error message field; exit payloads
     # must be rendered after cleanup, because they can retain shared lists.
     source=source.replace('error.function.1,error.message);','error.function.1,exit_context_message(&error).unwrap_or_else(||error.message.clone()));')
     source=source.replace('eprintln!("{}",error.message.as_str());','eprintln!("{}",exit_context_message(&error).unwrap_or_else(||error.message.clone()));')
     source+='''
 #[derive(Clone)]
-struct NativeExit{status:i32,print_payload:bool,context_value:bool,render:Rc<dyn Fn()->String>}
+struct NativeExit{status:i32,print_payload:bool,context_value:bool,render:Rc<dyn Fn()->ClassResult<String>>}
 impl std::fmt::Debug for NativeExit{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("SystemExit")}}
-fn exit_context_message(error:&NativeError)->Option<String>{error.native_exit.as_ref().map(|exit|if exit.context_value{format!("SystemExit: {}",(exit.render)())}else{"SystemExit".into()})}
+fn native_exit_print(exit:&NativeExit){
+ if exit.print_payload{eprintln!("{}",(exit.render)().unwrap_or_default());}
+}
+fn exit_context_message(error:&NativeError)->Option<String>{
+ error.native_exit.as_ref().map(|exit|if exit.context_value{
+  let text=(exit.render)().unwrap_or_else(|_|"<exception str() failed>".to_owned());
+  if text.is_empty(){"SystemExit".into()}else{format!("SystemExit: {}",text)}
+ }else{"SystemExit".into()})
+}
 '''
     return source

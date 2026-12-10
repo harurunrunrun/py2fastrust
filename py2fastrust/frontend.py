@@ -11,8 +11,10 @@ import ast
 import __future__
 import io
 import symtable
+import sys
 import tokenize
 from dataclasses import dataclass, replace
+from importlib.machinery import FrozenImporter
 from importlib.resources import files
 from pathlib import Path
 from types import MappingProxyType
@@ -31,6 +33,17 @@ def private_name(name, owner):
         prefix=owner.lstrip("_")
         if prefix:return "_"+prefix+name
     return name
+
+
+def lexical_targets(node):
+    """Yield names bound by the target pattern, excluding receiver/key reads."""
+    if isinstance(node, ast.Name):
+        yield node
+    elif isinstance(node, ast.Starred):
+        yield from lexical_targets(node.value)
+    elif isinstance(node, (ast.Tuple, ast.List)):
+        for child in node.elts:
+            yield from lexical_targets(child)
 
 
 class _FrozenList(list):
@@ -311,8 +324,7 @@ def _source_metadata(tree, scopes, *, future_annotations=False):
         return result
     def inline_scope(node,parent):
         targets={private_name(value.id,private_owner[0]):None
-                 for generator in node.generators for value in ast.walk(generator.target)
-                 if isinstance(value,ast.Name)}
+                 for generator in node.generators for value in lexical_targets(generator.target)}
         kind=type(node).__name__.lower()
         index=len(scopes)
         target_symbols=tuple(Symbol(name,frozenset({"local","assigned","comp_iter"}))for name in targets)
@@ -494,14 +506,6 @@ def parse_source(source, filename="<input>", *, name="__main__", package=False):
     return replace(unit,function_signatures=MappingProxyType(signatures))
 
 
-def _statically_false(test):
-    """A condition that is false without running user code: a false constant or TYPE_CHECKING."""
-    if isinstance(test, ast.Constant):return not test.value
-    if isinstance(test, ast.Name):return test.id == 'TYPE_CHECKING'
-    if isinstance(test, ast.Attribute):return test.attr == 'TYPE_CHECKING' and isinstance(test.value, ast.Name) and test.value.id == 'typing'
-    return False
-
-
 class _Resolver:
     def __init__(self, filename, module_paths):
         self.paths = tuple(Path(value) for value in module_paths) or (Path(filename).resolve().parent,)
@@ -509,11 +513,19 @@ class _Resolver:
         self.units = {}
         self.order = []
 
-    def fail(self, name, unit, node):
-        raise CompilationError(Diagnostic(f"module {name!r} is not supported or could not be found", unit.filename,
+    def fail(self, name, unit, node, message=None):
+        raise CompilationError(Diagnostic(message or f"module {name!r} is not supported or could not be found", unit.filename,
             getattr(node, "lineno", 1), getattr(node, "col_offset", 0) + 1, "E003"))
 
     def find(self, name):
+        if name in TARGET_BUILTIN_MODULES:
+            return Module(name,"builtin",None,name=="string")
+        # The host's FrozenImporter follows CPython's build and frozen_modules flag.
+        # Querying its spec does not execute a submitted module.
+        frozen = FrozenImporter.find_spec(name)
+        if frozen is not None:
+            origin = "builtin" if name in BUILTIN_MODULES else "frozen"
+            return Module(name,origin,None,frozen.submodule_search_locations is not None)
         parent_name, _, leaf = name.rpartition(".")
         parent = self.modules.get(parent_name)
         roots = parent.search_paths if parent else self.paths
@@ -545,15 +557,20 @@ class _Resolver:
 
     def load(self, name, unit, node):
         if name in self.modules:return self.modules[name]
+        if name == '__main__':
+            entry = self.units[name]
+            module = Module(name, 'main', entry.filename, False)
+            self.modules[name] = module
+            return module
         parent_name = name.rpartition(".")[0]
         parent = self.load(parent_name, unit, node) if parent_name else None
         # The parent initializer can recursively import this very child.
         if name in self.modules:return self.modules[name]
         if parent and not parent.package and not (parent.origin == "builtin" and name in BUILTIN_MODULES):
             self.fail(name, unit, node)
-        # BuiltinImporter precedes PathFinder. Only actual builtin modules in
-        # this target build bypass source paths; ordinary stdlib names do not.
-        module = Module(name,"builtin",None,name=="string")if name in TARGET_BUILTIN_MODULES else self.find(name)
+        module = self.find(name)
+        if module is not None and module.origin == "frozen":
+            self.fail(name, unit, node, f"module {name!r} resolves to a frozen CPython module without a native adapter")
         if module is None:
             if parent and parent.origin != "builtin":self.fail(name, unit, node)
             if name in VENDORED_MODULES:module = Module(name, "vendored", f"<pytors-stdlib>/{name}.py", False,(),("stdlib",name+".py"))
@@ -581,7 +598,18 @@ class _Resolver:
 
     def scan(self, unit):
         imports = []
-        def visit(node, private=None):
+
+        def missing_root(name):
+            root = name.split('.')[0]
+            if (root and root not in self.modules and root not in self.units
+                    and root not in sys.stdlib_module_names and self.find(root) is None):
+                return root
+            return None
+
+        def visit(node, private=None, optional=False):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # A definition inside a protected region can run after that region has exited.
+                optional = False
             if isinstance(node, ast.ClassDef):
                 private = node.name
             if isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -590,6 +618,10 @@ class _Resolver:
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         name = mangled(alias.name)
+                        missing = missing_root(name) if optional and len(node.names) == 1 else None
+                        if missing is not None:
+                            imports.append(ResolvedImport(unit.ordinal(node), missing, (), 0, 'missing', None))
+                            return
                         module = self.load(name, unit, node)
                         imports.append(ResolvedImport(unit.ordinal(node), name, (), 0, module.origin, module.filename))
                 else:
@@ -601,6 +633,10 @@ class _Resolver:
                             raise CompilationError(Diagnostic("relative import beyond top-level package", unit.filename,
                                 node.lineno, node.col_offset + 1, "E003"))
                         name = ".".join(parts[:len(parts)-node.level+1] + ([name] if name else []))
+                    missing = missing_root(name) if optional and not node.level else None
+                    if missing is not None:
+                        imports.append(ResolvedImport(unit.ordinal(node), missing, (), node.level, 'missing', None))
+                        return
                     module = self.load(name, unit, node)
                     children = []
                     for alias in node.names:
@@ -613,12 +649,19 @@ class _Resolver:
                         children.extend(resolve_package_children(self,module,unit,node))
                     imports.append(ResolvedImport(unit.ordinal(node), name, tuple(alias.name for alias in node.names),
                         node.level, module.origin, module.filename, tuple(children)))
-            if isinstance(node, ast.If) and _statically_false(node.test):
-                # The body never runs (if False:, if TYPE_CHECKING:), so its
-                # imports are never resolved; the else branch still runs.
-                for child in node.orelse:visit(child, private)
+            if isinstance(node, ast.If):
+                from .native_guard_flow import literal_if_truth
+                known = literal_if_truth(node.test)
+                if known is not False:
+                    for child in node.body:visit(child, private, optional or known is None)
+                if known is not True:
+                    for child in node.orelse:visit(child, private, optional or known is None)
                 return
-            for child in ast.iter_child_nodes(node):visit(child, private)
+            if isinstance(node, ast.Try):
+                for child in node.body:visit(child, private, optional or bool(node.handlers))
+                for child in (*node.handlers, *node.orelse, *node.finalbody):visit(child, private, optional)
+                return
+            for child in ast.iter_child_nodes(node):visit(child, private, optional)
         visit(unit.tree)
         self.units[unit.name] = replace(unit, imports=tuple(imports))
 
@@ -681,15 +724,11 @@ def _exec_literals(unit):
     return found
 
 
-def native_namespace_diagnostic(unit):
-    """Shared proof boundary for assumptions about module/builtin namespaces.
-
-    These are valid Python bindings, not frontend syntax errors. Until emitted
-    functions model mutable global namespaces, every direct emitter must reject
-    such writes, including aliases that are not represented by ast.Name stores.
-    """
+def native_namespace_diagnostic(unit, *, mutable_module_name=False):
+    """Check writes to the names an emitter uses for its implicit namespaces."""
+    names = {'__builtins__'} if mutable_module_name else {'__name__', '__builtins__'}
     for binding in unit.bindings:
-        if (binding.name in {"__name__","__builtins__"} and binding.owner == 0
+        if (binding.name in names and binding.owner == 0
                 and binding.role not in {"load","parameter"}):
             node=unit.nodes[binding.node]
             return Diagnostic(f"direct Rust generation for rebinding {binding.name!r} is not implemented",

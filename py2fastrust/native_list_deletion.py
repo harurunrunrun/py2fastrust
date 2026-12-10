@@ -11,19 +11,40 @@ buffers share these rules with ``array assignment index out of range``.
 import ast
 
 INTEGRAL = frozenset({'int', 'bool', 'int_bool'})
+SEALED_INDEX = INTEGRAL | {
+    'none', 'float', 'complex', 'str', 'bytes', 'bytearray', 'array', 'list',
+    'tuple', 'tuple_sequence', 'range', 'dict', 'set', 'deque',
+}
 
 
-def _list_owner(owner):
-    from .native_classes import domain, shape
-    return domain(shape(owner)) == 'list'
-
-
-def _array_owner(owner):
-    from .native_classes import shape
+def _buffer_kind(kind):
     from .native_arrays import ArrayType
-    kind = shape(owner)
     # bytearray shares the Rc<RefCell<Vec<u8>>> buffer layout (bytearray_ass_subscript with NULL).
     return isinstance(kind, ArrayType) or getattr(kind, '_native_bytearray', False)
+
+
+def item_storage(kind):
+    from .native_classes import domain
+    return domain(kind) == 'list' or _buffer_kind(kind)
+
+
+def check_item_index(value, node):
+    from .native_classes import ClassUnsupported, domain, shape
+    from .native_types import EmptyType, alternatives
+
+    for kind in alternatives(shape(value)):
+        if kind is not None and not isinstance(kind, EmptyType) and domain(kind) not in SEALED_INDEX:
+            raise ClassUnsupported(node, 'this indexed deletion needs the key\'s __index__ conversion protocol',
+                                   types=(('index', kind),), proof='sequence deletion index conversion')
+
+
+def invalidate_positions(model, owner):
+    from .native_union_sequences import branches
+    from .native_list_positions import invalidate
+
+    for choice in branches(owner):
+        if choice.tag == 'list':
+            invalidate(model, choice)
 
 
 def requires_frames(unit, analysis):
@@ -50,23 +71,19 @@ def analyze(model, plan, target, environment):
     if shape(owner) is None and not model.final:
         # Not resolved yet: a later analysis pass decides this deletion.
         return True
-    if not (_list_owner(owner) or _array_owner(owner)):
+    if not item_storage(shape(owner)):
         return False
-    parts = (target.slice.lower, target.slice.upper, target.slice.step) if isinstance(target.slice, ast.Slice) else (target.slice,)
+    slicing = isinstance(target.slice, ast.Slice)
+    parts = (target.slice.lower, target.slice.upper, target.slice.step) if slicing else (target.slice,)
     for part in parts:
         if part is None:
             continue
         value = model.expression(plan, part, environment)
-        kinds = alternatives(shape(value))
-        allowed = INTEGRAL | {'none'} if isinstance(target.slice, ast.Slice) else INTEGRAL
-        if any(kind is not None and kind not in allowed for kind in kinds):
+        allowed = INTEGRAL | {'none'} if slicing else INTEGRAL
+        if any(kind is not None and kind not in allowed for kind in alternatives(shape(value))):
             raise ClassUnsupported(part, 'this list deletion index needs its __index__ conversion or TypeError protocol; builtin integer indices and slice bounds are implemented',
                                    types=(('index', shape(value)),), proof='list deletion index conversion')
-    from .native_union_sequences import branches
-    from .native_list_positions import invalidate
-    for choice in branches(owner):
-        if choice.tag == 'list':
-            invalidate(model, choice)
+    invalidate_positions(model, owner)
     sites = getattr(model, 'list_deletion_sites', None)
     if sites is None:
         sites = model.list_deletion_sites = set()
@@ -75,19 +92,13 @@ def analyze(model, plan, target, environment):
 
 
 def emit(emitter, target):
-    from .native_classes import Expression
     if (emitter.plan.index, id(target)) not in getattr(emitter.model, 'list_deletion_sites', ()):
         return None
     before, owner = emitter.capture(emitter.expression(target.value))
-    emitter.model.native_list_deletion_required = True
-    from .native_arrays import ArrayType
-    bytearray = getattr(owner.kind, '_native_bytearray', False)
-    buffer = isinstance(owner.kind, ArrayType) or bytearray
-    storage = '&' + owner.code + ('.0' if buffer else '')
-    message = ('"IndexError: bytearray index out of range"' if bytearray else
-               '"IndexError: ' + ('array' if buffer else 'list') + ' assignment index out of range"')
     if isinstance(target.slice, ast.Slice):
         from .native_frame_slices import convert_bounds
+        emitter.model.native_list_deletion_required = True
+        storage = '&' + owner.code + ('.0' if _buffer_kind(owner.kind) else '')
         bounds = []
         for part in (target.slice.lower, target.slice.upper, target.slice.step):
             if part is None:
@@ -98,17 +109,54 @@ def emit(emitter, target):
             bounds.append(value)
         setup, names = convert_bounds(emitter, target, bounds)
         emitter.model.native_frame_slices_required = True
-        call = 'class_list_delete_slice(' + storage + ',' + ','.join(names) + ')'
+        if getattr(owner.kind, '_native_bytearray', False) and getattr(emitter.model, 'native_memoryview_required', False):
+            call = f'class_bytearray_slice_assign(&{owner.code},' + ','.join(names) + ',Vec::new())'
+        else:
+            call = 'class_list_delete_slice(' + storage + ',' + ','.join(names) + ')'
         return '{' + before + setup + emitter.at(call, target) + ';}'
     setup, index = emitter.capture(emitter.expression(target.slice))
-    number = emitter.number(index)
-    wide = '(' + number + ').to_i128()' if emitter.model.integer == 'bigint' else 'Some((' + number + ') as i128)'
-    call = 'class_list_delete_item(' + storage + ',' + wide + ',' + message + ')'
-    return '{' + before + setup + emitter.at(call, target) + ';}'
+    return '{' + before + setup + emit_item(emitter, target, owner, index) + ';}'
+
+
+def emit_item(emitter, target, owner, index):
+    from .native import _string
+    from .native_class_builtins import _type_name
+    from .native_classes import Expression
+    from .native_types import EmptyType
+    from .native_unions import project
+
+    buffer = _buffer_kind(owner.kind)
+    bytearray = getattr(owner.kind, '_native_bytearray', False)
+    storage = '&(' + owner.code + ')' + ('.0' if buffer else '')
+    name = 'bytearray' if bytearray else 'array' if buffer else 'list'
+    suffix = ' index out of range' if bytearray else ' assignment index out of range'
+    message = _string('IndexError: ' + name + suffix)
+
+    def branch(kind, code):
+        if isinstance(kind, EmptyType):
+            return 'native_empty::<()>(' + code + ')'
+        value = Expression(code, kind)
+        if kind not in INTEGRAL:
+            if name == 'array':
+                error = '"TypeError: array indices must be integers".to_owned()'
+            else:
+                template = _string('TypeError: ' + name + ' indices must be integers or slices, not {}')
+                error = 'format!(' + template + ',' + _type_name(emitter, value, target) + ')'
+            return emitter.at('Err::<(),String>(' + error + ')', target)
+        emitter.model.native_list_deletion_required = True
+        number = emitter.number(value)
+        wide = '(' + number + ').to_i128()' if emitter.model.integer == 'bigint' else 'Some((' + number + ') as i128)'
+        if bytearray and getattr(emitter.model, 'native_memoryview_required', False):
+            call = f'class_bytearray_delete_exported_item(&{owner.code},{wide})'
+        else:
+            call = 'class_list_delete_item(' + storage + ',' + wide + ',' + message + ')'
+        return emitter.at(call, target)
+
+    return project(index.kind, index.code, branch)
 
 
 RUNTIME = r'''
-fn class_list_delete_item<T>(owner:&Rc<RefCell<Vec<T>>>,index:Option<i128>,message:&str)->Result<(),String>{
+fn class_list_delete_item<T>(owner:&RefCell<Vec<T>>,index:Option<i128>,message:&str)->Result<(),String>{
  let index=index.filter(|index|isize::try_from(*index).is_ok()).ok_or_else(||"IndexError: cannot fit 'int' into an index-sized integer".to_owned())?;
  let removed={
   let mut target=owner.borrow_mut();let length=target.len() as i128;
@@ -122,7 +170,7 @@ fn class_list_delete_item<T>(owner:&Rc<RefCell<Vec<T>>>,index:Option<i128>,messa
 
 # Slice deletion uses native_slice_indices, present only with frame slices.
 SLICE_RUNTIME = r'''
-fn class_list_delete_slice<T>(owner:&Rc<RefCell<Vec<T>>>,start:Option<i128>,stop:Option<i128>,step:Option<i128>)->Result<(),String>{
+fn class_list_delete_slice<T>(owner:&RefCell<Vec<T>>,start:Option<i128>,stop:Option<i128>,step:Option<i128>)->Result<(),String>{
  let removed:Vec<T>={
   let mut target=owner.borrow_mut();
   let indices=native_slice_indices(target.len(),start,stop,step)?;

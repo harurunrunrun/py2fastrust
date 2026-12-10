@@ -18,7 +18,7 @@ def fixture(source):
         targets[id(node)] = SimpleNamespace(
             node=node, index=index,
             definition_key=(original.name, original.ordinal(node)))
-    unit = SimpleNamespace(node_ordinals=original.node_ordinals,
+    unit = SimpleNamespace(node_ordinals=original.node_ordinals, ordinal=original.ordinal,
                            scopes=original.scopes,
                            original_unit=lambda node: original)
     lexical = SimpleNamespace(
@@ -32,6 +32,7 @@ def fixture(source):
         callable_cells=SimpleNamespace(definition=lambda plan: original.ordinal(plan.node)),
         global_callable_metadata_observed=frozenset(),
         namespace=SimpleNamespace(defined_plans=lambda plan, node: (targets[id(node)],)))
+    lexical.model = model
     trace = []
     def expression(plan, node, available, mode):
         label = ast.unparse(node)
@@ -122,6 +123,9 @@ class DefinitionEvents(unittest.TestCase):
         unit, caller, targets, registry, _ = fixture('def target():\n return 7\n')
         node = unit.tree.body[0]
         registry.model.lexical.repeated_definitions.add(unit.ordinal(node))
+        self.assertEqual(effects.binding_effect(registry, caller, node), {'state', 'target'})
+        registry.model.lexical.repeated_definitions.clear()
+        registry.model.repeated_module_definitions = {unit.ordinal(node)}
         self.assertEqual(effects.binding_effect(registry, caller, node), {'state', 'target'})
 
     def test_nested_lexical_binding_uses_the_original_owner(self):

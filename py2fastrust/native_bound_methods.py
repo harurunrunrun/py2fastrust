@@ -19,6 +19,21 @@ class BoundMethodTarget:
     def _native_kind_tag(self):return 'bound_method_'+str(self.definition)
 
 
+@dataclass(frozen=True)
+class SuperMethodTarget(BoundMethodTarget):
+    receiver_class:int
+
+    @property
+    def _native_kind_tag(self):return f'super_method_{self.definition}_{self.receiver_class}'
+
+
+def structure(target):
+    ordinary='ClassBoundMethod'+str(target.definition)
+    if isinstance(target,SuperMethodTarget):
+        return f'{ordinary}Super{target.receiver_class}'
+    return ordinary
+
+
 @dataclass
 class FiniteMethodRead:
     targets:dict
@@ -84,6 +99,9 @@ class BoundMethods:
 
     def value(self,plan,node,receiver,environment):
         from .native_classes import Cell,ClassUnsupported,shape
+        from .native_bound_method_metadata import analyze as metadata
+        projected=metadata(self,plan,node,receiver)
+        if projected is not None:return projected
         finite=self.finite_value(plan,node,receiver)
         if finite is not None:return finite
         receiver=receiver.root()
@@ -105,6 +123,9 @@ class BoundMethods:
     def read(self,emitter,node):
         from .native_aot_callables import AotFunctionType
         from .native_classes import Expression
+        from .native_bound_method_metadata import emit as metadata
+        projected=metadata(self,emitter,node)
+        if projected is not None:return projected
         target=self.sites.get((emitter.plan.index,id(node)))
         if target is None:return None
         setup,receiver=emitter.capture(emitter.expression(node.value))
@@ -132,10 +153,14 @@ class BoundMethods:
         from .native_callable_field_demand import demand
         if self.linked and demand(self.model,target).module:
             context=emitter.fresh()
-            setup+='let '+context+'='+receiver.code+'.borrow().class_definition.module.clone();'
+            from .native_class_inheritance import method_module
+            method=self.provider.plans[target.definition]
+            owner=self.model.classes[target.owner]
+            module=method_module(owner,method,receiver.code+'.borrow().class_definition')
+            setup+='let '+context+'='+module+'.clone();'
             fields+=',module:'+context
         from .native_callable_carriers import construct
-        code=construct(self.provider,target,'std::rc::Rc::new(ClassBoundMethod'+str(target.definition)+'{'+fields+'})')
+        code=construct(self.provider,target,'std::rc::Rc::new('+structure(target)+'{'+fields+'})')
         return Expression('{'+setup+code+'}',AotFunctionType.from_targets((target,)))
 
     @staticmethod

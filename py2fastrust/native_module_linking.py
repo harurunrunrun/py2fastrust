@@ -19,7 +19,12 @@ from .frontend import Binding,Symbol
 _TOKENS=(ast.operator,ast.unaryop,ast.boolop,ast.cmpop,ast.expr_context)
 _MODULE_INITIAL_NAMES=frozenset({'__name__','__doc__','__package__','__loader__','__spec__','__file__','__cached__','__builtins__','__annotations__','__path__'})
 _DEFAULT_BUILTINS=(frozenset(vars(builtins))|{"__debug__","exit","quit"})-_MODULE_INITIAL_NAMES
+_BUILTIN_BOOLEAN_EXPORTS = {('typing', 'TYPE_CHECKING'): False}
 UNIMPLEMENTED_IMPORT_METADATA=frozenset({'__spec__','__loader__','__cached__','__path__'})
+
+
+def has_relative_imports(unit):
+    return any(isinstance(node,ast.ImportFrom)and node.level for node in ast.walk(unit.tree))
 ANNOTATION_METADATA=frozenset({'__annotations__','__annotate__'})
 
 
@@ -229,6 +234,7 @@ class LinkedUnit:
     def import_bindings(self,node):
         unit=self.original_unit(node)
         records=[item for item in unit.imports if item.node==unit.ordinal(node)]
+        if len(records) == 1 and records[0].origin == 'missing':return ()
         if isinstance(node,ast.Import):
             if len(records)!=len(node.names):raise ValueError("resolved import record count does not match source")
             return tuple(ImportBinding(alias,self.name_for(alias),record.module,None,
@@ -245,6 +251,11 @@ class LinkedUnit:
             owner=self._private_owner(node)
             return tuple(ImportBinding(alias,self.name_for(alias),record.module,private_name(alias.name,owner),record.children)for alias in node.names)
         raise TypeError("expected an import statement")
+
+    def missing_import(self, node):
+        unit = self.original_unit(node)
+        ordinal = unit.ordinal(node)
+        return next((item.module for item in unit.imports if item.node == ordinal and item.origin == 'missing'), None)
 
     def _private_owner(self,node):
         current=self.parents.get(id(node))
@@ -325,6 +336,7 @@ class ModuleLinker:
         self.implicit_values={}
         self.implicit_members={}
         self.export_points={}
+        self.reexports={}
         self.annotation_aliases={}
         self.model=None
 
@@ -358,27 +370,86 @@ class ModuleLinker:
                 if all(choice is not None for choice in choices):return self.model.cell_for_kind(union_type(*choices))
         return self.model.records.get((plan.index,id(node)))
 
+    def completed_reexport(self, plan, module, name):
+        """The original binding after an acyclic package imports its own child export."""
+        from .native_classes import Cell
+        owner = self.unit.original_unit(plan.node).name
+        key = owner, module.name, name
+        if key not in self.reexports:
+            self.reexports[key] = self._reexport_target(owner, module, name)
+        alias = self.reexports[key]
+        if alias is None:return None
+        # Keep the binding flow cell when the child or initializer has not yet
+        # run through the inference worklist. The permanent field also stores
+        # the temporary child module published before this assignment.
+        return self.model.namespace.module_points.setdefault(id(alias), Cell())
+
+    def _reexport_target(self, owner, module, name):
+        source = module.source_unit
+        if not module.package or source is None or owner == module.name or owner.startswith(module.name+'.'):
+            return None
+        child_name = module.name+'.'+name
+        if child_name not in self.modules:return None
+        candidates = []
+        for statement in source.tree.body:
+            if not isinstance(statement, ast.ImportFrom):continue
+            for binding in self.unit.import_bindings(statement):
+                if binding.module == child_name and binding.name == self.unit.global_name(module.name,name):
+                    candidates.append(binding.node)
+        if len(candidates) != 1:return None
+        alias = candidates[0]
+        original = source.ordinal(alias)
+        if any(row.name == name and source.is_module_scope(row.owner)
+               and row.role not in {'load','parameter'} and row.node != original for row in source.bindings):
+            return None
+
+        # The package field stays at that assignment if there are no later
+        # dynamic namespace mutations or a load through a partial import.
+        dynamic = {'exec','eval','__import__','setattr','delattr','vars','globals','__dict__','modules','import_module'}
+        for unit in self.unit.executable_source_units:
+            for node in ast.walk(unit.tree):
+                if isinstance(node,ast.Name) and node.id in dynamic:return None
+                if isinstance(node,ast.Attribute) and (node.attr in dynamic or
+                        node.attr == name and isinstance(node.ctx,(ast.Store,ast.Del))):return None
+                if isinstance(node,ast.ImportFrom) and any(imported.name == '*' for imported in node.names):
+                    return None
+        pending = [module.name]
+        seen = set()
+        while pending:
+            requested = pending.pop()
+            if requested in seen:continue
+            seen.add(requested)
+            current = self.modules.get(requested)
+            if current is None or current.source_unit is None:continue
+            for record in current.source_unit.imports:
+                imports = (record.module,*record.children)
+                if owner in imports or module.name in imports:return None
+                pending.extend(imports)
+        return alias
+
     def export_cell(self,kind,name,node,*,activate=True,context=None):
         from .native_classes import Cell
+        from .native_module_annotations import NAMES as annotation_names,possible as annotation_presence
         module=self.by_number[kind.number]
+        key=self.unit.global_name(module.name,name)
         if name=='__all__':
             from .native_star_imports import guard_export_change
             guard_export_change(self.model,kind,name,node)
-        if name in ANNOTATION_METADATA:
+        if name in ANNOTATION_METADATA or name in annotation_names and name in annotation_presence(self.model,module):
             from .native_classes import ClassUnsupported
             raise ClassUnsupported(node,f"module attribute {name!r} uses its lazy annotation descriptor, defining-namespace evaluation and cache protocol; that metadata-object protocol is not implemented on the linked native path",proof='module lazy annotation descriptor')
-        if name in UNIMPLEMENTED_IMPORT_METADATA or name=='__dict__':
+        spec_seeded=name=='__spec__' and key in self.implicit_values
+        if name in UNIMPLEMENTED_IMPORT_METADATA and not spec_seeded or name=='__dict__':
             from .native_classes import ClassUnsupported
             raise ClassUnsupported(node,f"module metadata attribute {name!r} needs its Python import-spec/namespace object representation; that protocol is not implemented on the linked native path")
         if module.native_adapter and module.name=="sys"and name in {"stdin","stdout","stderr"}:return Cell(name)
-        key=self.unit.global_name(module.name,name)
         if module.native_adapter:
             self.seed_native_member(self.model.callable_cells,module,name)
         if activate and module.native_adapter and module.name=='builtins':
             from .native_builtin_namespace_points import require_replacement
             require_replacement(self.model,module,name,node,context)
         hook=self.unit.global_name(module.name,'__getattr__')
-        if hook in self.model.namespace.incoming and name not in {'__name__','__package__','__doc__','__file__'}and not _always_bound(module,name):
+        if hook in self.model.namespace.incoming and name not in {'__name__','__package__','__doc__','__file__'}and not spec_seeded and not _always_bound(module,name):
             from .native_classes import ClassUnsupported
             raise ClassUnsupported(node,"this module defines __getattr__; missing-export lookup needs its Python module fallback-call protocol, which is not implemented on the linked native path")
         if module.native_adapter and key not in self.model.namespace.incoming:
@@ -429,10 +500,13 @@ class ModuleLinker:
         from .native_star_imports import guard_export_change
         guard_export_change(self.model,kind,name,node,writing=True)
         from .native_classes import ClassUnsupported
+        from .native_module_annotations import NAMES as annotation_names,possible as annotation_presence
         module=self.by_number[kind.number]
-        if name=='__annotate__':
-            raise ClassUnsupported(node,'assigning module.__annotate__ requires its callable-or-None descriptor validation and lazy annotation cache protocol, which are not implemented on this native path',proof='module annotation descriptor assignment')
-        if name in UNIMPLEMENTED_IMPORT_METADATA|{'__dict__','__package__'}:
+        if name=='__annotate__'or name in annotation_names and name in annotation_presence(self.model,module):
+            raise ClassUnsupported(node,f'assigning module.{name} requires its annotation object or descriptor protocol, which is not implemented on this native path',proof='module annotation descriptor assignment')
+        if name=='__package__' and (module.source_unit is None or module.native_adapter or has_relative_imports(module.source_unit)):
+            raise ClassUnsupported(node,'changing __package__ requires a linked source module without relative imports; resolving relative imports through runtime package values is unsupported',proof='fixed relative import package')
+        if name in UNIMPLEMENTED_IMPORT_METADATA|{'__dict__'}:
             raise ClassUnsupported(node,'changing this module import-metadata attribute needs its dynamic namespace/import protocol',proof='module import metadata mutation')
         if module.native_adapter and module.name=='sys'and name in {'stdin','stdout','stderr'}and not(
                 name in {'stdin','stdout'}and _none_value(value)and _streams_unused(self.unit)):
@@ -467,16 +541,21 @@ class ModuleLinker:
 
     def seed_namespaces(self):
         from .native_classes import Cell
+        from .native_module_spec import ModuleSpec,SPEC,uses_spec
         namespace=self.model.namespace
+        needs_specs=any(uses_spec(unit) for unit in self.unit.executable_source_units)
         for module in self.modules.values():
             values={'__name__':module.name,
                     '__package__':None if module.origin=="main"else module.name if module.package else module.name.rpartition('.')[0]}
             if module.source_unit is not None:values['__doc__']=ast.get_docstring(module.source_unit.tree,clean=False)
             elif module.origin=='namespace':values.update({'__doc__':None,'__file__':None})
             if module.source_unit is not None:values['__file__']=module.filename
+            if needs_specs and (module.source_unit is not None or module.origin=='namespace'):
+                values['__spec__']=None if module.origin=='main' else ModuleSpec(module.number)
             for name,value in values.items():
                 key=self.unit.global_name(module.name,name)
-                namespace.incoming.setdefault(key,{})[("module_implicit",module.number)]=Cell("none"if value is None else"str")
+                kind=SPEC if isinstance(value,ModuleSpec) else 'none' if value is None else 'str'
+                namespace.incoming.setdefault(key,{})[("module_implicit",module.number)]=Cell(kind)
                 namespace.active.add(key)
                 self.implicit_values[key]=(module.number,value)
             parent,_,child=module.name.rpartition('.')
@@ -488,6 +567,17 @@ class ModuleLinker:
 
     def seed_native_member(self,provider,module,name):
         """Populate a reachable trusted export with the common callable carrier."""
+        export = module.name, name
+        if module.origin == 'builtin' and export in _BUILTIN_BOOLEAN_EXPORTS:
+            from .native_classes import Cell
+
+            key = self.unit.global_name(module.name, name)
+            if key not in self.implicit_values:
+                namespace = self.model.namespace
+                namespace.incoming.setdefault(key, {})[('native_boolean_export', name)] = Cell('bool')
+                namespace.active.add(key)
+                self.implicit_values[key] = module.number, _BUILTIN_BOOLEAN_EXPORTS[export]
+            return
         from .native_sys_argv import seed as seed_argv
         if seed_argv(self,module,name):return
         from .native_math_exports import seed as seed_math_constant
@@ -521,18 +611,25 @@ class ModuleLinker:
         self.implicit_members[key]=(module.number,identity)
 
     def namespace_initial_names(self,module):
+        from .native_module_annotations import initial as annotation_presence
         names={'__name__','__doc__','__package__','__loader__','__spec__','__builtins__'}
+        names.update(annotation_presence(self.model,module.source_unit))
         if module.filename is not None or module.origin=='namespace':names.update({'__file__','__cached__'})
         from .native_sys_argv import matches as argv_data
         if argv_data(self.model,module,'argv'):names.add('argv')
+        names.update(name for origin, name in _BUILTIN_BOOLEAN_EXPORTS
+                     if origin == module.name and self.unit.global_name(origin, name) in self.implicit_values)
         names.update(row.name for row in getattr(self.model,'math_constant_data',{}).values()if row.module.number==module.number)
         if module.package:names.add('__path__')
         return {self.unit.global_name(module.name,name)for name in names}
 
     def namespace_names(self):
+        from .native_module_annotations import possible as annotation_presence
         bound={binding.name for binding in self.unit.iter_bindings(executable_only=True)
                if self.model.module_owner(binding.owner)and binding.role not in {'load','parameter'}}
         initial=set().union(*(self.namespace_initial_names(module)for module in self.modules.values()))
+        main=self.modules[self.unit.main.name]
+        bound.update(self.unit.global_name(main.name,name)for name in annotation_presence(self.model,main))
         # Initialization depends on the actual module generation, not the
         # statically shared layout; its own initial bits are set by the factory.
         exports={name for name in self.model.namespace.incoming if isinstance(name,QualifiedName)and not getattr(name,"_native_class_namespace_field",False)}
@@ -540,9 +637,34 @@ class ModuleLinker:
 
 
 
+def writes_module_name(unit):
+    return any(binding.name=='__name__' and unit.is_module_scope(binding.owner)
+               and binding.role not in {'load','parameter'} for binding in unit.bindings)
+
+
+def names_rebound(model):
+    if not hasattr(model,'rebound_module_names'):
+        units=getattr(model.unit,'executable_source_units',())
+        model.rebound_module_names=frozenset(unit.name for unit in units if writes_module_name(unit))
+    return model.rebound_module_names
+
+
 def needs_linking(program,*,integer="i64",scalar_stdout=False):
+    native_adapters=native_adapter_module_names(program)
+    from .native_module_spec import uses_spec
+    if any(uses_spec(unit) for unit in program.units):return True
+    from .native_function_defaults import uses_defaults
+    if any(uses_defaults(unit) for unit in program.units if unit.name not in native_adapters):return True
+    if any(writes_module_name(unit) for unit in program.units):return True
+    if any(binding.name=='__package__' and unit.is_module_scope(binding.owner)
+           and binding.role not in {'load','parameter'}
+           for unit in program.units for binding in unit.bindings):return True
     from .native_star_imports import is_star
+    from .native_source_decorators import module_scope
     if any(is_star(node)for unit in program.units for node in ast.walk(unit.tree)):return True
+    if any(isinstance(node, ast.FunctionDef) and node.decorator_list and module_scope(unit, node)
+           for unit in program.units for node in ast.walk(unit.tree)):return True
+    if any(item.origin == 'missing' for unit in program.units for item in unit.imports):return True
     # exec(<literal>) code shares the module namespace of the linked path.
     if getattr(program,'exec_units',()):return True
     from .module_catalog import VENDORED_MODULES
@@ -551,11 +673,13 @@ def needs_linking(program,*,integer="i64",scalar_stdout=False):
     # Builtin exports are snapshots of the same canonical namespace as its
     # module-object imports; source modules retain their own global shadows.
     builtin_namespace=any(module.name=='builtins'and module.origin=='builtin'for module in program.modules)
-    native_adapters=native_adapter_module_names(program)
+    from .native_function_instances import module_loop_definitions
+    if any(next(module_loop_definitions(statement),None) is not None
+           for unit in program.units if unit.name not in native_adapters for statement in unit.tree.body):return True
     reached_with=any(isinstance(node,ast.With)for unit in program.units if unit.name not in native_adapters for node in ast.walk(unit.tree))
     from .native_exit import requires_linking as exit_requires_linking
     from .native_type_objects import requires_linking as type_requires_linking
-    return type_requires_linking(program)or reached_with or requires_namespaces(program)or needs_linked_members(program,integer=integer,scalar_stdout=scalar_stdout)or builtin_namespace or exit_requires_linking(program)or any(module.origin in {'user','namespace'}or module.origin=='vendored'and module.name not in VENDORED_MODULES
+    return type_requires_linking(program)or reached_with or requires_namespaces(program)or needs_linked_members(program,integer=integer,scalar_stdout=scalar_stdout)or builtin_namespace or exit_requires_linking(program)or any(module.origin in {'main','user','namespace'}or module.origin=='vendored'and module.name not in VENDORED_MODULES
                for module in program.modules)
 
 

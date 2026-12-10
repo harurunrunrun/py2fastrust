@@ -16,6 +16,10 @@ class ViewType:
     def _native_kind_tag(self):return 'class_mapping_view_'+str(self.index)
 
     @property
+    def _native_python_type_name(self):
+        return 'mappingproxy'if self.record.mode=='proxy'else 'dict_'+self.record.mode
+
+    @property
     def _native_owned_kinds(self):
         from .native_classes import shape
         return (shape(self.record.source),)
@@ -125,6 +129,9 @@ class Views:
         if node.func.attr not in {'keys','items','values'}:return None
         kinds=alternatives(shape(receiver))
         if not kinds or not all(mapping_kind(kind)and kind.record.category=='dict'for kind in kinds):return None
+        if any(kind.record.flavor=='OrderedDict'for kind in kinds):
+            raise ClassUnsupported(node,'OrderedDict views need order-aware entry cursors and mutation detection',
+                                   proof='OrderedDict view entry history')
         if arguments or keywords:
             # METH_NOARGS: keywords are rejected first, then the positional count.
             name=node.func.attr
@@ -142,6 +149,19 @@ class Views:
             element=(owner.key if record.mode=='keys'else owner.value if record.mode=='values'else Cell('tuple',(owner.key,owner.value)))
             self.model.contribute(record.element,element,node)
         return self.model.cell(plan,node,record.kind)
+
+    def analyze_proxy(self,plan,node,source,*,identity=None):
+        from .native_classes import Cell,shape
+        key=plan.index,id(node),'proxy',identity
+        if key not in self.sites:
+            self.sites[key]=ViewRecord(len(self.records),node,plan,'proxy',Cell(),Cell())
+            self.records.append(self.sites[key])
+        record=self.sites[key]
+        if not self.model.namespace.contribute(record.source,source,node,force=True):
+            self.model.contribute(record.source,source,node)
+        for kind in alternatives(shape(source)):
+            if kind is not None:self.model.contribute(record.element,kind.record.key,node)
+        return self.model.cell(plan,node,record.kind,identity=identity)
 
     def element(self,kind):
         from .native_class_mappings import mapping_kind
@@ -182,16 +202,20 @@ class Views:
     def length(self,emitter,value):
         from .native_classes import shape
         from .native_unions import project,union_kind
-        source=shape(value.kind.record.source);text='('+value.code+').source.clone()'
-        def branch(kind,code):return '{let owner='+code+';let length=owner.borrow().len();length}'
+        source=shape(value.kind.record.source);text='('+value.code+').source'
+        def branch(kind,code):return '{let owner=&('+code+');let length=owner.borrow().len();length}'
         return project(source,text,branch)if union_kind(source)else branch(source,text)
 
     def truth(self,emitter,value):return '('+self.length(emitter,value)+'>0)'
 
-    def show(self,emitter,value,node):
+    def show(self,emitter,value,node,representation=False):
         from .native_classes import Expression,shape
         from .native_unions import project,union_kind
         record=value.kind.record;source=shape(record.source)
+        if record.mode=='proxy':
+            from .native_mapping_proxy import backing
+            shown=emitter.show(backing(emitter,value,node),node,representation)
+            return 'format!("mappingproxy({})",'+shown+')'if representation else shown
         def branch(kind,code):
             key,item,owner,read=(emitter.fresh()for _ in range(4))
             part=self.project(emitter,kind,record.mode,key,item)
@@ -204,7 +228,7 @@ class Views:
         from .native_classes import Expression,shape
         from .native_types import TupleType
         k,v=shape(kind.record.key),shape(kind.record.value)
-        if mode=='keys':return Expression('('+key+').clone()',k)
+        if mode in {'keys','proxy'}:return Expression('('+key+').clone()',k)
         if mode=='values':return Expression('('+value+').clone()',v)
         return Expression('('+key+'.clone(),'+value+'.clone())',TupleType((k,v)))
 
@@ -219,7 +243,7 @@ class Views:
         mappings=self.mappings
         def leaf(kind,text):
             owner=Expression('('+text+').clone()',kind)
-            if mode=='keys':return mappings.comparison(emitter,ast.In(),left,owner,node)
+            if mode in {'keys','proxy'}:return mappings.comparison(emitter,ast.In(),left,owner,node)
             value_kind=shape(kind.record.value)
             if mode=='values':
                 read,item,held=emitter.fresh(),emitter.fresh(),emitter.fresh()
@@ -241,6 +265,8 @@ class Views:
         from .native_classes import Expression,shape
         from .native_unions import project,union_kind
         from .native_class_builtins import _error
+        from .native_mapping_proxy import comparison,proxy
+        if proxy(left.kind)or proxy(right.kind):return comparison(emitter,operator,left,right,node)
         if not(view_kind(left.kind)and view_kind(right.kind)):return None
         symbols={ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast.GtE:'>='}
         if type(operator)not in symbols:return None

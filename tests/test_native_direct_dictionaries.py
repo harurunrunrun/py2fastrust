@@ -49,6 +49,8 @@ CASES = {
         "alias[1]=80\nprint(data,other,alias is other)\n", ('',)),
     'empty_comprehension_copy': (
         "data={i:i for i in []}\nprint(data,data.copy())\n", ('',)),
+    'copy_arguments': ("data={0:1}\nother=data.copy(7)\n", ('',)),
+    'copy_keywords': ("data={0:1}\nother=data.copy(extra=7)\n", ('',)),
     'mixed_numeric_keys_keep_first_representative': (
         "data={key:index for index,key in enumerate([True,1,False,0,2])}\n"
         "print(data,data.copy(),list(data))\n", ('',)),
@@ -84,19 +86,6 @@ class DirectDictionaryMetadataTests(unittest.TestCase):
                 self.assertIn('struct NativeDict',result.rust_source)
                 self.assertNotIn('ClassFrame',result.rust_source)
                 self.assertIn('native_dict_try_copy',result.rust_source)
-
-    def test_precise_remaining_direct_boundaries(self):
-        sources={
-            'copy_arguments':("data={0:1}\nother=data.copy(7)\n",2,'copy'),
-            'copy_keywords':("data={0:1}\nother=data.copy(extra=7)\n",2,'copy'),
-        }
-        for name,(source,line,needle)in sources.items():
-            for integer in ('i64','i128','bigint'):
-                with self.subTest(name=name,integer=integer):
-                    result=transpile(source,TranspileOptions(integer=integer,filename='direct_dict.py'))
-                    self.assertFalse(result.success)
-                    self.assertTrue(any(d.code=='E006'and d.line==line and needle in d.message for d in result.diagnostics),result.diagnostics)
-
 
 class DirectDictionaryExecutionTests(unittest.TestCase):
     pass

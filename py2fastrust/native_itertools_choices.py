@@ -8,7 +8,9 @@ def bind(name,positional,keywords,default):
     from .call_semantics import FunctionSignature
     keywords=list(keywords)
     count=len(positional)+len(keywords)
-    if count>2:return None,f'TypeError: {name}() takes at most 2 arguments ({count} given)'
+    if count>2:
+        argument_kind='arguments' if positional else 'keyword arguments'
+        return None,f'TypeError: {name}() takes at most 2 {argument_kind} ({count} given)'
     names={key for key,_ in keywords}
     for index,key in enumerate(('iterable','r')):
         if name=='permutations'and key=='r':continue

@@ -84,7 +84,115 @@ class ExitPayloadExecutionTests(unittest.TestCase):
             with self.subTest(source=name):
                 self.exercise(source, inputs)
 
-    def exercise(self, source, inputs):
+    def test_deferred_instance_display_sees_cleanup_and_skips_suppressed_exit(self):
+        self.exercise('''import sys
+
+class Stop:
+    def __init__(self):
+        self.text = 'early'
+
+    def __str__(self):
+        print('display', self.text)
+        return self.text
+
+class Suppress:
+    def __enter__(self): pass
+    def __exit__(self, kind, error, trace): return True
+
+class Change:
+    def __enter__(self): pass
+    def __exit__(self, kind, error, trace):
+        print('cleanup')
+        value.text = 'late'
+
+value = Stop()
+print('begin')
+with Suppress():
+    sys.exit(value)
+print('continued')
+with Change():
+    sys.exit(value)
+''', ('',), integers=('i64', 'bigint'))
+
+    def test_display_failures_print_an_empty_line_and_keep_exit_status_one(self):
+        self.exercise('''import sys
+
+class Failure:
+    def __str__(self):
+        print('value error')
+        raise ValueError('hidden')
+
+class NonText:
+    def __str__(self):
+        print('non-text')
+        return 42
+
+class LaterExit:
+    def __str__(self):
+        print('nested exit')
+        sys.exit(7)
+
+mode = int(input())
+if mode == 0:
+    sys.exit(Failure())
+if mode == 1:
+    sys.exit(NonText())
+sys.exit(LaterExit())
+''', ('0\n', '1\n', '2\n'), integers=('i64', 'bigint'))
+
+    def test_instance_display_precedes_atexit_and_retains_module_mutations(self):
+        self.exercise('''import atexit, sys
+
+message = 'before'
+state = [0]
+
+def finished():
+    print('atexit', state[0])
+
+class Stop:
+    def __str__(self):
+        print('display', message)
+        state[0] = 9
+        return message
+
+atexit.register(finished)
+try:
+    sys.exit(Stop())
+finally:
+    message = 'after'
+''', ('',), integers=('i64', 'bigint'))
+
+    def test_display_failure_in_exception_context_uses_cpython_placeholder(self):
+        from tests.test_native_exception_exit_integration import NativeExceptionExitIntegrationTests
+        NativeExceptionExitIntegrationTests.exercise(self, '''import sys
+
+class Stop:
+    def __str__(self):
+        print('display')
+        raise ValueError('display failure')
+
+try:
+    sys.exit(Stop())
+finally:
+    raise RuntimeError('cleanup failure')
+''')
+
+    def test_display_keeps_buffered_stdout_order_with_and_without_atexit(self):
+        source = '''import sys
+
+class Stop:
+    def __str__(self):
+        print('display')
+        return 'status'
+
+print('before')
+sys.exit(Stop())
+'''
+        self.exercise(source, ('',), integers=('i64',), merged=True)
+        hook = "import atexit\natexit.register(print, 'atexit')\n"
+        self.exercise(hook + source, ('',), integers=('i64',), merged=True)
+
+    def exercise(self, source, inputs, *, integers=("i64", "i128", "bigint"), merged=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             main = root / "main.py"
@@ -92,9 +200,9 @@ class ExitPayloadExecutionTests(unittest.TestCase):
             # Site must be enabled: exit and quit are actual Quitter objects.
             references = [subprocess.run(
                 [sys.executable, str(main)], input=data, text=True,
-                capture_output=True, timeout=15,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, timeout=15,
             ) for data in inputs]
-            for integer in ("i64", "i128", "bigint"):
+            for integer in integers:
                 with self.subTest(integer=integer):
                     result = transpile(source, TranspileOptions(
                         filename=str(main), integer=integer, license="none",
@@ -119,7 +227,7 @@ class ExitPayloadExecutionTests(unittest.TestCase):
                                 with self.subTest(stdin=data):
                                     actual = subprocess.run(
                                         [str(binary)], input=data, text=True,
-                                        capture_output=True, timeout=15,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, timeout=15,
                                         env={**os.environ, "PATH": "/no-python", "PYTHONPATH": "/no-python"},
                                     )
                                     self.assertEqual(actual.returncode, expected.returncode, actual.stderr)

@@ -145,23 +145,26 @@ def check(root, wheel):
             command = [rustc, "--edition=2021", str(target), "-o", str(executable)]
             if optimized:
                 command.insert(1, "-O")
-            started = time.perf_counter()
-            run(command, cwd=root)
-            compilation_seconds = time.perf_counter() - started
-            environment = dict(os.environ)
-            environment["PATH"] = str(root / "no-executables")
-            actual = run([str(executable)], cwd=root, env=environment,
-                         input=STDIN.encode()).stdout
-            if actual != expected:
-                raise AssertionError(f"{integer}/{build}: {actual!r} != {expected!r}")
-            results.append({"integer": integer, "build": build,
-                            "conversion_seconds": conversion_seconds,
-                            "compilation_seconds": compilation_seconds,
-                            "source_bytes": target.stat().st_size,
-                            "executable_bytes": executable.stat().st_size,
-                            "source_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
-                            "executable_sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
-                            "stdout_sha256": hashlib.sha256(actual).hexdigest()})
+            try:
+                started = time.perf_counter()
+                run(command, cwd=root)
+                compilation_seconds = time.perf_counter() - started
+                environment = dict(os.environ)
+                environment["PATH"] = str(root / "no-executables")
+                actual = run([str(executable)], cwd=root, env=environment,
+                             input=STDIN.encode()).stdout
+                if actual != expected:
+                    raise AssertionError(f"{integer}/{build}: {actual!r} != {expected!r}")
+                results.append({"integer": integer, "build": build,
+                                "conversion_seconds": conversion_seconds,
+                                "compilation_seconds": compilation_seconds,
+                                "source_bytes": target.stat().st_size,
+                                "executable_bytes": executable.stat().st_size,
+                                "source_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+                                "executable_sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+                                "stdout_sha256": hashlib.sha256(actual).hexdigest()})
+            finally:
+                executable.unlink(missing_ok=True)
             print(f"{integer}/{build}: PASS", flush=True)
     report = {"wheel": str(wheel) if wheel else None,
               "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest() if wheel else None,
@@ -175,7 +178,7 @@ def check(root, wheel):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, help="check an extracted wheel instead of this checkout")
-    parser.add_argument("--output", type=Path, help="retain generated sources, binaries and report here")
+    parser.add_argument("--output", type=Path, help="retain generated sources and the report here")
     arguments = parser.parse_args()
     wheel = arguments.wheel.resolve() if arguments.wheel else None
     if arguments.output:

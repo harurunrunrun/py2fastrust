@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from .native_types import EMPTY,EmptyType
 
 
-NAMES=frozenset({'repeat','chain','islice','pairwise','cycle','accumulate','product','combinations','permutations','combinations_with_replacement','count','starmap','groupby','zip_longest','filterfalse'})
+PREDICATE_TOOLS = frozenset({'filterfalse', 'takewhile', 'dropwhile'})
+NAMES=frozenset({'repeat','chain','islice','pairwise','cycle','accumulate','batched','product','combinations','permutations','combinations_with_replacement','count','starmap','groupby','zip_longest','tee','compress'}) | PREDICATE_TOOLS
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,7 @@ def _bind(name,positional,keywords):
 
 class ItertoolsAdapter:
     NAMES=NAMES
-    TYPES=NAMES
+    TYPES=NAMES-{'tee'}
     EAGER_ARGUMENTS={'product':None,'combinations':frozenset({0}),'permutations':frozenset({0}),'combinations_with_replacement':frozenset({0})}
     EAGER_KEYWORDS={name:frozenset({'iterable'})for name in ('combinations','permutations','combinations_with_replacement')}
 
@@ -51,19 +52,31 @@ class ItertoolsAdapter:
         if union_kind(value.kind):
             return project(value.kind,value.code,lambda kind,code:
                 ItertoolsAdapter.match_type(emitter,node,Expression(code,kind),name))
-        return str(domain(value.kind)=="iterator"and value.kind.record.operation=="itertools_"+name).lower()
+        if domain(value.kind) != 'iterator':return 'false'
+        record = value.kind.record
+        if name in PREDICATE_TOOLS:return str(record.operation == 'filter' and getattr(record, 'tool', None) == name).lower()
+        return str(record.operation == 'itertools_' + name).lower()
 
     @staticmethod
     def analyze(model,plan,node,identity,normalized_call,positional,keywords,environment,*,factory):
         from .native_classes import Cell,shape
-        if identity.name=='filterfalse':
-            # filter() with the predicate's truth inverted (itertools.filterfalse).
-            if keywords:return ToolCall(factory("none"),error='TypeError: filterfalse() takes no keyword arguments')
-            if len(positional)!=2:return ToolCall(factory("none"),error=f'TypeError: filterfalse expected 2 arguments, got {len(positional)}')
-            result=model.iterators.filter(plan,node,positional[0],positional[1],environment,negate=True)
+        if identity.name=='tee':
+            from .native_itertools_tee import analyze
+            return analyze(model,plan,node,positional,keywords,environment,factory=factory)
+        if identity.name == 'compress':
+            from .native_itertools_compress import analyze
+            return analyze(model, plan, node, positional, keywords, environment, factory=factory)
+        if identity.name in PREDICATE_TOOLS:
+            name = identity.name
+            if keywords:return ToolCall(factory('none'), error=f'TypeError: {name}() takes no keyword arguments')
+            if len(positional) != 2:return ToolCall(factory('none'), error=f'TypeError: {name} expected 2 arguments, got {len(positional)}')
+            result=model.iterators.filter(plan,node,positional[0],positional[1],environment,tool=name)
             return ToolCall(factory(shape(result)))
         if identity.name=='starmap':
             from .native_itertools_starmap import analyze
+            return analyze(model,plan,node,positional,keywords,environment,factory=factory)
+        if identity.name=='batched':
+            from .native_itertools_batched import analyze
             return analyze(model,plan,node,positional,keywords,environment,factory=factory)
         if identity.name=='count':
             from .native_itertools_count import analyze
@@ -85,6 +98,11 @@ class ItertoolsAdapter:
             return analyze(model,plan,node,identity,positional,keywords,environment,factory=factory)
         values,error=_bind(identity.name,positional,keywords)
         if error:return ToolCall(factory("none"),error=error)
+        if identity.name in {'repeat','islice'}:
+            from .native_index_protocol import guard_unimplemented_source_index
+            for value in values[1:]:
+                if value is not None:
+                    guard_unimplemented_source_index(model,node,value,'itertools.'+identity.name+'()')
         registry=model.iterators
         record=registry._record(plan,node,'itertools_'+identity.name)
         from .native_iterator_hints import ABSENT,REPEAT
@@ -115,10 +133,19 @@ class ItertoolsAdapter:
         from .native import _string
         if call.error is not None:
             return Expression(emitter.at(f'Err::<{emitter.rust_type(shape(call.result))},String>({_string(call.error)}.into())',node),shape(call.result))
-        if identity.name=='filterfalse':
+        if identity.name=='tee':
+            from .native_itertools_tee import emit
+            return emit(emitter,node,call,positional)
+        if identity.name == 'compress':
+            from .native_itertools_compress import emit
+            return emit(emitter, node, call, positional, keywords)
+        if identity.name in PREDICATE_TOOLS:
             return emitter.model.iterators.emit_filter(emitter,node,positional[0],positional[1],shape(call.result))
         if identity.name=='starmap':
             from .native_itertools_starmap import emit
+            return emit(emitter,node,call,positional,keywords)
+        if identity.name=='batched':
+            from .native_itertools_batched import emit
             return emit(emitter,node,call,positional,keywords)
         if identity.name=='count':
             from .native_itertools_count import emit
@@ -166,7 +193,8 @@ class ItertoolsAdapter:
             fields.append('source:Some('+cursor.code+')')
             if record.tool=='pairwise':fields.append('previous:None')
             if record.tool=='cycle':fields.extend(('saved:Vec::new()','position:0'))
-        return Expression('{'+setup+f'Rc::new(RefCell::new(ClassIteratorState_{record.index}{{'+','.join(fields)+'}))}',record.kind)
+        created=f'Rc::new(RefCell::new(ClassIteratorState_{record.index}{{'+','.join(fields)+'}))'
+        return Expression('{'+setup+created+'}' if setup else created,record.kind)
 
 
 def _index(emitter,node,value,role):

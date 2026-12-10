@@ -8,6 +8,8 @@ class JoinSite:
     element:object=None
     source_kind:object=None
     error:str|None=None
+    direct_list:bool=False
+    protocol_identity:object=None
 
 
 class TextJoinAdapter:
@@ -26,8 +28,21 @@ def requires_frames(unit,analysis):
     from .native_constraints import MethodValue,IteratorValue
     from .native_types import ListType,TupleType,EmptyType
     from .native_text_receiver_facts import builtin_text_receiver_kinds
+    from .references import BuiltinIdentity
     nodes={unit.ordinal(node):node for node in ast.walk(unit.tree)}
+    parents={id(child):parent for parent in nodes.values()for child in ast.iter_child_nodes(parent)}
+    captured=[]
+    for node in nodes.values():
+        if not isinstance(node,ast.Attribute)or node.attr!='join':continue
+        parent=parents.get(id(node))
+        if isinstance(parent,ast.Call)and parent.func is node:continue
+        captured.append(unit.ordinal(node.value))
     for facts in analysis.scopes.values():
+        for ordinal in captured:
+            value=facts.values.get(ordinal)
+            if (facts.expressions.get(ordinal)=='str'
+                    or value is not None and value.alternatives=={BuiltinIdentity('str')}):
+                return True
         for ordinal,call in facts.calls.items():
             node=nodes.get(ordinal)
             for identity in call.identity.alternatives:
@@ -55,13 +70,31 @@ def _sites(model):
     return model.text_join_sites
 
 
+def _binding_error(arguments,keywords):
+    return 'keywords'if keywords else'count'if len(arguments)!=1 else None
+
+
+def _plan_source(model,plan,node,source,environment,site):
+    from .native_classes import Cell,shape
+    from .native_immediate_generators import GeneratorType
+
+    if isinstance(shape(source),GeneratorType):
+        site.source_kind=shape(source)
+        site.element=model.generators.demand(plan,node,source,environment)
+    else:
+        identity=site.protocol_identity
+        site.source_kind=model.iterators.source(plan,node,source,identity,environment=environment,
+                                                protocol_identity=identity)
+        site.element=model.iterators.demand(plan,node,Cell(site.source_kind),environment)
+
+
 def analyze(model,plan,node,receiver,arguments,keywords,environment):
     from .native_classes import Cell,shape
     from .native_types import alternatives,ListType
     if node.func.attr!='join':return None
     kinds=alternatives(shape(receiver))
     if not kinds or not all(kind in {'str','bytes'}for kind in kinds):return None
-    error='keywords'if keywords else'count'if len(arguments)!=1 else None
+    error=_binding_error(arguments,keywords)
     if error is None and kinds==('str',)and shape(arguments[0])==ListType('str'):
         # A previous fixed-point iteration may have seen an unresolved source.
         # The exact builtin list now uses the existing direct join adapter.
@@ -70,25 +103,48 @@ def analyze(model,plan,node,receiver,arguments,keywords,environment):
     site=JoinSite(error=error)
     _sites(model)[(plan.index,id(node))]=site
     if error is None:
-        from .native_immediate_generators import GeneratorType
-        if isinstance(shape(arguments[0]),GeneratorType):
-            site.source_kind=shape(arguments[0])
-            site.element=model.generators.demand(plan,node,arguments[0],environment)
-        else:
-            site.source_kind=model.iterators.source(plan,node,arguments[0],environment=environment)
-            site.element=model.iterators.demand(plan,node,Cell(site.source_kind),environment)
+        _plan_source(model,plan,node,arguments[0],environment,site)
     result=model.cell(plan,node)
     for kind in kinds:model.contribute(result,Cell(kind),node)
     return result
 
 
+def analyze_retained(model,plan,node,method,positional,keywords,environment,identity):
+    from .native_classes import shape
+    from .native_types import ListType,alternatives
+
+    key=('retained_str_join',method,identity)
+    site=JoinSite(protocol_identity=key)
+    arguments=positional if method.bound else positional[1:]
+    if not method.bound:
+        if not positional:
+            site.error='missing_receiver'
+        elif 'str' not in alternatives(shape(positional[0])):
+            # The descriptor rejects the actual receiver before iterating.
+            model.exceptions.require(node)
+            return model.cell(plan,node,'str',identity=key),site
+    if site.error is None:
+        site.error=_binding_error(arguments,keywords)
+    model.exceptions.require(node)
+    if site.error is None:
+        source=arguments[0]
+        site.direct_list=shape(source)==ListType('str')
+        if not site.direct_list:
+            _plan_source(model,plan,node,source,environment,site)
+    return model.cell(plan,node,'str',identity=key),site
+
+
+def _binding_message(kind,error,count):
+    if error=='missing_receiver':return 'TypeError: unbound method str.join() needs an argument'
+    if error=='keywords':return f'TypeError: {kind}.join() takes no keyword arguments'
+    return f'TypeError: {kind}.join() takes exactly one argument ({count} given)'
+
+
 def emit(emitter,node):
-    from .native_classes import Expression,shape
+    from .native_classes import Expression
     from .native import _string
-    from .native_types import EmptyType
-    from .native_unions import project,union_kind
-    from .native_immediate_generators import GeneratorType
-    from .native_class_builtins import _type_name
+    from .native_class_builtins import _error
+    from .native_unions import project
     site=_sites(emitter.model).get((emitter.plan.index,id(node)))
     if site is None:return None
     setup,receiver=emitter.capture(emitter.expression(node.func.value))
@@ -98,17 +154,58 @@ def emit(emitter,node):
     for keyword in node.keywords:
         before,value=emitter.capture(emitter.expression(keyword.value));setup+=before
     wanted=emitter.kind(node)
+    if site.error:
+        code=project(receiver.kind,receiver.code,lambda kind,_:
+            _error(emitter,node,wanted,_string(_binding_message(kind,site.error,len(arguments)))+'.to_owned()').code)
+    else:
+        code=emit_values(emitter,node,receiver,arguments[0],site,wanted)
+    return Expression('{'+setup+code+'}',wanted)
+
+
+def emit_retained(emitter,node,method,callee,positional,wanted,site):
+    from .native import _string
+    from .native_class_builtins import _error,_type_name
+    from .native_classes import Expression
+    from .native_unions import project
+
+    arguments=positional if method.bound else positional[1:]
+
+    def join(kind,code):
+        separator=Expression(code,kind)
+        if kind!='str':
+            message=_string("TypeError: descriptor 'join' for 'str' objects doesn't apply to a '{}' object")
+            return _error(emitter,node,wanted,f'format!({message},{_type_name(emitter,separator,node)})').code
+        if site.error:
+            message=_string(_binding_message('str',site.error,len(arguments)))
+            return _error(emitter,node,wanted,message+'.to_owned()').code
+        if site.direct_list:
+            joined='NativeText::from(('+arguments[0].code+').borrow().join(&('+code+')))'
+            return emitter.coerce(Expression(joined,'str'),wanted,node)
+        return emit_values(emitter,node,separator,arguments[0],site,wanted)
+
+    if method.bound:
+        return join('str',callee)
+    if site.error=='missing_receiver':
+        message=_string(_binding_message('str',site.error,0))
+        return _error(emitter,node,wanted,message+'.to_owned()').code
+    separator=positional[0]
+    return project(separator.kind,separator.code,join)
+
+
+def emit_values(emitter,node,receiver,argument,site,wanted):
+    from .native_classes import Expression,shape
+    from .native import _string
+    from .native_types import EmptyType
+    from .native_unions import project
+    from .native_immediate_generators import GeneratorType
+    from .native_class_builtins import _type_name
+
     def error(kind,message):
         return emitter.at('Err::<'+emitter.rust_type(kind)+',String>('+message+')',node)
-    if site.error:
-        def invalid(kind,code):
-            message=('TypeError: '+kind+'.join() takes no keyword arguments'if site.error=='keywords'else
-                     'TypeError: '+kind+'.join() takes exactly one argument ('+str(len(arguments))+' given)')
-            return error(wanted,_string(message)+'.to_owned()')
-        code=project(receiver.kind,receiver.code,invalid)
-        return Expression('{'+setup+code+'}',wanted)
-    direct=integer_map_join(emitter,node,receiver,arguments[0])
-    if direct is not None:return Expression('{'+setup+direct+'}',wanted)
+
+    direct=integer_map_join(emitter,node,receiver,argument)
+    if direct is not None:return emitter.coerce(Expression(direct,'str'),wanted,node)
+    setup=''
     element=shape(site.element);values=emitter.fresh();item=emitter.fresh()
     setup+='let mut '+values+':Vec<'+emitter.rust_type(element)+'>=Vec::new();'
     def append(e,value):
@@ -116,11 +213,12 @@ def emit(emitter,node):
         reserved=e.at(values+'.try_reserve(1).map_err(|_|"MemoryError: join sequence is too large".to_owned())',node)
         return reserved+';'+values+'.push('+e.coerce(value,element,node)+');'
     if isinstance(site.source_kind,GeneratorType):
-        consumed=emitter.model.generators.consume(emitter,node,'list',arguments[0],[],{},'none',append_item=append)
+        consumed=emitter.model.generators.consume(emitter,node,'list',argument,[],{},'none',append_item=append)
         setup+=consumed.code+';'
     else:
-        source=emitter.model.iterators.construct(emitter,node,arguments[0],kind=site.source_kind,
-            not_iterable=lambda kind:_string('TypeError: can only join an iterable')+'.to_owned()')
+        source=emitter.model.iterators.construct(emitter,node,argument,kind=site.source_kind,
+            not_iterable=lambda kind:_string('TypeError: can only join an iterable')+'.to_owned()',
+            protocol_identity=site.protocol_identity)
         before,source=emitter.capture(source);setup+=before
         pulled=emitter.model.iterators.pull(emitter,node,source)
         setup+='while let Some('+item+')=('+pulled.code+'){'+append(emitter,Expression(item,pulled.kind))+'}'
@@ -153,7 +251,7 @@ def emit(emitter,node):
         value='let '+result+'=NativeText::from('+result+');'+result if kind=='str'else result
         code='{let mut '+result+'='+initial+';for ('+index+','+current+')in '+values+'.into_iter().enumerate(){'+action+'}'+value+'}'
         return emitter.coerce(Expression(code,kind),wanted,node)
-    return Expression('{'+setup+project(receiver.kind,receiver.code,joined)+'}',wanted)
+    return '{'+setup+project(receiver.kind,receiver.code,joined)+'}'
 
 
 def integer_map_join(emitter,node,receiver,mapped):

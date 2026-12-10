@@ -100,6 +100,9 @@ class Registry:
         if(plan.index,id(node))in self.permitted:return True
         parent=self.model.unit.parents.get(id(node))
         if isinstance(parent,(ast.Assign,ast.AnnAssign,ast.NamedExpr,ast.Return))and parent.value is node:return True
+        # The selected result is transported to the parent; the test is observed.
+        if isinstance(parent,ast.IfExp)and node in (parent.body,parent.orelse):
+            return self.allowed(plan,parent)
         if isinstance(parent,(ast.Tuple,ast.List))and node in parent.elts:return self.allowed(plan,parent)
         if isinstance(parent,ast.Subscript)and parent.value is node and self.allowed(plan,parent):
             from .native_types import TupleType,ListType,alternatives
@@ -119,10 +122,10 @@ class Registry:
         # each reached body separately proves every observed metadata read.
         source_only=lambda kind:isinstance(kind,AotFunctionType) and bool(kind.definitions) and not(kind.builtins or kind.members or kind.methods)
         compatible=lambda kind:isinstance(kind,AotFunctionType) and not(kind.builtins or kind.methods) and all(member==BuiltinRef('typing','cast')for member in kind.members)
-        typevar=lambda kind:isinstance(kind,AotFunctionType) and not(kind.definitions or kind.builtins or kind.methods) and kind.members and all(member==BuiltinRef('typing','TypeVar')for member in kind.members)
+        metadata_factory=lambda kind:isinstance(kind,AotFunctionType) and not(kind.definitions or kind.builtins or kind.methods) and kind.members and all(member.module=='typing' and member.name in {'TypeVar','NewType'}for member in kind.members)
         if all(source_only(kind)for kind in kinds):
             nodes=[arg.expression for arg in arguments.evaluation_order]
-        elif kinds and all(typevar(kind)for kind in kinds):
+        elif kinds and all(metadata_factory(kind)for kind in kinds):
             nodes=[arg.expression for arg in arguments.evaluation_order]
         elif all(compatible(kind)for kind in kinds)and any(kind.members for kind in kinds):
             try:
@@ -148,6 +151,9 @@ class Registry:
     def choices(self,kind,node,plan):
         """Finite semantic values and predicates over captured native operands."""
         from .native_typing_aliases import AnnotationAlias
+        from .native_runtime_generic_alias import RuntimeGenericAlias,ELLIPSIS
+        from .native_type_objects import BuiltinClass
+        from types import GenericAlias
         from .native_classes import shape
         from .native_module_linking import ClassReferenceType
         from .native_aot_callables import AotFunctionType
@@ -183,6 +189,13 @@ class Registry:
                 self.fail(node,'mutable/dynamic list parameter packs need their runtime metadata value protocol')
             members=[self.choices(shape(self.model.records[(plan.index,id(child))]),child,plan)for child in node.elts]
             return [(list(item[0]for item in selected),lambda code,selected=selected:'&&'.join('('+test(f'({code}).borrow()[{index}]')+')'for index,(_,test)in enumerate(selected))or'true')for selected in itertools.product(*members)]
+        if isinstance(kind,RuntimeGenericAlias):
+            return [(GenericAlias(getattr(builtins,kind.origin),args),
+                     lambda code,test=test:test(f'(*({code}))'))
+                    for args,test in self.choices(kind.arguments,None,plan)]
+        if isinstance(kind,BuiltinClass) and kind.name in self.BUILTIN_TYPES:
+            return [(getattr(builtins,kind.name),lambda code:'true')]
+        if kind==ELLIPSIS:return [(Ellipsis,lambda code:'true')]
         if kind=='none':return [(None,lambda code:'true')]
         if isinstance(node,ast.Constant)and type(node.value)in {int,bool,float,str,bytes}:
             value=node.value
@@ -200,7 +213,9 @@ class Registry:
 
     def analyze(self,plan,node,environment):
         from .native_classes import Cell,shape
+        from .native_runtime_generic_alias import analyze as generic_alias,candidate as alias_origin,mark_ellipsis
         if isinstance(node,ast.Constant)and node.value is Ellipsis and self.allowed(plan,node):
+            if (plan.index,id(node)) in getattr(self.model,'generic_ellipsis_sites',()):return None
             key=plan.index,id(node)
             record=self.sites.get(key)
             if record is None:record=Construction(len(self.records),node);self.records.append(record);self.sites[key]=record
@@ -219,11 +234,17 @@ class Registry:
             candidate=owner is not None and self.candidate(shape(owner))
         if not candidate:return None
         key=plan.index,id(node)
+        with self.allow(plan,(node.value,node.slice)):
+            owner=self.model.expression(plan,node.value,environment)
+            if alias_origin(shape(owner)):mark_ellipsis(self.model,plan,node.slice)
+            parameter=self.model.expression(plan,node.slice,environment)
+        alias=generic_alias(self.model,plan,node,owner,parameter,strict=False)
+        if alias is not None:
+            self.sites.pop(key,None)
+            return alias
         record=self.sites.get(key)
         if record is None:record=Construction(len(self.records),node);self.records.append(record);self.sites[key]=record
-        with self.allow(plan,(node.value,node.slice)):
-            record.owner=self.model.expression(plan,node.value,environment)
-            record.parameter=self.model.expression(plan,node.slice,environment)
+        record.owner,record.parameter=owner,parameter
         owners=self.choices(shape(record.owner),node.value,plan)
         parameters=self.choices(shape(record.parameter),node.slice,plan)
         for (receiver,_),(parameter,_)in itertools.product(owners,parameters):

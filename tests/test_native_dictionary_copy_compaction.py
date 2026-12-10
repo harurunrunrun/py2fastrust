@@ -92,12 +92,12 @@ CASES={'positioned_dense_copy_holes': ('data = {0:0,1:10,2:20,3:30,4:40}\n'
                                  'owner.data[119].append(9)\n'
                                  'print(first,second,first[119] is second[119],len(owner.data))\n',
                                  ('',))}
-BOUNDARY_CASES={'captured_copy_method': 'data = {key:key for key in range(120)}\n'
-                         'clone = data.copy\n'
-                         'for key in range(119):\n'
-                         '    del data[key]\n'
-                         'print(clone(),data)\n',
- 'reentrant_read_copy': 'class Item:\n'
+CASES['captured_copy_method'] = ('data = {key:key for key in range(120)}\n'
+                                 'clone = data.copy\n'
+                                 'for key in range(119):\n'
+                                 '    del data[key]\n'
+                                 'print(clone(),data)\n', ('',))
+BOUNDARY_CASES={'reentrant_read_copy': 'class Item:\n'
                         '    def __repr__(self):\n'
                         "        return 'count='+str(len(data.copy()))\n"
                         'data = {0:Item(),1:Item(),2:Item()}\n'
@@ -118,9 +118,9 @@ BOUNDARY_CASES={'captured_copy_method': 'data = {key:key for key in range(120)}\
                                       'second[119],len(box.data))\n'}
 
 class DictionaryCopyCompactionBoundaryTests(unittest.TestCase):
-    def test_existing_captured_copy_and_container_display_boundaries(self):
+    def test_existing_container_display_and_identity_boundaries(self):
         for name,source in BOUNDARY_CASES.items():
-            line,needle={'captured_copy_method':(2,'copy'),'reentrant_read_copy':(6,'source __repr__'),'ordered_sparse_copy_without_churn':(12,"'is'")}[name]
+            line,needle={'reentrant_read_copy':(6,'source __repr__'),'ordered_sparse_copy_without_churn':(12,"'is'")}[name]
             for integer in ('i64','i128','bigint'):
                 with self.subTest(name=name,integer=integer):
                     result=transpile(source,TranspileOptions(integer=integer))

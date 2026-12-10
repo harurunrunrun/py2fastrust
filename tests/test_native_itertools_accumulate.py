@@ -96,6 +96,51 @@ CASES={'boolean_first_identity': 'from itertools import accumulate\n'
                                      ' rows.clear()\n'
                                      ' return 9\n'
                                      'print(list(accumulate(rows,initial=initial())),rows)\n',
+ 'initial_list_with_integer_items': '''from itertools import accumulate
+
+def advance(total, value):
+    total.append(value)
+    return total
+
+print(list(accumulate([1], advance, initial=[0])))
+''',
+ 'initial_empty_list_live_state': '''from itertools import accumulate
+
+def advance(total, value):
+    print("advance", value, len(total))
+    total.append(value)
+    return total
+
+seed = []
+stream = accumulate([3, 5, 7], advance, initial=seed)
+first = next(stream)
+print(first is seed, first)
+second = next(stream)
+first.append(4)
+print(second is seed, second)
+tail = list(stream)
+print(tail, first, tail[0] is tail[1])
+''',
+ 'initial_string_with_integer_items': '''from itertools import accumulate
+
+def advance(total, value):
+    return total + str(value)
+
+print(list(accumulate([1, 4, 7], advance, initial="items:")))
+''',
+ 'optional_initial_changes_total_kind': '''from itertools import accumulate
+
+def advance(total, value):
+    if isinstance(total, list):
+        total.append(value)
+        return total
+    return total + value
+
+def drive(seed):
+    return list(accumulate([1, 2], advance, initial=seed))
+
+print(drive(None), drive([7]))
+''',
  'initial_mutable_alias': 'from itertools import accumulate\n'
                           'first=[1]\n'
                           'rows=list(accumulate([[2],[3]],initial=first))\n'
@@ -174,6 +219,11 @@ class AccumulateTests(unittest.TestCase):
 
     def test_alias_and_payload_types(self):
         for name in ('stored_aliases', 'string_prefixes', 'list_prefix_aliases', 'initial_mutable_alias', 'callback_changes_total_type', 'callback_none_is_a_value', 'unicode_prefixes'):
+            with self.subTest(name=name):self.check(name)
+
+    def test_explicit_seed_keeps_source_item_types_separate(self):
+        for name in ('initial_list_with_integer_items', 'initial_empty_list_live_state',
+                     'initial_string_with_integer_items', 'optional_initial_changes_total_kind'):
             with self.subTest(name=name):self.check(name)
 
     def test_laziness_mutation_and_consumers(self):

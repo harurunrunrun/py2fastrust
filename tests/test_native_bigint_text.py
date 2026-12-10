@@ -4,12 +4,19 @@ import unittest
 
 import test_native_slices as _slices
 import test_native_text_methods as _methods
+from test_native_exception_handlers import compare as compare_warning_free
 
 
 @unittest.skipUnless(shutil.which("rustc"), "rustc is required")
 class NativeBigIntTextTests(unittest.TestCase):
     def compare(self,source,inputs=("",)):
         return _slices.NativeSliceTests.compare(self,source,inputs,modes=("bigint",))
+
+    def test_ascii_print_captures_indexed_text_without_warnings(self):
+        compare_warning_free(self,'''s = input()
+print(s[0])
+print(s[-1], input(), "r1"[0], s[0][0], sep="|")
+''','C17\nnext line\n')
 
     def test_strings_with_big_numbers_type_changes_and_copies(self):
         self.compare('''x=10**100

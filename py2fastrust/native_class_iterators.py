@@ -11,6 +11,9 @@ from .call_semantics import Argument,CallArguments
 from .native_types import alternatives,EMPTY,EmptyType
 
 
+WHILE_TOOLS = frozenset({'takewhile', 'dropwhile'})
+
+
 @dataclass(frozen=True)
 class IteratorType:
     index:int
@@ -54,6 +57,9 @@ class IteratorRecord:
     @property
     def kind(self):return IteratorType(self.index,self)
 
+    @property
+    def uses_item_truth(self):return getattr(self, 'tool', None) not in WHILE_TOOLS
+
 
 def iterator_kind(kind):return isinstance(kind,IteratorType)
 
@@ -95,6 +101,7 @@ class Iterators:
         self.model=model
         self.records=[]
         self.sites={}
+        self.mixed_sources={}
         self.repeat_hint_calls=set()
 
     def owns(self,kind):
@@ -105,8 +112,8 @@ class Iterators:
         from .native_source_iteration import has_protocol
         from .native_classes import domain
         parts=alternatives(kind)
-        from .native_finite_cursors import members
-        if members(self,kind):return True
+        from .native_finite_cursors import members,mixed_members
+        if members(self,kind)or mixed_members(self,kind):return True
         sequence_union=len(parts)>1 and any(domain(part)in {'list','tuple','tuple_sequence','range'}for part in parts)
         error_source=for_loop and any(default_noniterable(self.model,part)for part in parts)
         return sequence_union or error_source or any(isinstance(part,EmptyType)or part in {'str','bytes','stdin','stdin_buffer','stdin_file'}or getattr(part,'_native_bytearray',False)or getattr(part,'_native_array',False)or has_protocol(self.model,part)for part in parts) or needs_cursor(self.model,kind)
@@ -145,7 +152,7 @@ class Iterators:
         if not self.model.namespace.contribute(destination,value,node,force=True):
             self.model.contribute(destination,value,node)
 
-    def source(self,plan,node,value,identity=None,*,operation="source",environment=None):
+    def source(self,plan,node,value,identity=None,*,operation="source",environment=None,protocol_identity=None):
         from .native_classes import ClassUnsupported,shape,tuple_cell
         kind=shape(value)
         from .native_bytearray import source_cursor as bytearray_cursor
@@ -159,11 +166,14 @@ class Iterators:
         if lines is not None:return lines
         if operation=='source':
             from .native_source_iteration import analyze
-            protocol=analyze(self,plan,node,value,environment)
+            protocol=analyze(self,plan,node,value,environment,identity=protocol_identity)
             if protocol is not None:return protocol
         if iterator_kind(kind)and operation=="source":return kind
-        from .native_finite_cursors import members
-        if operation=='source'and members(self,kind):return kind
+        from .native_finite_cursors import members,analyze_mixed
+        if operation=='source':
+            if members(self,kind):return kind
+            mixed=analyze_mixed(self,plan,node,value,identity,environment)
+            if mixed is not None:return mixed
         record=self._record(plan,node,operation,identity)
         from .native_iterator_hints import SourceHint
         record.hint_protocol=SourceHint(reverse=operation=='reverse')
@@ -213,10 +223,10 @@ class Iterators:
                 raise ClassUnsupported(node,"this iterable needs its user __iter__/__next__ or container iteration protocol; no typed pull-state adapter is registered",types=(("iterable",shape(choice)),),proof="typed iterator construction protocol")
         return record.kind
 
-    def filter(self,plan,node,callback,source,environment=None,*,negate=False):
+    def filter(self,plan,node,callback,source,environment=None,*,tool=None):
         from .native_classes import Cell
-        record=self._record(plan,node,"filter")
-        record.negate=negate
+        record=self._record(plan,node,"filter",tool)
+        if tool is not None:record.tool=tool
         from .native_iterator_hints import ABSENT
         record.hint_protocol=ABSENT
         self._contribute(record.callback,callback,node)
@@ -308,9 +318,9 @@ class Iterators:
             from .native_source_lengths import analyze_truth
             # filter tests the item (None predicate) or the predicate result; a source __bool__/__len__ may run.
             truth=('filter_truth',record.index)
-            if not isinstance(shape(record.element),EmptyType)and any(branch=="none"for branch in alternatives(shape(callback))):
+            if record.uses_item_truth and not isinstance(shape(record.element),EmptyType)and any(branch=="none"for branch in alternatives(shape(callback))):
                 analyze_truth(self.model,plan,node,record.element,environment,identity=truth)
-            if not isinstance(shape(record.element),EmptyType)and any(branch!="none"for branch in alternatives(shape(callback))):
+            if not isinstance(shape(record.element),EmptyType)and any(branch!="none" or not record.uses_item_truth for branch in alternatives(shape(callback))):
                 from .native_aot_callables import analyze_values
                 metadata=CallArguments((Argument(record.node),),())
                 inside=Environment(environment)
@@ -351,14 +361,16 @@ class Iterators:
                       tuple(signature(source)for source in record.input_types))
                      for record in self.records)
 
-    def construct(self,emitter,node,source,*,kind=None,not_iterable=None):
+    def construct(self,emitter,node,source,*,kind=None,not_iterable=None,protocol_identity=None):
         from .native_classes import Expression,ClassUnsupported,shape,domain
         from .native_source_iteration import construct
-        protocol=construct(self,emitter,node,source)
+        protocol=construct(self,emitter,node,source,identity=protocol_identity)
         if protocol is not None:return protocol
-        from .native_finite_cursors import construct as finite_construct
+        from .native_finite_cursors import construct as finite_construct,construct_mixed
         finite=finite_construct(self,emitter,node,source,kind)
         if finite is not None:return finite
+        mixed=construct_mixed(self,emitter,node,source,kind,not_iterable)
+        if mixed is not None:return mixed
         from .native_bytearray import construct_cursor as bytearray_cursor
         bytearray=bytearray_cursor(self,emitter,node,source,kind)
         if bytearray is not None:return bytearray
@@ -405,7 +417,8 @@ class Iterators:
         from .native_classes import Expression
         record=wanted.record;record.emitted=True
         inner=self.construct(emitter,record.node,source,kind=record.input_type)
-        return Expression(f"Rc::new(RefCell::new(ClassIteratorState_{record.index}{{source:{inner.code},callback:{callback.code}}}))",wanted)
+        latched = ',latched:false' if getattr(record, 'tool', None) in WHILE_TOOLS else ''
+        return Expression(f"Rc::new(RefCell::new(ClassIteratorState_{record.index}{{source:{inner.code},callback:{callback.code}{latched}}}))",wanted)
 
     def emit_map(self,emitter,node,callback,sources,strict,wanted):
         return self.emit_multiple(emitter,node,sources,strict,wanted,callback)
@@ -462,14 +475,7 @@ class Iterators:
         if isinstance(item_kind,EmptyType):return Expression("None::<NativeEmpty>",item_kind)
         state=emitter.fresh();item=emitter.fresh()
         if record.operation=="filter":
-            source=emitter.fresh();callback=emitter.fresh();result=emitter.fresh();decision=emitter.fresh()
-            nested=self.pull(emitter,node,Expression(source,record.input_type),active+(record.index,))
-            condition=self._predicate(emitter,node,record,Expression(callback,shape(record.callback)),Expression(item,item_kind))
-            code=("{loop{"+f"let ({source},{callback})={{{{let {state}={value.code}.borrow();"
-                  f"({state}.source.clone(),{state}.callback.clone())}}}};"
-                  f"let {result}={nested.code};let Some({item})={result} else{{break None;}};"
-                  f"let Some({decision})=({condition})else{{break None;}};if {'!'if getattr(record,'negate',False)else''}{decision}{{break Some({item});}}"+"}}")
-            return Expression(code,item_kind)
+            return self._pull_filter(emitter, node, value, active, item_kind)
         tag=domain(shape(record.source))
         begin="{let mut "+state+"="+value.code+".borrow_mut();"
         from .native_unions import union_kind
@@ -613,13 +619,34 @@ class Iterators:
         clear=""if tag=="range"else f"if {item}.is_none(){{*{source}=None;}}"
         return f"{{let {item}={current};let advance={advance};{clear}({item}.map(|value|{converted}),advance)}}"
 
+    def _pull_filter(self, emitter, node, value, active, item_kind):
+        from .native_classes import Expression, shape
+        record = value.kind.record
+        tool = getattr(record, 'tool', None)
+        cursor, source, callback, item, decision = (emitter.fresh() for _ in range(5))
+        nested = self.pull(emitter, node, Expression(source, record.input_type), active + (record.index,))
+        condition = self._predicate(emitter, node, record, Expression(callback, shape(record.callback)), Expression(item, item_kind))
+        code = f'{{let {cursor}={value.code};loop{{'
+        if tool == 'takewhile':code += f'if {cursor}.borrow().latched{{break None;}}'
+        code += f'let {source}={cursor}.borrow().source.clone();let Some({item})=({nested.code})else{{break None;}};'
+        if tool == 'dropwhile':code += f'if {cursor}.borrow().latched{{break Some({item});}}'
+        code += f'let {callback}={cursor}.borrow().callback.clone();let Some({decision})=({condition})else{{break None;}};'
+        if tool == 'takewhile':
+            code += f'if {decision}{{break Some({item});}}{cursor}.borrow_mut().latched=true;break None;'
+        elif tool == 'dropwhile':
+            code += f'if !{decision}{{{cursor}.borrow_mut().latched=true;break Some({item});}}'
+        else:
+            negate = '!' if tool == 'filterfalse' else ''
+            code += f'if {negate}{decision}{{break Some({item});}}'
+        return Expression(code + '}}', item_kind)
+
     def _predicate(self,emitter,node,record,callback,item):
         from .native_classes import Expression,ClassUnsupported,shape
         from .native_unions import project,union_kind
         from .native_aot_callables import emit_values
         truth=('filter_truth',record.index)
         def branch(kind,code):
-            if kind=="none":return 'Some('+emitter.truth(item,node,identity=truth)+')'
+            if kind=="none" and record.uses_item_truth:return 'Some('+emitter.truth(item,node,identity=truth)+')'
             site=record.demands.get(demand_key(emitter,node))
             if site is None:raise ClassUnsupported(node,"the deferred predicate has no matching typed demand proof",proof="deferred callable demand site")
             result=emit_values(emitter,node,site,Expression("("+code+").clone()",kind),[Expression(item.code+".clone()",item.kind)],[],shape(site.result))
@@ -632,6 +659,9 @@ class Iterators:
     def runtime(self,emitter):
         from .native_classes import shape,domain,ClassUnsupported
         result=[]
+        if any(record.emitted and record.operation=='itertools_tee' for record in self.records):
+            from .native_itertools_tee import RUNTIME
+            result.append(RUNTIME)
         if any(record.emitted and isinstance(shape(record.element),EmptyType)for record in self.records):
             from .native_constraint_lowering import EMPTY_HELPERS
             result.append(EMPTY_HELPERS)
@@ -646,6 +676,7 @@ class Iterators:
             elif record.operation=="enumerate":fields=f"source:{emitter.rust_type(record.input_type)},index:NativeInt"
             elif record.operation=="filter":
                 fields=f"source:{emitter.rust_type(record.input_type)},callback:{emitter.rust_type(shape(record.callback))}"
+                if getattr(record, 'tool', None) in WHILE_TOOLS:fields += ',latched:bool'
             else:
                 kind=shape(record.source);tag=domain(kind)
                 from .native_unions import union_kind

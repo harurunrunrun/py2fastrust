@@ -2,6 +2,8 @@
 import ast
 from dataclasses import dataclass
 
+from .native_special_exceptions import OS_PARENTS
+
 
 PARENTS={'BaseException':None,'Exception':'BaseException','LookupError':'Exception',
          'IndexError':'LookupError','ValueError':'Exception','TypeError':'Exception',
@@ -9,8 +11,11 @@ PARENTS={'BaseException':None,'Exception':'BaseException','LookupError':'Excepti
          # Builtin classes whose str() is the ordinary BaseException text.
          'ArithmeticError':'Exception','OverflowError':'ArithmeticError','ZeroDivisionError':'ArithmeticError',
          'FloatingPointError':'ArithmeticError','AssertionError':'Exception','NotImplementedError':'RuntimeError',
-         'RecursionError':'RuntimeError','EOFError':'Exception','BufferError':'Exception'}
+         'RecursionError':'RuntimeError','EOFError':'Exception','BufferError':'Exception','ExceptionGroup':'Exception'}
+PARENTS.update(OS_PARENTS)
+PARENTS.update({'KeyError':'LookupError','UnicodeError':'ValueError','UnicodeDecodeError':'UnicodeError'})
 NAMES=frozenset(PARENTS)
+PARENTS['CycleError']='ValueError'
 
 
 def exception_subclass(name,parent):
@@ -48,7 +53,7 @@ class ExceptionClass:
     def _native_kind_tag(self):return 'exception_class_'+self.rust_name
 
 
-CLASSES={name:ExceptionClass(name)for name in NAMES}
+CLASSES={name:ExceptionClass(name)for name in PARENTS}
 
 
 @dataclass(frozen=True)
@@ -79,6 +84,7 @@ class Constructor:
     node:object
     error:str|None=None
     potentially_stored:bool=False
+    initializer:object=None
 
 
 def requires_frames(unit,analysis):
@@ -133,9 +139,20 @@ class Exceptions:
         from .native_classes import ClassUnsupported,shape
         from .native_types import alternatives,TupleType
         from .native_integer_digit_limits import validate_payload
+        from .native_exception_groups import is_group
+        if getattr(self.model,'native_exception_groups_used',False) and getattr(self.model,'native_group_args_demands',()):
+            node=next(iter(self.model.native_group_args_demands.values()))
+            raise ClassUnsupported(node,'ExceptionGroup.args needs the retained original argument sequence',
+                                   proof='typed ExceptionGroup argument metadata')
         for record in self.records:
+            if is_group(record.owner):continue
             validate_payload(self.model,TupleType(tuple(shape(value)for value in record.arguments)),
                              record.node,'An explicit exception argument tuple')
+            if record.initializer is not None and record.initializer.error is None:
+                for name,field in record.initializer.owner.fields.items():
+                    if not closed_argument(shape(field.cell)):
+                        raise ClassUnsupported(record.node,'source exception field '+repr(name)+' needs an exception payload lifetime adapter; only closed builtin values and containers are retained',
+                                               types=(('field',shape(field.cell)),),proof='source exception field ownership')
         retained=any(isinstance(kind,ExceptionValue)and kind.record.potentially_stored
                      for site in self.raises.values()if site is not None for kind in alternatives(shape(site[0])))
         if retained and self.identity_sites:
@@ -170,7 +187,7 @@ class Exceptions:
         kind=self.names.get((emitter.plan.index,id(node)))
         return None if kind is None else Expression('ClassExceptionClass'+kind.rust_name,kind)
 
-    def construct(self,plan,node,owner,positional,keywords):
+    def construct(self,plan,node,owner,positional,keywords,*,arguments=None,environment=None):
         from .native_classes import Cell,ClassUnsupported,shape
         key=plan.index,id(node),owner
         if key not in self.constructors:
@@ -183,22 +200,63 @@ class Exceptions:
         record=self.constructors[key]
         if len(record.arguments)!=len(positional):
             raise ClassUnsupported(node,'this exception constructor receives a runtime-varying argument count; a typed exception-argument sequence adapter is not implemented',proof='finite exception argument tuple layout')
+        from .native_exception_groups import is_group,constructor_error
+        if is_group(owner):
+            self.model.native_exception_groups_used=True
+            record.error=constructor_error(self.model,node,positional,keywords)
+            return record
         for slot,value in zip(record.arguments,positional):
             if not closed_argument(shape(value)):
                 raise ClassUnsupported(node,'this exception argument requires custom repr/str or recursive exception-object ownership; the typed exception payload currently supports closed builtin values and finite builtin containers',types=(('argument',shape(value)),),proof='closed exception argument display and ownership')
             self.model.contribute(slot,value,node)
-        record.error=owner.name+'() takes no keyword arguments'if keywords else None
+        from .native_user_exceptions import state_layout
+        layout=state_layout(self.model,owner)
+        if layout is not None:
+            from .call_semantics import CallArguments
+            from .native_class_constructor_calls import analyze
+            from .native_module_linking import ClassReferenceType
+            record.initializer=analyze(self.model.callable_cells,plan,node,ClassReferenceType(layout.index),
+                                       arguments if arguments is not None else CallArguments((),()),
+                                       positional,keywords,environment,identity=('exception_init',owner))
+            record.error=record.initializer.error
+        else:
+            record.error=owner.name+'() takes no keyword arguments'if keywords else None
+            from .native_special_exceptions import decoder
+            if decoder(record) and not keywords and len(positional)!=5:
+                record.error=f'function takes exactly 5 arguments ({len(positional)} given)'
         return record
 
     def emit_construct(self,emitter,node,record,positional,keywords,wanted):
         from .native_classes import Expression,shape
         from .native import _string
         if record.error:
-            code=emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+_string('TypeError: '+record.error)+'.to_owned())',node)
+            message=record.error if record.initializer is not None else 'TypeError: '+record.error
+            code=emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+_string(message)+'.to_owned())',node)
             return Expression(code,wanted)
+        from .native_exception_groups import is_group,emit_constructor
+        if is_group(record.owner):return emit_constructor(emitter,node,record,positional,wanted)
         fields=[emitter.coerce(value,shape(slot),node)for value,slot in zip(positional,record.arguments)]
         args='('+','.join(fields)+(','if len(fields)==1 else'')+')'
-        code=f'Rc::new(ClassExceptionValue{record.index}{{payload:Rc::new(ClassExceptionPayload{record.index}{{args:{args}}}),trace:class_exception_state_new(&class_scope)}})'
+        from .native_special_exceptions import initialize
+        setup,state=initialize(emitter,node,record,positional)
+        if record.initializer is not None:
+            from .native_classes import InstanceType
+            from .native_class_constructor_calls import emit
+            from .native_module_linking import ClassReferenceType
+            owner=record.initializer.owner
+            module=emitter.model.module_linker.modules[owner.module_name]
+            from .native_class_inheritance import publication_fields
+            base=publication_fields(emitter.model,owner)
+            reference=f'Rc::new(ClassClassReference{{definition:{owner.index},module:{emitter.import_module(module,node)}{base}}})'
+            setup,held=emitter.capture(Expression(reference,ClassReferenceType(owner.index)))
+            kind=InstanceType(emitter.model.class_key(owner))
+            cloned=tuple(Expression('('+value.code+').clone()',value.kind,value.constant)for value in positional)
+            constructed=emit(emitter,node,record.initializer,held,cloned,keywords,kind)
+            before,instance=emitter.capture(Expression(constructed,kind))
+            setup+=before
+            state=',state:'+instance.code
+        code=f'Rc::new(ClassExceptionValue{record.index}{{payload:Rc::new(ClassExceptionPayload{record.index}{{args:{args}{state}}}),trace:class_exception_state_new(&class_scope)}})'
+        if setup:code='{'+setup+code+'}'
         return emitter.encoded(code,ExceptionValue(record),wanted,node)
 
     def analyze_raise(self,plan,node,environment):
@@ -214,16 +272,16 @@ class Exceptions:
                 return
             raise ClassUnsupported(node,'bare raise outside a lexically enclosing except clause requires the dynamic active exception object; that active-exception namespace is not implemented',proof='active exception object for bare raise')
         value=self.model.expression(plan,node.exc,environment)
+        cause=self.model.expression(plan,node.cause,environment)if node.cause is not None else None
         records={}
         for kind in alternatives(shape(value)):
-            if isinstance(kind,ExceptionClass):records[kind]=self.construct(plan,node,kind,[],[])
+            if isinstance(kind,ExceptionClass):records[kind]=self.construct(plan,node,kind,[],[],environment=environment)
         self.raises[(plan.index,id(node))]=(value,records)
         if node.cause is not None:
             # raise X from Y: Y is an exception class (instantiated), an instance or None (do_raise).
-            cause=self.model.expression(plan,node.cause,environment)
             constructed={}
             for kind in alternatives(shape(cause)):
-                if isinstance(kind,ExceptionClass):constructed[kind]=self.construct(plan,node.cause,kind,[],[])
+                if isinstance(kind,ExceptionClass):constructed[kind]=self.construct(plan,node.cause,kind,[],[],environment=environment)
             if not hasattr(self,'causes'):self.causes={}
             self.causes[(plan.index,id(node))]=(cause,constructed)
 
@@ -253,9 +311,12 @@ class Exceptions:
             else:
                 return '{'+emitter.at('Err::<(),String>("TypeError: exceptions must derive from BaseException".to_owned())',node)+';}'
             error=emitter.fresh()
-            if attach:
-                return '{'+setup+f'let mut {error}=class_exception_raise({item.code}.payload.clone(),{item.code}.trace.clone(),{node.lineno},{emitter.location_code()});'+attach.replace('__ERROR__',error)+f'return Err({error});'+'}'
-            return '{'+setup+f'let {error}=class_exception_raise({item.code}.payload.clone(),{item.code}.trace.clone(),{node.lineno},{emitter.location_code()});return Err({error});'+'}'
+            from .native_exception_groups import is_group
+            group=is_group(item.kind.record.owner)
+            mutable='mut 'if attach or group else ''
+            created=f'let {mutable}{error}=class_exception_raise({item.code}.payload.clone(),{item.code}.trace.clone(),{node.lineno},{emitter.location_code()});'
+            if group:created+=f'{error}.group=Some({item.code}.group.clone());class_exception_sync(&{error});'
+            return '{'+setup+created+attach.replace('__ERROR__',error)+f'return Err({error});'+'}'
         return before+(project(current.kind,current.code,branch)if union_kind(current.kind)else branch(current.kind,current.code))+';'
 
     def _cause(self,emitter,node,cause,constructed):
@@ -263,7 +324,11 @@ class Exceptions:
         from .native_classes import Expression
         from .native_unions import project,union_kind
         location=emitter.location_code()
-        def error_of(item):
+        def error_of(item,kind):
+            from .native_exception_groups import is_group
+            if is_group(kind.record.owner):
+                return (f'class_group_item(({item}).payload.clone(),({item}).trace.clone(),'
+                        f'Some(({item}).group.clone()),{node.lineno},{location})')
             held,snapshot,made=emitter.fresh(),emitter.fresh(),emitter.fresh()
             return ('{let '+held+'=('+item+').trace.clone();let '+snapshot+'={'+held+'.borrow().clone()};match '+snapshot+'{Some(mut '+made+')=>{'+made+'.origin=Some('+held+');'+made+'},'
                     'None=>{let mut '+made+'=native_error(String::new(),'+str(node.lineno)+','+location+');'+made+'.frames.clear();'+made+'.origin_visible=false;'
@@ -273,8 +338,8 @@ class Exceptions:
             if kind=='none':return 'None'
             if isinstance(kind,ExceptionClass):
                 setup,item=emitter.capture(self.emit_construct(emitter,node.cause,constructed[kind],[],[],ExceptionValue(constructed[kind])))
-                return '{'+setup+'Some(Box::new('+error_of(item.code)+'))}'
-            if isinstance(kind,ExceptionValue):return 'Some(Box::new('+error_of('('+code+')')+'))'
+                return '{'+setup+'Some(Box::new('+error_of(item.code,item.kind)+'))}'
+            if isinstance(kind,ExceptionValue):return 'Some(Box::new('+error_of('('+code+')',kind)+'))'
             return emitter.at('Err::<Option<Box<NativeError>>,String>("TypeError: exception causes must derive from BaseException".to_owned())',node)
         value=project(cause.kind,cause.code,branch)if union_kind(cause.kind)else branch(cause.kind,cause.code)
         return '__ERROR__.cause='+value+';__ERROR__.suppress_context=true;class_exception_sync(&__ERROR__);'
@@ -285,7 +350,13 @@ class Exceptions:
         from .native import _string
         classes={kind.rust_name for kind in self.names.values()}|{record.owner.rust_name for record in self.records}
         result=['#[derive(Clone,Copy)]\nstruct ClassExceptionClass'+name+';'for name in sorted(classes)]
+        from .native_exception_groups import is_group,payload as group_payload
         for record in self.records:
+            if is_group(record.owner):
+                typed_args=('fn class_any(&self)->&dyn std::any::Any{self}'
+                            if getattr(self.model,'native_caught_exception_args',False)else'')
+                result.extend(group_payload(record,typed_args))
+                continue
             kinds=tuple(shape(value)for value in record.arguments)
             for kind in kinds:
                 if kind is None or not closed_argument(kind):
@@ -294,14 +365,21 @@ class Exceptions:
             kind=TupleType(kinds);rust=emitter.rust_type(kind)
             arguments=[Expression('self.args.'+str(i)+'.clone()',field)for i,field in enumerate(kinds)]
             text='String::new()'if not arguments else emitter.show(arguments[0],record.node)if len(arguments)==1 else emitter.show(Expression('self.args.clone()',kind),record.node)
-            result.append(f'struct ClassExceptionPayload{record.index}{{args:{rust}}}')
+            from .native_special_exceptions import identity_code, payload_fields, repr_arguments, text as special_text
+            kind_code, name_code=identity_code(record)
+            text=special_text(emitter,record,arguments,text)
+            state=payload_fields(record)
+            if record.initializer is not None and record.initializer.error is None:
+                state=',state:ClassHandle_'+str(record.initializer.owner.index)
+            result.append(f'struct ClassExceptionPayload{record.index}{{args:{rust}{state}}}')
             result.append(f'impl std::fmt::Debug for ClassExceptionPayload{record.index}{{fn fmt(&self,f:&mut std::fmt::Formatter<\'_>)->std::fmt::Result{{f.write_str('+_string(record.owner.name)+')}}')
             repr_method=''
             if record.index in self.repr_records:
-                represented=[emitter.show(value,record.node,True)for value in arguments]
-                repr_args='vec!['+','.join(represented)+'].join(", ")'if represented else'String::new()'
-                repr_method='fn class_repr(&self)->String{format!("'+record.owner.name+'({})",'+repr_args+')}'
-            result.append(f'impl ClassExceptionPayload for ClassExceptionPayload{record.index}{{fn class_kind(&self)->ClassExceptionKind{{ClassExceptionKind::'+record.owner.rust_name+'}fn class_name(&self)->&\'static str{'+_string(record.owner.name)+'}fn class_str(&self)->String{'+text+'}'+repr_method+'}')
+                repr_args=repr_arguments(emitter,record,arguments)
+                repr_method='fn class_repr(&self)->String{format!("{}({})",self.class_name(),'+repr_args+')}'
+            typed_args = ('fn class_any(&self)->&dyn std::any::Any{self}'
+                          if getattr(self.model, 'native_caught_exception_args', False) else '')
+            result.append(f'impl ClassExceptionPayload for ClassExceptionPayload{record.index}{{fn class_kind(&self)->ClassExceptionKind{{'+kind_code+'}fn class_name(&self)->&\'static str{'+name_code+'}fn class_str(&self)->String{'+text+'}'+repr_method+typed_args+'}')
             result.append(f'struct ClassExceptionValue{record.index}{{payload:Rc<ClassExceptionPayload{record.index}>,trace:Rc<RefCell<Option<NativeError>>>}}')
         return '\n'.join(result)
 
@@ -311,7 +389,13 @@ def show(emitter,value,node,representation=False):
     if isinstance(value.kind,ExceptionClass):
         qualified=value.kind.name if value.kind.ordinal is None else '__main__.'+value.kind.name
         return _string("<class '"+qualified+"'>")+'.to_owned()'
-    if representation:emitter.model.exceptions.repr_records.add(value.kind.record.index)
+    if representation:
+        from .native_exception_groups import is_group
+        if is_group(value.kind.record.owner):
+            from .native_classes import ClassUnsupported
+            raise ClassUnsupported(node,'repr(ExceptionGroup) needs the retained original child sequence',
+                                   proof='ExceptionGroup constructor argument repr')
+        emitter.model.exceptions.repr_records.add(value.kind.record.index)
     return value.code+'.payload.class_'+('repr'if representation else'str')+'()'
 
 

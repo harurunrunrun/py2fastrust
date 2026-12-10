@@ -6,6 +6,110 @@ from test_native_exception_handlers import compare
 
 
 class NativeClassInheritanceTests(unittest.TestCase):
+    def test_writing_an_inherited_class_value_creates_a_child_slot(self):
+        compare(self, '''class Base:
+    gain = 3
+
+class Planner(Base):
+    pass
+
+class Extra(Planner):
+    pass
+
+class Sibling(Base):
+    pass
+
+plan = Extra()
+try:
+    del Planner.gain
+except AttributeError as error:
+    print(error)
+try:
+    del Sibling.gain
+except AttributeError as error:
+    print(error)
+print(Planner.gain, plan.gain, Sibling.gain)
+Planner.gain += 5
+print(Base.gain, Planner.gain, Extra.gain, plan.gain, Sibling.gain)
+Base.gain = 10
+print(Planner.gain, plan.gain, Sibling.gain)
+Extra.gain = "text"
+print(Extra.gain, plan.gain, Planner.gain)
+del Extra.gain
+del Planner.gain
+print(Planner.gain, Extra.gain, plan.gain, Sibling.gain)
+''', '')
+
+    def test_ordinary_child_value_shadows_base_property(self):
+        compare(self, '''class Base:
+    @property
+    def fee(self):
+        print("base getter")
+        return 7
+
+class Planner(Base):
+    fee = 12
+
+class Annotated(Base):
+    fee: int
+
+plan = Planner()
+print(Planner.fee, plan.fee == 12, isinstance(plan.fee, int))
+plan.fee = 14
+print(plan.fee, Planner.fee, Annotated().fee)
+''', '')
+
+    def test_deleting_shadowing_class_slots_reveals_the_next_live_base(self):
+        compare(self, '''class Base:
+    fee = 5
+
+class Middle(Base):
+    fee = "middle"
+
+class Planner(Middle):
+    fee = 8
+
+plan = Planner()
+print(Planner.fee, plan.fee)
+del Planner.fee
+print(Planner.fee, plan.fee, Middle.fee)
+del Middle.fee
+print(Planner.fee, plan.fee, Base.fee)
+Planner.fee = 3
+plan.fee = 4
+del Base.fee
+print(Planner.fee, plan.fee)
+del Planner.fee
+print(plan.fee)
+try:
+    print(Planner.fee)
+except AttributeError as error:
+    print(error)
+''', '')
+
+    def test_deleting_child_value_restores_base_property_precedence(self):
+        compare(self, '''class Base:
+    @property
+    def fee(self):
+        print("getter")
+        return 7
+
+class Planner(Base):
+    fee = 12
+
+plan = Planner()
+plan.fee = 16
+print(plan.fee)
+del Planner.fee
+print(plan.fee)
+try:
+    plan.fee = 17
+except AttributeError as error:
+    print(error)
+Planner.fee = 13
+print(plan.fee)
+''', '')
+
     def test_overrides_dispatch_through_inherited_methods(self):
         compare(self, '''class Meter:
     def __init__(self, scale):
@@ -178,7 +282,7 @@ Child().check(5)
 
     def test_unproved_inheritance_stays_positioned(self):
         sources = {
-            'class A:\n    n = 1\nclass B(A):\n    pass\nB.n = 2\nprint(A.n, B.n)\n': 5,
+            'class A:\n    def f(self):\n        return 1\nclass B(A):\n    pass\nB.f = 2\nprint(A.f, B.f)\n': 6,
             'class A:\n    pass\nclass B(A):\n    pass\nA = 3\nprint(B)\n': 3,
             'class A:\n    __slots__ = ("x",)\nclass B(A):\n    __slots__ = ("x",)\nprint(B())\n': 4,
             'class A:\n    def f(self):\n        return 1\nclass B(A):\n    def f(self):\n        g = lambda: super().f()\n        return g()\nprint(B().f())\n': 6,

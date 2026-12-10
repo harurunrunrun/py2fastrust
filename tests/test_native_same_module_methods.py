@@ -68,9 +68,10 @@ class NativeSameModuleMethodTests(unittest.TestCase):
             bodies = [body for body in functions if method in body]
             self.assertTrue(bodies, method)
             for body in bodies:
-                self.assertNotIn('class_definition.module', body, method)
+                self.assertNotIn('.with_module_view(', body, method)
         # Calls from main into Forest methods still switch to forest's module.
-        self.assertIn('class_definition.module', source)
+        main_body = next(body for body in functions if body.startswith('class_function_0('))
+        self.assertRegex(main_body, r'\.with_module_view\([^;\n]*\.class_definition\)*\.module\.clone\(\)\)')
 
 
 if __name__ == '__main__':

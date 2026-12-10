@@ -27,6 +27,10 @@ class MathAdapter:
         if identity.name in float_part_names:
             from .native_math_float_parts import analyze as analyze_float_parts
             return analyze_float_parts(model,plan,node,identity.name,positional,keywords,factory)
+        from .native_math_accuracy import NAMES as accuracy_names
+        if identity.name in accuracy_names:
+            from .native_math_accuracy import analyze as analyze_accuracy
+            return analyze_accuracy(model,plan,node,identity.name,positional,keywords,environment,factory)
         if identity.name=='sumprod':
             from .native_math_sumprod import analyze as analyze_sumprod
             return analyze_sumprod(model,plan,node,positional,keywords,environment,factory)
@@ -51,6 +55,10 @@ class MathAdapter:
         if identity.name in float_part_names:
             from .native_math_float_parts import emit as emit_float_parts
             return emit_float_parts(emitter,node,identity.name,record,positional)
+        from .native_math_accuracy import NAMES as accuracy_names
+        if identity.name in accuracy_names:
+            from .native_math_accuracy import emit as emit_accuracy
+            return emit_accuracy(emitter,node,identity.name,record,positional,dict(keywords))
         if identity.name=='sumprod':
             from .native_math_sumprod import emit as emit_sumprod
             return emit_sumprod(emitter,node,record,positional)

@@ -11,7 +11,7 @@ MEMBERS = {'to_bytes': 'int byte conversion', 'from_bytes': 'int byte conversion
            'fma': 'math.fma', 'frexp': 'math.frexp', 'ldexp': 'math.ldexp', 'modf': 'math.modf', 'gamma': 'math.gamma', 'lgamma': 'math.lgamma',
            'is_integer': 'numeric is_integer', 'as_integer_ratio': 'numeric integer ratios',
            'maketrans': 'text translation tables', 'translate': 'text translation tables',
-           'fromhex': 'bytes from hex text', 'expandtabs': 'str.expandtabs',
+           'fromhex': 'float and bytes from hex text', 'expandtabs': 'str.expandtabs',
            'from_number': 'numeric-only constructors'}
 
 
@@ -27,6 +27,12 @@ def _view_names(unit):
 def required(unit):
     views = None
     for node in ast.walk(unit.tree):
+        if isinstance(node, ast.TemplateStr):return 'template strings'
+        if isinstance(node,ast.Dict) and any(key is None for key in node.keys):return 'dictionary display expansion'
+        if isinstance(node, ast.comprehension) and any(
+                isinstance(target, (ast.Attribute, ast.Subscript)) and isinstance(target.ctx, ast.Store)
+                for target in ast.walk(node.target)):
+            return 'indexed or attribute comprehension targets'
         # Membership in a dictionary view is lowered by the class mapping views.
         if isinstance(node, ast.Compare) and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
             if views is None:views = _view_names(unit)
@@ -35,6 +41,7 @@ def required(unit):
                         and right.func.attr in ('keys', 'values', 'items') and not right.args):
                     return 'dictionary view membership'
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in NAMES:return NAMES[node.id]
+        if isinstance(node,ast.Attribute) and isinstance(node.ctx,ast.Load) and node.attr=='__round__':return 'numeric round descriptors'
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MEMBERS:
             return MEMBERS[node.func.attr]
         # Several set-difference operands are lowered only by the CPython set tables.

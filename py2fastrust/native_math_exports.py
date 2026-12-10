@@ -73,11 +73,11 @@ def guard_observation(model, node, module):
             proof='complete canonical math star namespace observation')
 
 
-FRAME_ONLY = frozenset(CONSTANT_BITS) | {'prod'}
+FRAME_ONLY = frozenset(CONSTANT_BITS) | {'prod', 'fsum', 'nextafter'}
 
 
 def requires_frames(unit):
-    """Route math constants and math.prod, which only the framed module adapters provide."""
+    """Route canonical math operations provided by the framed module adapters."""
     import ast
     aliases = set()
     for node in ast.walk(unit.tree):

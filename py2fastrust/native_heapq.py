@@ -9,7 +9,7 @@ import ast
 
 from .call_semantics import FunctionSignature,CallBindingError,normalize_call
 from .native import _Binding,_Expression,_Unsupported
-from .native_types import (EmptyType,TupleType,TupleSequenceType,UnionType,
+from .native_types import (EmptyType,UnionType,
                           alternatives,immutable,list_type,is_maybe)
 
 
@@ -40,6 +40,19 @@ fn native_heap_sink<T,F:FnMut(&T,&T)->bool>(values:&mut [T],start:usize,earlier:
 fn native_heapify<T,F:FnMut(&T,&T)->bool>(values:&mut Vec<T>,mut earlier:F) {
     for start in(0..values.len()/2).rev(){native_heap_sink(values,start,&mut earlier);}
 }
+fn native_heapify_cpython<T,F:FnMut(&T,&T)->bool>(values:&mut Vec<T>,mut earlier:F) {
+    if values.len()<=2500{native_heapify(values,earlier);return;}
+    let parents=values.len()/2;
+    let row_start=(1_usize<<(usize::BITS-1-(parents+1).leading_zeros()))-1;
+    for root in (parents/2..row_start).rev().chain((row_start..parents).rev()){
+        let mut parent=root;
+        loop{
+            native_heap_sink(values,parent,&mut earlier);
+            if parent%2==0{break;}
+            parent/=2;
+        }
+    }
+}
 fn native_heappush<T,F:FnMut(&T,&T)->bool>(values:&mut Vec<T>,item:T,mut earlier:F)->Result<(),String> {
     values.len().checked_add(1).filter(|length|*length<=isize::MAX as usize).ok_or_else(||"MemoryError: heap is too large".to_owned())?;
     values.try_reserve(1).map_err(|_|"MemoryError: cannot allocate heap".to_owned())?;
@@ -62,16 +75,11 @@ fn native_heappushpop<T,F:FnMut(&T,&T)->bool>(values:&mut Vec<T>,item:T,mut earl
 '''
 
 
-def orderable(kind,*,nested=False):
-    if isinstance(kind,EmptyType):return True
-    if kind in {'int','bool','int_bool','str','bytes'}:return True
-    if kind=='float':return not nested
-    if isinstance(kind,UnionType):
-        return not nested and all(choice in {'int','bool','int_bool','float'}for choice in alternatives(kind))
-    if kind=='none':return nested
-    if isinstance(kind,TupleType):return all(orderable(child,nested=True)for child in kind.fields)
-    if isinstance(kind,TupleSequenceType):return orderable(kind.element,nested=True)
-    return False
+def orderable(kind):
+    if kind=='none':return False
+    if all(choice in {'int','bool','int_bool','float'}for choice in alternatives(kind)):return True
+    from .native_tuple_sequences import has_total_order
+    return has_total_order(kind,kind)
 
 
 def _comparator(g,element,node,maximum):
@@ -83,12 +91,21 @@ def _comparator(g,element,node,maximum):
     a=_Expression(f'(*{left})',element,owned=False);b=_Expression(f'(*{right})',element,owned=False)
     if maximum:a,b=b,a
     if element=='float'or isinstance(element,UnionType)and 'float'in alternatives(element):
-        if not g.bits and element!='float':
-            raise _Unsupported('the BigInt path has no exact float comparison representation for heap items',node=node,types=(('element',element),),proof='BigInt/float heap comparison')
-        from .native_comparisons import ordering
-        # Bare floats use only <, including unordered NaN comparisons. Tuple
-        # float payloads remain excluded: tuple equality has identity shortcuts.
-        return f'|{left},{right}|{ordering(g,a,b,ast.Lt(),node)}'
+        from .native_comparisons import compare_reals
+        from .native_unions import project
+
+        def compare(first, first_kind, second, second_kind):
+            x=_Expression(first,first_kind,owned=False)
+            y=_Expression(second,second_kind,owned=False)
+            if 'float' in {first_kind,second_kind}:
+                return compare_reals(g,x,y,ast.Lt)
+            return f'({g.number(x)})<({g.number(y)})'
+
+        # Heap comparisons have no equality shortcut for floating NaNs.
+        code=project(a.kind,a.code,lambda first_kind,first:
+                     project(b.kind,b.code,lambda second_kind,second:
+                             compare(first,first_kind,second,second_kind)))
+        return f'|{left},{right}|{code}'
     order=total_order(g,a,b,node)
     return f'|{left},{right}|matches!({order},std::cmp::Ordering::Less)'
 

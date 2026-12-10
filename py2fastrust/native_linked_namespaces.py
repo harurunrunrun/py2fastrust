@@ -4,6 +4,7 @@ import ast
 
 def analyze_item(model,plan,node,owner,index,environment):
     from .native_classes import ClassUnsupported,shape
+    from .native_module_annotations import NAMES as annotation_names,possible as annotation_presence
     if not getattr(shape(owner),'_native_namespace_view',False):return None
     if not(isinstance(node.slice,ast.Constant)and type(node.slice.value)is str):
         raise ClassUnsupported(node.slice,'this live module dictionary lookup needs a statically known text key; arbitrary keys need the complete heterogeneous builtin/module dictionary protocol',proof='typed namespace value alternatives')
@@ -12,6 +13,8 @@ def analyze_item(model,plan,node,owner,index,environment):
     result=model.cell(plan,node)
     linker=model.module_linker
     for module in linker.modules.values():
+        if name in annotation_names and name in annotation_presence(model,module):
+            raise ClassUnsupported(node.slice,f'module dictionary value {name!r} requires the original lazy annotation or conditional-index object',proof='module annotation object protocol')
         key=model.unit.global_name(module.name,name)
         if key not in model.namespace.incoming:
             if key in linker.namespace_initial_names(module):

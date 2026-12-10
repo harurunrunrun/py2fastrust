@@ -79,7 +79,7 @@ def proved(kind,model=None,seen=frozenset()):
         from .native_classes import domain
         consumed=source_type is not None or all(domain(choice)=='generator'for choice in choices)
         return consumed and all(iterable_origin(choice,model,counter)for choice in choices)
-    if record.operation in {'literal','comprehension'}:
+    if record.operation in {'literal','comprehension','named_tuple_asdict'}:
         valid=record.flavor=='dict'
     elif record.operation=='copy':
         valid=record.source is not None and all(proved(choice,model,seen)for choice in alternatives(shape(record.source)))
@@ -110,11 +110,13 @@ def proved(kind,model=None,seen=frozenset()):
 def primitive_sources(model):
     """Actual primitive dictionary iteration, distinct from stored payloads."""
     import ast
+    from itertools import chain
     for record in model.iterators.records:
         provider=getattr(record.hint_protocol,'dictionary_sources',None)
         if provider is not None:
             yield from provider(record)
-    for site in model.mappings.counters.sites.values():
+    counters=model.mappings.counters
+    for site in chain(counters.sites.values(),counters.bound_mutations.values()):
         if site.mapping_source and site.source is not None:yield site.source
     # Counter.elements() walks its Counter with a dictionary cursor.
     for record in model.iterators.records:
@@ -123,6 +125,8 @@ def primitive_sources(model):
     # Counter + - | & iterate both operands with dictionary cursors.
     for record in model.mappings.records:
         if record.operation=='counter_operator':yield from getattr(record,'operands',())
+    for operands in getattr(model,'counter_inplace_sources',{}).values():
+        yield from operands
     for site in model.mappings.defaultdicts.sites.values():
         if site.source is not None and site.source_type is None:yield site.source
     iterables={id(node.iter)for node in model.iter_nodes()if isinstance(node,(ast.For,ast.comprehension))}

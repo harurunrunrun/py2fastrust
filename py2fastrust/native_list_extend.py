@@ -36,6 +36,12 @@ def analyze(model, plan, node, receiver, source, environment, *, identity=None, 
     if list_type(shape(source)):
         model.contribute(receiver.root().args[0], model.item(source, node), node)
         return
+    if getattr(shape(source), '_native_class_generator', False):
+        item = model.generators.demand(plan, node, source, environment)
+        if model.final:
+            guard_dictionary_cursors(model, node)
+        model.contribute(receiver.root().args[0], item, node)
+        return
     cursor = model.iterators.source(plan, node, source, identity='list_extend' if identity is None else ('list_extend', identity),
                                     environment=environment)
     # The original iterable supplies the hint, after its iterator is acquired.
@@ -80,6 +86,10 @@ def emit(emitter, node, storage, source, *, identity=None, consumer='list.extend
                 + emitter.at('native_typed_push(' + storage.mutable + ',' + name + ')', node) + ';')
 
     tag = domain(source.kind)
+    if getattr(source.kind, '_native_class_generator', False):
+        result = model.generators.consume(emitter, node, consumer, source, [], {}, 'none',
+                                          append_item=lambda _emitter, item: append(item))
+        return Expression('{' + reserve('8_usize') + result.code + '}', 'none')
     # These actual builtin storage families cannot run source callbacks.
     # Use direct Rust loops, without allocating a shared cursor per extension.
     if tag == 'tuple':

@@ -138,12 +138,15 @@ class Registry:
                     and isinstance(captured,ClassReferenceType)and captured.definition==owner.index):return True
         # The original nonlinked model's direct class-name path is sealed by
         # discovery and canonical binding resolution, not by a source spelling.
+        from .native_class_layout_specialization import selected
+        source_owner=getattr(owner,'layout_source',owner)
         binding=(self.bindings.get(self.model.unit.ordinal(node.func))
                  if self.model.unit is not None and isinstance(node.func,ast.Name)else None)
         return (linker is None and isinstance(node.func,ast.Name)
                 and binding is not None and self.model.module_owner(binding.owner)
                 and self.model.resolved_name(plan,node.func)not in plan.declared
-                and self.model.resolved_name(plan,node.func)==self.model.class_key(owner)
+                and self.model.resolved_name(plan,node.func)==self.model.class_key(source_owner)
+                and selected(self.model,plan,node,source_owner) is owner
                 and self.direct(plan,node,owner))
 
     def mapped_constructor(self,plan,node,owner,targets):
@@ -317,6 +320,13 @@ class Flow:
         if isinstance(node,ast.Name):
             if isinstance(node.ctx,ast.Load)and self.registry.contains(self.registry.kind(self.plan,node),self.owner):state.pop(self.name(node),None)
             return
+        if isinstance(node,ast.comprehension):
+            # Iteration targets write repeatedly through the selected object.
+            # Ordinary fresh-local write certificates do not cover that loop.
+            for target in ast.walk(node.target):
+                if (isinstance(target,ast.Attribute)and isinstance(target.ctx,ast.Store)
+                        and self.registry.contains(self.registry.kind(self.plan,target.value),self.owner)):
+                    raise Unproved('comprehension field write needs shared instance storage')
         if isinstance(node,ast.Attribute):
             # A plain scalar-field read does not publish its receiver.
             if self.registry.direct(self.plan,node.value,self.owner)and self.name(node)in self.owner.fields:

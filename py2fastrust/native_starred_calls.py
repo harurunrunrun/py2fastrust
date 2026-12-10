@@ -87,6 +87,8 @@ class ExpandedSite:
     keywords: list = field(default_factory=list)
     targets: dict = field(default_factory=dict)
     builtin_errors: dict = field(default_factory=dict)
+    fixed_call: object = None
+    product_call: object = None
 
     @property
     def deferred(self):
@@ -107,6 +109,12 @@ def _range_for(value):
     if isinstance(kind, TupleType):
         return len(kind.fields), len(kind.fields)
     return 0, None
+
+
+def _fixed_itertools(kind):
+    from .native_module_calls import BuiltinRef
+    targets=getattr(kind,'targets',())
+    return len(targets)==1 and isinstance(targets[0],BuiltinRef) and targets[0].module=='itertools' and targets[0].name in {'product','groupby'}
 
 
 def _iterable_possible(value):
@@ -149,11 +157,11 @@ class ExpandedCalls:
         if not self.model.namespace.contribute(destination, source, node, force=True):
             self.model.contribute(destination, source, node)
 
-    def analyze(self, plan, node, environment):
+    def analyze(self, plan, node, environment, *, callee=None, fixed_target=False):
         if not any(isinstance(value, ast.Starred) for value in node.args):
             return None
         receiver=None
-        if isinstance(node.func,ast.Attribute)and node.func.attr in {'update','clear'}:
+        if callee is None and isinstance(node.func,ast.Attribute)and node.func.attr in {'update','clear'}:
             receiver=self.model.expression(plan,node.func.value,environment)
             mutated=self.model.mappings.set_methods.analyze_expanded(plan,node,receiver,environment)
             if mutated is not None:return mutated
@@ -162,8 +170,9 @@ class ExpandedCalls:
         from .native_bound_methods import BoundMethodTarget
         key = plan.index, id(node)
         self.model.callable_cells.abrupt_callees.discard(key)
-        callee=(self.model.expression(plan,node.func,environment)if receiver is None else
-                self.model.attribute_value(plan,node.func,receiver,environment))
+        if callee is None:
+            callee=(self.model.expression(plan,node.func,environment)if receiver is None else
+                    self.model.attribute_value(plan,node.func,receiver,environment))
         abrupt=self.model.callable_cells.abrupt_callee(plan,node,callee)
         if abrupt is not None:
             self.sites.pop(key,None)
@@ -197,8 +206,46 @@ class ExpandedCalls:
         site.segments = segments
         site.keywords = [(argument.name, self.model.expression(plan, argument.expression, environment))
                          for argument in arguments.keywords]
+        site.fixed_call = self._fixed_call(plan, node, site, environment, fixed_target=fixed_target)
+        if site.fixed_call is not None:
+            self._contribute(site.result, site.fixed_call.result, node)
+            return self.model.remember(plan, node, site.result)
+        if (not self.model.final and _fixed_itertools(shape(site.callee))
+                and any(part.spread and shape(part.value) is None for part in site.segments)):
+            return self.model.remember(plan,node,site.result)
         self._analyze_site(plan,node,site,environment)
         return self.model.remember(plan, node, site.result)
+
+    def _fixed_call(self, plan, node, site, environment, *, fixed_target=False):
+        from .native_aot_callables import analyze_values
+        from .native_classes import shape, tuple_cell
+
+        from .native_module_linking import ClassReferenceType
+
+        kind = shape(site.callee)
+        is_power = getattr(kind, 'targets', ()) == (BuiltinIdentity('pow'),)
+        is_constructor = any(isinstance(part, ClassReferenceType) for part in alternatives(kind))
+        fixed_member = _fixed_itertools(kind)
+        if not (is_power or is_constructor or fixed_target or fixed_member):
+            return None
+        if any(part.spread and not isinstance(shape(part.value), TupleType) for part in site.segments):
+            return None
+        positional, metadata = [], []
+        for part in site.segments:
+            if part.spread:
+                fields = part.value.root().args if tuple_cell(part.value) else (
+                    self.model.cell_for_kind(field) for field in shape(part.value).fields)
+                for field in fields:
+                    positional.append(field)
+                    metadata.append(Argument(part.node.value))
+            else:
+                positional.append(part.value)
+                metadata.append(Argument(part.node))
+        return analyze_values(self.model.callable_cells, plan, node, site.callee,
+                              CallArguments(tuple(metadata), site.arguments.keywords),
+                              positional, site.keywords, environment,
+                              identity=('expanded_pow' if is_power else 'expanded_constructor' if is_constructor
+                                        else 'expanded_itertools' if fixed_member else 'expanded_super',))
 
     def _analyze_site(self,plan,node,site,environment):
         from .native_classes import Cell,ClassUnsupported,shape
@@ -224,10 +271,16 @@ class ExpandedCalls:
                         self._contribute(site.result, target.result, node)
                 for identity in kind.builtins:
                     provider.builtin_used.add(identity)
-                    if identity.name == "zip" and not site.keywords:
+                    if identity.name == "zip":
+                        from .native_builtin_callables import binding_error
                         from .native_zip_expanded import analyze as analyze_zip
-                        site.zip_record = analyze_zip(self.model, plan, node, site, environment)
-                        self._contribute(site.result, Cell(site.zip_record.kind), node)
+                        failure = binding_error(identity, site.arguments)
+                        if failure is None:
+                            site.zip_record = analyze_zip(self.model, plan, node, site, environment)
+                            self._contribute(site.result, Cell(site.zip_record.kind), node)
+                        else:
+                            site.builtin_errors[identity] = failure
+                            self._contribute(site.result, Cell("none"), node)
                         continue
                     if identity.name != "print":
                         raise ClassUnsupported(node, "expanded arguments to builtin " + repr(identity.name) +
@@ -235,6 +288,9 @@ class ExpandedCalls:
                             proof="builtin expanded-call signature and operand projection")
                     from .native_builtin_callables import binding_error
                     site.builtin_errors[identity] = binding_error(identity, site.arguments)
+                    if site.builtin_errors[identity] is None:
+                        from .native_source_display import analyze as analyze_display
+                        analyze_display(self.model, plan, node, site.element, environment)
                     self._contribute(site.result, Cell("none"), node)
                 if kind.members and all(member.module == 'math' and member.name in {'gcd', 'lcm'} for member in kind.members) and not site.keywords:
                     # math.gcd/lcm accept any number of integer arguments.
@@ -246,12 +302,24 @@ class ExpandedCalls:
                     for member in kind.members:
                         self.model.native_math_functions = getattr(self.model, 'native_math_functions', set()) | {member.name}
                     self._contribute(site.result, Cell('int'), node)
+                elif kind.members and all(member.module=='itertools' and member.name=='product' for member in kind.members):
+                    from .native_itertools_product import analyze
+                    member=kind.members[0]
+                    site.product_call=analyze(self.model,plan,node,member,[site.element],site.keywords,environment,
+                                              factory=lambda tag:Cell(tag),expanded=True)
+                    self._contribute(site.result,site.product_call.result,node)
                 elif kind.members:
                     member = kind.members[0]
                     raise ClassUnsupported(node, "expanded arguments to native member " +
                         repr(member.module + "." + member.name) + " need that member's runtime-arity projection",
                         proof="native member expanded-call adapter")
             elif kind is not None:
+                from .native_module_linking import ClassReferenceType
+                if isinstance(kind, ClassReferenceType):
+                    if self.model.final or all(shape(part.value) is not None for part in segments):
+                        raise ClassUnsupported(node, 'expanded class constructors need fixed-length tuple arguments',
+                                               proof='fixed constructor argument projection')
+                    continue
                 from .native_class_stdout import CALLABLES
                 if kind in CALLABLES:
                     self._contribute(site.result, Cell('int'if kind in{'write_text','write_error'}else'none'), node)
@@ -396,14 +464,17 @@ class ExpandedCalls:
         push = emitter.at(f'{vector}.try_reserve(1).map_err(|_|"MemoryError: cannot expand positional arguments".to_owned())', node) + ";"
         return before + "loop{" + f"let Some({current})=({pulled.code}) else{{break;}};{push}{vector}.push({item});" + "}"
 
-    def emit(self, emitter, node):
-        mutated=self.model.mappings.set_methods.emit(emitter,node,expanded=True)
-        if mutated is not None:return mutated
+    def emit(self, emitter, node, *, callee=None):
+        if callee is None:
+            mutated=self.model.mappings.set_methods.emit(emitter,node,expanded=True)
+            if mutated is not None:return mutated
         from .native_classes import Expression, shape
         site = self.sites.get((emitter.plan.index, id(node)))
         if site is None:return None
         wanted = shape(site.result)
-        before, callee = emitter.capture(emitter.expression(node.func))
+        before, callee = emitter.capture(emitter.expression(node.func) if callee is None else callee)
+        if site.fixed_call is not None:
+            return self._emit_fixed(emitter, node, site, before, callee, wanted)
         lines = [before]
         vector = emitter.fresh()
         element = shape(site.element)
@@ -429,6 +500,29 @@ class ExpandedCalls:
             lines.append(self._materialize(emitter, node, site, part, value, callee, vector, element))
         code = self._dispatch(emitter, node, site, callee, vector, element, keywords, wanted)
         return Expression("{" + "".join(lines) + code + "}", wanted)
+
+    @staticmethod
+    def _emit_fixed(emitter, node, site, setup, callee, wanted):
+        from .native_aot_callables import emit_values
+        from .native_classes import Expression
+        from .native_types import tuple_field
+
+        positional, keywords = [], []
+        for part in site.segments:
+            original = part.node.value if part.spread else part.node
+            before, value = emitter.capture(emitter.expression(original))
+            setup += before
+            if part.spread:
+                positional.extend(Expression(tuple_field(value.code, index) + '.clone()', field)
+                                  for index, field in enumerate(value.kind.fields))
+            else:
+                positional.append(value)
+        for argument in site.arguments.keywords:
+            before, value = emitter.capture(emitter.expression(argument.expression))
+            setup += before
+            keywords.append((argument.name, value))
+        result = emit_values(emitter, node, site.fixed_call, callee, positional, keywords, wanted)
+        return Expression('{' + setup + result.code + '}', wanted)
 
     def _dispatch(self, emitter, node, site, callee, vector, element, keywords, wanted):
         from .native_classes import Expression, ClassUnsupported, domain
@@ -460,10 +554,14 @@ class ExpandedCalls:
                     item=emitter.fresh()
                     values=vector if element=='int'else f'{vector}.iter().map(|{item}|{emitter.number(Expression("(*"+item+").clone()",element))}).collect::<Vec<NativeInt>>()'
                     return emitter.coerce(Expression(f'native_math_{identity.name}(&{values})','int'),wanted,node)
+                if getattr(identity,'module',None)=='itertools' and identity.name=='product':
+                    from .native_itertools_product import emit_expanded
+                    result=emit_expanded(emitter,node,site.product_call,vector,element,keywords)
+                    return emitter.coerce(result,wanted,node)
+                if site.builtin_errors.get(identity):return self._error(emitter,node,wanted,_string(site.builtin_errors[identity])+'.to_owned()')
                 if getattr(identity,'name',None)=='zip':
                     from .native_zip_expanded import emit as emit_zip
-                    return emitter.coerce(Expression(emit_zip(emitter,node,site.zip_record,vector,element),site.zip_record.kind),wanted,node)
-                if site.builtin_errors.get(identity):return self._error(emitter,node,wanted,_string(site.builtin_errors[identity])+'.to_owned()')
+                    return emitter.coerce(emit_zip(emitter, node, site.zip_record, vector, element, dict(keywords)), wanted, node)
                 return self._print(emitter,node,vector,element,dict(keywords),wanted)
             return dispatch(emitter,callee.kind,callee.code,invoke)
         from .native_class_builtins import _type_name
@@ -598,30 +696,37 @@ class ExpandedCalls:
             if value is not None and union_kind(value.kind):
                 return project(value.kind, value.code, lambda kind, code:self._print(emitter, node, vector, element,
                     {**keywords, parameter:Expression('(' + code + ').clone()', kind)}, wanted))
-        separator = keywords.get("sep", Expression('NativeText::from(" ")', "str"))
-        ending = keywords.get("end", Expression('NativeText::from("\\n")', "str"))
-        if separator.kind == "none":separator = Expression('NativeText::from(" ")', "str")
-        if ending.kind == "none":ending = Expression('NativeText::from("\\n")', "str")
+        separator = keywords.get("sep", Expression('NativeText::from(" ")', "str", ' '))
+        ending = keywords.get("end", Expression('NativeText::from("\\n")', "str", '\n'))
+        if separator.kind == "none":separator = Expression('NativeText::from(" ")', "str", ' ')
+        if ending.kind == "none":ending = Expression('NativeText::from("\\n")', "str", '\n')
         for parameter, value in (("sep", separator), ("end", ending)):
             if value.kind != "str":
                 name = _type_name(emitter, value, node)
                 return self._error(emitter, node, wanted, f'format!("TypeError: {parameter} must be None or a string, not {{}}",{name})')
         if "file" in keywords and keywords["file"].kind != "none":
             raise ClassUnsupported(node, "expanded print needs this supplied writer's write/flush protocol; arbitrary stored output writers are not implemented", proof="print writer object protocol")
+        from .native_stdout import append as write_stdout
         index, value = emitter.fresh(), emitter.fresh()
-        if element == "int" and emitter.model.integer != "bigint":
+        if element == "int" and emitter.model.integer != "bigint" and not getattr(emitter.model,'native_binary_stdout',False):
             # Fixed-width integers format straight into the output buffer;
             # no Python code runs while it is borrowed.
             io, sep = emitter.fresh(), emitter.fresh()
+            separated = write_stdout(emitter, node, f'&{sep}', output=f'{io}.output', literal=separator.constant)
+            ended = write_stdout(emitter, node, f'&{ending.code}', output=f'{io}.output', literal=ending.constant)
             text = (f"{{let {sep}={separator.code};let mut {io}=class_scope.io.borrow_mut();"
-                    f"for({index},{value})in {vector}.iter().enumerate(){{if {index}>0{{{io}.output.push_str(&{sep});}}"
+                    f"for({index},{value})in {vector}.iter().enumerate(){{if {index}>0{{{separated}}}"
                     f"use std::fmt::Write as _;write!(&mut {io}.output,\"{{}}\",{value}).expect(\"String formatting failed\");}}"
-                    f"{io}.output.push_str(&{ending.code});}}")
+                    f"{ended}}}")
         else:
             rendered = emitter.show(Expression(value + ".clone()", element), node)
-            text = (f"for({index},{value})in {vector}.iter().enumerate(){{if {index}>0{{class_scope.io.borrow_mut().output.push_str(&{separator.code});}}"
-                    f"class_scope.io.borrow_mut().output.push_str(&({rendered}));}}"
-                    f"class_scope.io.borrow_mut().output.push_str(&{ending.code});")
+            text_value = emitter.fresh()
+            output = 'class_scope.io.borrow_mut().output'
+            separated = write_stdout(emitter, node, f'&{separator.code}', output=output, literal=separator.constant)
+            written = write_stdout(emitter, node, f'&{text_value}', output=output)
+            ended = write_stdout(emitter, node, f'&{ending.code}', output=output, literal=ending.constant)
+            text = (f"for({index},{value})in {vector}.iter().enumerate(){{if {index}>0{{{separated}}}"
+                    f"let {text_value}={rendered};{written}}}{ended}")
         if "flush" in keywords:
             flush = emitter.truth(keywords["flush"])
             flush_call = emitter.at("native_flush_output(&mut class_scope.io.borrow_mut().output)", node)
@@ -630,7 +735,7 @@ class ExpandedCalls:
 
 
 def runtime(model):
-    if not model.expanded_calls.sites:return ""
+    if not any(site.fixed_call is None for site in model.expanded_calls.sites.values()):return ""
     return r'''
 fn class_expanded_missing(name:&str,missing:&[&str],keyword:bool)->String {
     let quoted:Vec<String>=missing.iter().map(|value|format!("'{}'",value)).collect();

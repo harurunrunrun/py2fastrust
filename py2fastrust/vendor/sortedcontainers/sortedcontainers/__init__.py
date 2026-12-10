@@ -319,6 +319,14 @@ class SortedList:
         return self._len
 
     def __getitem__(self, index):
+        if isinstance(index, slice):
+            start, stop, step = index.indices(self._len)
+            if step == 1:
+                return list(self.islice(start, stop))
+            return [self._item_at(position) for position in range(start, stop, step)]
+        return self._item_at(index)
+
+    def _item_at(self, index):
         index = self._normalize(index)
         if index < 0 or index >= self._len:
             raise IndexError("list index out of range")
@@ -326,6 +334,22 @@ class SortedList:
         return self._lists[position][offset]
 
     def __delitem__(self, index):
+        if isinstance(index, slice):
+            start, stop, step = index.indices(self._len)
+            if start == 0 and stop == self._len and step == 1:
+                self.clear()
+                return
+            positions = range(start, stop, step)
+            if step > 0:
+                for position in reversed(positions):
+                    self._delete_at(position)
+            else:
+                for position in positions:
+                    self._delete_at(position)
+            return
+        self._delete_at(index)
+
+    def _delete_at(self, index):
         index = self._normalize(index)
         if index < 0 or index >= self._len:
             raise IndexError("list index out of range")
@@ -774,6 +798,14 @@ class SortedKeysView:
     def __contains__(self, key):
         return key in self._mapping._dict
 
+    def __and__(self, other):
+        if other is None or isinstance(other, (int, float, complex)):
+            return NotImplemented
+        return {key for key in other if key in self}
+
+    def __rand__(self, other):
+        return self.__and__(other)
+
     def index(self, key, start=None, stop=None):
         return self._mapping._list.index(key, start, stop)
 
@@ -830,6 +862,23 @@ class SortedItemsView:
     def __reversed__(self):
         for key in reversed(self._mapping._list):
             yield key, self._mapping._dict[key]
+
+    def __contains__(self, item):
+        key, value = item
+        try:
+            current = self._mapping[key]
+        except KeyError:
+            return False
+        # Membership checks identity before equality, as ItemsView does.
+        return value in (current,)
+
+    def __and__(self, other):
+        if other is None or isinstance(other, (int, float, complex)):
+            return NotImplemented
+        return {item for item in other if item in self}
+
+    def __rand__(self, other):
+        return self.__and__(other)
 
     def __repr__(self):
         return "SortedItemsView(" + repr(self._mapping) + ")"

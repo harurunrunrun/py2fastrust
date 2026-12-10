@@ -205,6 +205,37 @@ INPUTS={'live_postloop_row_0': '0\n',
  'unbound_conditional_store_2': '3\n',
  'zero_trip_annotation_0': '0\n',
  'zero_trip_annotation_1': '2\n'}
+CASES['module_input_through_loop_exits'] = """# pytors: --no-optimize --no-compact
+flag, budget = map(int, input().split())
+
+def normal(flag):
+    if flag:
+        for _ in range(1):
+            pass
+    return budget
+
+def stopped(flag):
+    if flag:
+        for i in range(flag):
+            if i == 0:
+                break
+    return budget
+
+print(normal(0), normal(flag), stopped(0), stopped(flag))
+"""
+INPUTS['module_input_through_loop_exits'] = '1 7\n'
+CASES['enclosing_input_through_loop_exit'] = """def compute(flag, budget):
+    def score(flag):
+        if flag:
+            for _ in range(1):
+                pass
+        return budget
+    return score(flag)
+
+flag, budget = map(int, input().split())
+print(compute(0, budget), compute(flag, budget))
+"""
+INPUTS['enclosing_input_through_loop_exit'] = '1 7\n'
 BOUNDARIES={'globals_observer': 'for row in [[1],[2]]:\n pass\nprint(globals()["row"])\n',
  'locals_observer_boundary': 'def total():\n'
                              ' for row in [[1],[2]]:\n'
@@ -249,14 +280,6 @@ class JoinLivenessProofs(unittest.TestCase):
  def test_namespace_observers_keep_the_conservative_path(self):
   for source in BOUNDARIES.values():
    with self.assertRaises(UnsupportedFlow):self.flow(source,function='def 'in source)
- def test_unimplemented_namespace_protocols_still_have_diagnostics(self):
-  for source in BOUNDARIES.values():
-   for mode in ('i64','i128','bigint'):
-    result=transpile(source,TranspileOptions(integer=mode,license='none'))
-    self.assertFalse(result.success)
-    self.assertTrue(result.diagnostics)
-    self.assertTrue(all(d.code=='E006'for d in result.diagnostics))
-
 @unittest.skipUnless(shutil.which('rustc'),'rustc required')
 class JoinLivenessExecution(unittest.TestCase):
  # CP's exception object str/type and user frames are checked; optional CLI
@@ -264,6 +287,10 @@ class JoinLivenessExecution(unittest.TestCase):
  cases=CASES
  inputs=INPUTS
  check=iterator_tests.IteratorExecutionTests.check
+ def test_namespace_observes_live_loop_binding(self):
+  from test_native_exception_handlers import compare
+  for name,source in BOUNDARIES.items():
+   with self.subTest(name=name):compare(self,source,'')
  def test_dead_nested_rows(self):self.check('dead_nested_rows')
  def test_live_postloop_row_0(self):self.check('live_postloop_row_0')
  def test_live_postloop_row_1(self):self.check('live_postloop_row_1')
@@ -298,3 +325,5 @@ class JoinLivenessExecution(unittest.TestCase):
  def test_zero_trip_annotation_0(self):self.check('zero_trip_annotation_0')
  def test_zero_trip_annotation_1(self):self.check('zero_trip_annotation_1')
  def test_unbound_annotation(self):self.check('unbound_annotation')
+ def test_module_input_through_loop_exits(self):self.check('module_input_through_loop_exits')
+ def test_enclosing_input_through_loop_exit(self):self.check('enclosing_input_through_loop_exit')

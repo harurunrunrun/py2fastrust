@@ -29,6 +29,10 @@ def capture_read(model,plan,node,owner,bounds):
     sites(model)[plan.index,id(node),'read']=Site(model.flow_copy(owner),tuple(None if value is None else model.flow_copy(value)for value in bounds))
 
 
+def captured_read(model,plan,node):
+    return getattr(model,'list_slice_sites',{}).get((plan.index,id(node),'read'))
+
+
 def _supported(model,owner):
     from .native_classes import domain,shape
     from .native_types import alternatives
@@ -81,20 +85,18 @@ def analyze(model,plan,node,owner,value,environment,*,bounds=None,captured=False
 
 
 def check_augmented(model,plan,node,right):
-    from .native_classes import ClassUnsupported,domain,shape
-    site=sites(model).get((plan.index,id(node.target),'read'))
+    from .native_classes import domain,shape
+    site=captured_read(model,plan,node.target)
     if site is None:return
     from .native_types import alternatives
     if not any(domain(kind)=='list'for kind in alternatives(shape(site.owner))):return
     if shape(right)is None and not model.final:
         from .native_guard_flow import AnalysisPending
         raise AnalysisPending()
-    if isinstance(node.op,ast.Add)and domain(shape(right))!='list':
-        raise ClassUnsupported(node,'in-place addition to a list slice with this RHS needs the general list __iadd__ iterable and length-hint adapter; this path currently supports a proved builtin list RHS',types=(('RHS',shape(right)),),proof='list slice augmented iterable addition')
 
 
 def captured_store(model,plan,node,value,environment):
-    site=sites(model).get((plan.index,id(node),'read'))
+    site=captured_read(model,plan,node)
     return False if site is None else analyze(model,plan,node,site.owner,value,environment,bounds=site.bounds,captured=True)
 
 
@@ -107,14 +109,6 @@ def reference(emitter,node):
         else:
             before,value=emitter.capture(emitter.expression(expression));setup+=before;bounds.append(value)
     return setup,('list_slice',owner,tuple(bounds))
-
-
-def load(emitter,reference,node,wanted):
-    from .native_frame_slices import _owner
-    emitter.model.native_frame_slices_required=True
-    from .native_classes import Expression
-    owner=reference[1]
-    return _owner(emitter,node,Expression('('+owner.code+').clone()',owner.kind),reference[2],wanted)
 
 
 

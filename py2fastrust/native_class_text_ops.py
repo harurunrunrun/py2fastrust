@@ -41,13 +41,19 @@ def requires_frames(unit,analysis):
     if search_requires_frames(unit,analysis):return True
     import ast
     from .native_constraints import MethodValue,value
+    from .native_text_receiver_facts import builtin_text_receiver_kinds
     from .call_semantics import normalize_call
     nodes={unit.ordinal(node):node for node in ast.walk(unit.tree)}
     for scope in analysis.scopes.values():
         for ordinal,fact in scope.calls.items():
             for identity in fact.identity.alternatives:
+                if isinstance(identity,MethodValue)and identity.name=='decode':
+                    node=nodes.get(ordinal)
+                    if (isinstance(node,ast.Call)and isinstance(node.func,ast.Attribute)
+                            and identity.site==unit.ordinal(node.func)
+                            and builtin_text_receiver_kinds(unit,scope,node,identity,allowed={'bytes'})
+                            and _decode_policy(node)==('ascii','strict')):return True
                 if not isinstance(identity,MethodValue)or identity.name not in STRIP_NAMES:continue
-                from .native_text_receiver_facts import builtin_text_receiver_kinds
                 kinds=builtin_text_receiver_kinds(unit,scope,nodes.get(ordinal),identity)
                 if not kinds:continue
                 if kinds!={'str'}:return True
@@ -63,6 +69,9 @@ def requires_frames(unit,analysis):
 
 
 def analyze(model,plan,node,receiver,arguments,keywords,environment=None):
+    from .native_stdlib_string import analyze_method as stdlib_string_method
+    formatted=stdlib_string_method(model,plan,node,receiver,arguments,keywords,environment)
+    if formatted is not None:return formatted
     from .native_text_encoding import analyze as analyze_encode
     encoded=analyze_encode(model,plan,node,receiver,arguments,keywords)
     if encoded is not None:return encoded
@@ -85,12 +94,13 @@ def analyze(model,plan,node,receiver,arguments,keywords,environment=None):
     search=analyze_search(model,plan,node,receiver,arguments,keywords)
     if search is not None:return search
     from .native_classes import Cell,shape
+    from .native_bytearray import BYTEARRAY
     name=node.func.attr
-    if name=='decode'and shape(receiver)=='bytes':
+    if name=='decode'and all(kind in {'bytes',BYTEARRAY}for kind in alternatives(shape(receiver))):
         policy=_decode_policy(node)
         if policy is None:
             from .native_classes import ClassUnsupported
-            raise ClassUnsupported(node,'this bytes.decode call requires codec lookup or an error-handler policy; the native adapter implements literal UTF-8 encodings with the strict, replace and ignore handlers',proof='bytes codec and decoding error policy')
+            raise ClassUnsupported(node,'this decode call needs a codec or error-handler policy beyond literal UTF-8 (strict, replace, ignore) and literal ASCII (strict)',proof='bytes and bytearray codec and decoding error policy')
         model.__dict__.setdefault('bytes_decode_policies',{})[(plan.index,id(node))]=policy
         return model.cell(plan,node,'str')
     if name not in STRIP_NAMES:return None
@@ -104,6 +114,9 @@ def analyze(model,plan,node,receiver,arguments,keywords,environment=None):
 
 
 def emit(emitter,node,receiver,arguments,keywords,wanted):
+    from .native_stdlib_string import emit_method as stdlib_string_method
+    formatted=stdlib_string_method(emitter,node,receiver,arguments,keywords,wanted)
+    if formatted is not None:return formatted
     from .native_text_encoding import emit as emit_encode
     encoded=emit_encode(emitter,node,receiver,arguments,keywords,wanted)
     if encoded is not None:return encoded
@@ -128,20 +141,33 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
     from .native_classes import Expression,ClassUnsupported,domain
     from .native_unions import project,union_kind
     from .native_class_builtins import _error,_type_name
-    if node.func.attr=='decode'and receiver.kind=='bytes':
-        policy=getattr(emitter.model,'bytes_decode_policies',{}).get((emitter.plan.index,id(node)),'strict')
-        held=emitter.fresh()
-        if policy=='replace':
-            # Each maximal invalid subpart becomes one U+FFFD, as in CPython's UTF-8 decoder.
-            code='NativeText::from({let '+held+':&[u8]=&('+receiver.code+');String::from_utf8_lossy('+held+').into_owned()})'
-        elif policy=='ignore':
-            code=('NativeText::from({let '+held+':&[u8]=&('+receiver.code+');let mut text=String::new();'
-                  'for chunk in '+held+'.utf8_chunks(){text.push_str(chunk.valid());}text})')
-        else:
-            emitter.model.class_utf8_errors_required=True
-            call='{let '+held+':&[u8]=&('+receiver.code+');std::str::from_utf8('+held+').map(str::to_owned).map_err(|error|class_utf8_error_text('+held+',error))}'
-            code='NativeText::from('+emitter.at(call,node)+')'
-        return Expression(emitter.coerce(Expression(code,'str'),wanted,node),wanted)
+    policy=getattr(emitter.model,'bytes_decode_policies',{}).get((emitter.plan.index,id(node)))
+    if policy is not None:
+        codec,errors=policy
+
+        def decode(kind,source):
+            held=emitter.fresh()
+            if kind=='bytes':
+                setup='let '+held+':&[u8]=&('+source+');'
+            else:
+                loan=emitter.fresh()
+                setup='let '+loan+'=('+source+').0.borrow();let '+held+':&[u8]=&'+loan+';'
+            if codec=='ascii':
+                emitter.model.class_ascii_decode_required=True
+                result=emitter.at('class_ascii_decode('+held+')',node)
+            elif errors=='replace':
+                # The replacement covers one maximal invalid UTF-8 subpart.
+                result='String::from_utf8_lossy('+held+').into_owned()'
+            elif errors=='ignore':
+                result=('let mut text=String::new();for chunk in '+held+'.utf8_chunks(){'
+                        'text.push_str(chunk.valid());}text')
+            else:
+                emitter.model.class_utf8_errors_required=True
+                result=emitter.at('std::str::from_utf8('+held+').map(str::to_owned).map_err(|error|class_utf8_error_text('+held+',error))',node)
+            code='NativeText::from({'+setup+result+'})'
+            return emitter.coerce(Expression(code,'str'),wanted,node)
+
+        return Expression(project(receiver.kind,receiver.code,decode),wanted)
     site=_sites(emitter.model).get((emitter.plan.index,id(node)))
     if site is None:return None
     bound,error=bind(arguments,list(keywords.items()),Expression('()','none'))
@@ -191,6 +217,7 @@ def runtime(model):
     from .native_class_text_search import runtime as search_runtime
     search=search_runtime(model)
     if getattr(model,'class_utf8_errors_required',False):search+='\n'+UTF8_ERRORS
+    if getattr(model,'class_ascii_decode_required',False):search+='\n'+ASCII_DECODE
     if not getattr(model,'text_operation_sites',None):return replacement+'\n'+search
     from .native_text_methods import HELPERS
     return HELPERS+'\n'+BYTES_STRIP+'\n'+replacement+'\n'+search
@@ -210,12 +237,20 @@ fn class_utf8_error_text(data:&[u8],error:std::str::Utf8Error)->String{
 '''
 
 
-UTF8_NAMES=frozenset({'utf_8','utf8','u8','utf','cp65001'})
+ASCII_DECODE=r'''
+fn class_ascii_decode(data:&[u8])->Result<String,String>{
+    if let Some(index)=data.iter().position(|byte|!byte.is_ascii()){
+        return Err(format!("UnicodeDecodeError: 'ascii' codec can't decode byte 0x{:02x} in position {}: ordinal not in range(128)",data[index],index));
+    }
+    Ok(std::str::from_utf8(data).expect("validated ASCII").to_owned())
+}
+'''
 
 
 def _decode_policy(node):
-    """The error handler of a literal UTF-8 bytes.decode(encoding, errors) binding, else None."""
+    """A proved builtin codec and error-handler pair for a literal call."""
     import ast
+    from .native_text_encoding import ascii_name,utf8_name
     if any(isinstance(argument,ast.Starred)for argument in node.args)or any(keyword.arg is None for keyword in node.keywords):return None
     if len(node.args)>2:return None
     bound=dict(zip(('encoding','errors'),node.args))
@@ -223,9 +258,12 @@ def _decode_policy(node):
         if keyword.arg not in {'encoding','errors'}or keyword.arg in bound:return None
         bound[keyword.arg]=keyword.value
     def literal(value):return value.value if isinstance(value,ast.Constant)and type(value.value)is str else None
+    codec='utf8'
     if 'encoding'in bound:
         encoding=literal(bound['encoding'])
-        # encodings.normalize_encoding: lowercase, punctuation and spaces become underscores.
-        if encoding is None or encoding.lower().replace('-','_').replace(' ','_')not in UTF8_NAMES:return None
+        if encoding is None or '\0'in encoding:return None
+        if ascii_name(encoding):codec='ascii'
+        elif not utf8_name(encoding):return None
     errors=literal(bound['errors'])if 'errors'in bound else'strict'
-    return errors if errors in {'strict','replace','ignore'}else None
+    supported={'strict'}if codec=='ascii'else{'strict','replace','ignore'}
+    return (codec,errors)if errors in supported else None

@@ -1,4 +1,4 @@
-"""Compile fixed tuple heap keys into ordered, typed comparison expressions.
+"""Compile nested tuple heap keys into ordered, typed comparison expressions.
 
 Only the compiler walks these plans. Generated Rust contains ordinary tuple
 field accesses, short-circuit branches and the existing source callback ABI.
@@ -54,14 +54,16 @@ def analyze(model,caller,node,name,heap,environment):
         observe_implicit(model,caller,node,observer,(),reason)
         return None
     roots=alternatives(kind)
-    if not any(isinstance(choice,TupleType)for choice in roots):return absent()
+    tuple_root=any(isinstance(choice,TupleType)for choice in roots)
     floating=contains(kind,lambda child:child=='float')
+    floating_lists=floating and all(isinstance(choice,ListType)for choice in roots)
+    if not tuple_root and not floating_lists:return absent()
     source=contains(kind,lambda child:isinstance(child,InstanceType))
     if not floating and not source:return absent()
     if floating:
         from .native_float_identity import require
         require(model,caller,node,'heap',heap)
-    if not all(isinstance(choice,TupleType)and not getattr(choice,'_native_named_tuple',False)for choice in roots):
+    if tuple_root and not all(isinstance(choice,TupleType)and not getattr(choice,'_native_named_tuple',False)for choice in roots):
         if not model.final:return absent()
         raise ClassUnsupported(node,'source-object tuple heap keys mixed with other root key types need their cross-type reflected tuple comparison protocol',types=(('element',kind),),proof='fixed tuple heap key alternatives')
 
@@ -69,6 +71,8 @@ def analyze(model,caller,node,name,heap,environment):
         for child in alternatives(value):
             if isinstance(child,TupleType):
                 if getattr(child,'_native_named_tuple',False)or not all(supported(field)for field in child.fields):return False
+            elif isinstance(child,ListType):
+                if not supported(child.element):return False
             elif not(isinstance(child,InstanceType)or builtin_kind(child)or child=='float'):
                 from .native_float_identity import builtin_container
                 if not builtin_container(child):return False
@@ -108,6 +112,19 @@ def analyze(model,caller,node,name,heap,environment):
                     states.append(unequal);result.fields.append((equality,less))
             states.append(remaining)
             model.replace_environment(inside,_join(model,node,states,('heap_nested_tuple',path,equal)))
+            return result
+        if isinstance(a,ListType)and isinstance(b,ListType):
+            result=Plan(a,b,equal,'list',identity=equal and a==b)
+            lvalue,rvalue=view(left,a),view(right,b)
+            comparison=Environment(inside)
+            equality=compare(lvalue.args[0],rvalue.args[0],True,comparison,path+('list','eq'))
+            states=[Environment(inside),Environment(comparison)]
+            less=None
+            if not equal:
+                less=compare(lvalue.args[0],rvalue.args[0],False,comparison,path+('list','lt'))
+                states.append(comparison)
+            result.fields.append((equality,less))
+            model.replace_environment(inside,_join(model,node,states,('heap_nested_list',path,equal)))
             return result
         if (isinstance(a,TupleType)or isinstance(b,TupleType))and(isinstance(a,InstanceType)or isinstance(b,InstanceType)):
             raise ClassUnsupported(node,'a nested tuple/source-object pair needs reflected whole-tuple special-method dispatch; this heap adapter currently supports source objects as scalar leaves on both sides',types=(('left',a),('right',b)),proof='reflected cross-type tuple rich comparison')
@@ -149,6 +166,8 @@ def emit(emitter,node,comparison,left,right):
                 equality,less=plan.fields[index];same=compare(equality,x,y)
                 result='('+same+')&&('+result+')'if plan.equal else'if '+same+'{'+result+'}else{'+compare(less,x,y)+'}'
             return '{'+result+'}'
+        if plan.operation=='list':
+            return compare_lists(plan,a,b)
         operator=ast.Eq()if plan.equal else ast.Lt()
         if plan.rich:
             value=emitter.model.operators.emit_comparison(emitter,node,plan.index,operator,a,b)
@@ -159,5 +178,29 @@ def emit(emitter,node,comparison,left,right):
             same=emitter.comparison_builtin(ast.Is(),a,b,node)
             result='('+same+')||('+result+')'
         return result
+
+    def compare_lists(plan,a,b):
+        lhs,rhs,pos,x,y=(emitter.fresh() for _ in range(5))
+        equality,less=plan.fields[0]
+        left_item=Expression(x,plan.left.element)
+        right_item=Expression(y,plan.right.element)
+        equal=compare(equality,left_item,right_item)
+        sizes=f'{lhs}.borrow().len()',f'{rhs}.borrow().len()'
+        length_test=f'{sizes[0]}{"==" if plan.equal else "<"}{sizes[1]}'
+        # Drop both temporary borrows before invoking an element comparison.
+        # A callback can change either list, including its mismatching element.
+        read=(f'let {x}={lhs}.borrow().get({pos}).cloned();'
+              f'let {y}={rhs}.borrow().get({pos}).cloned();')
+        exhausted=f'else{{break {length_test};}};'
+        items=f'let (Some({x}),Some({y}))=({x},{y})'
+        if plan.equal:
+            mismatch=(read+f'break ({x}.is_none()||{y}.is_none())&&({length_test});')
+        else:
+            mismatch=read+items+exhausted+f'break {compare(less,left_item,right_item)};'
+        loop=f'let mut {pos}=0usize;loop{{{read}{items}{exhausted}if !({equal}){{{mismatch}}}{pos}+=1;}}'
+        if plan.equal:
+            same=f'Rc::ptr_eq({lhs},{rhs})' if plan.identity else 'false'
+            loop=f'if {same}{{true}}else if !({length_test}){{false}}else{{{loop}}}'
+        return f'{{let {lhs}=&({a.code});let {rhs}=&({b.code});{loop}}}'
 
     return compare(comparison.plan,left,right)

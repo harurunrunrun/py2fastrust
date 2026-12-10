@@ -43,7 +43,7 @@ class PropertyRecord:
 
 @dataclass
 class Access:
-    member:object
+    members:tuple
     owner:object
     callbacks:dict
     result:object
@@ -88,11 +88,11 @@ class Properties:
             if not self.model.namespace.contribute(target,value,node,force=True):self.model.contribute(target,value,node)
         return Cell(record.kind)
 
-    def emit_construct(self,emitter,node,values,identity=None):
+    def emit_construct(self,emitter,node,values,identity=None,*,name="None"):
         from .native_classes import Expression,shape
         record=self.constructors[emitter.plan.index,id(node),identity]
         fields=','.join(name+':'+emitter.coerce(value,shape(target),node)for name,target,value in zip(('fget','fset','fdel','doc'),record.fields,values))
-        code='Rc::new(ClassProperty_'+str(record.index)+'{'+fields+',name:RefCell::new(None)})'
+        code='Rc::new(ClassProperty_'+str(record.index)+'{'+fields+',name:RefCell::new('+name+')})'
         return Expression(code,record.kind)
 
     def getter_docs(self, kind, node):
@@ -183,8 +183,9 @@ class Properties:
                 declaration=self.model.classes[branch.name]
                 member=self.model.class_namespaces.lookup(declaration,self.model.resolved_name(plan,node))
                 if member is None:continue
-                current=self.model.namespace.cells.get(member.key)
-                if member.descriptor=='property'or current is not None and any(isinstance(item,PropertyType)for item in alternatives(shape(current))):
+                members=self.model.class_namespaces.lookup_chain(member,node) if member.data_slot_optional else (member,)
+                if any(candidate.descriptor=='property' or any(isinstance(item,PropertyType)
+                       for item in alternatives(shape(self.model.class_namespaces.field(candidate,node)))) for candidate in members):
                     raise ClassUnsupported(node,'this finite receiver union includes a property data descriptor; per-receiver getter/setter/deleter projection and missing-attribute alternatives are not implemented',types=(('receiver',kind),),proof='finite receiver property descriptor projection')
             return None
         declaration=self.model.classes[kind.name]
@@ -192,24 +193,53 @@ class Properties:
         if member is None:return None
         value=self.model.class_namespaces.field(member,node)
         kinds=alternatives(shape(value))
-        if not any(isinstance(item,PropertyType)for item in kinds):return None
-        if not all(isinstance(item,PropertyType)for item in kinds):
+        members=tuple(self.model.class_namespaces.lookup_chain(member,node))
+        types=(kind for candidate in members for kind in alternatives(shape(self.model.class_namespaces.field(candidate,node))))
+        if not any(isinstance(item,PropertyType)for item in types):return None
+        if not (member.dynamic_slot or all(isinstance(item,PropertyType)for item in kinds)):
             raise ClassUnsupported(node,'this class slot mixes a property descriptor with ordinary values; per-value descriptor replacement and instance dictionary fallback are not implemented',types=(('class slot',shape(value)),),proof='fixed property data-descriptor precedence')
-        return member,value
+        return declaration,members
 
-    def access(self,plan,node,owner,environment,slot='fget',value=None):
+    def access(self,plan,node,owner,environment,slot='fget',value=None,*,base_member=None):
+        from .native_classes import Cell,shape,ClassUnsupported,InstanceType
+
         self.accesses.pop((plan.index,id(node),slot),None)
-        found=self.property_member(plan,node,owner)
+        if base_member is None:
+            found=self.property_member(plan,node,owner)
+        else:
+            found=self.model.classes[shape(owner).name],(base_member,)
         if found is None:return None
-        member,descriptor=found
-        from .native_classes import Cell,shape,ClassUnsupported
-        from .native_aot_callables import analyze_values
+        declaration,members=found
+        member=members[0]
+        from .native_aot_callables import analyze_values,function_kind
         from .call_semantics import CallArguments,Argument
         from .native_guard_flow import AnalysisPending
         result=self.model.cell(plan,node,identity=('property_access',slot));callbacks={}
         arguments=[owner]+([]if value is None else[value])
         index={'fget':0,'fset':1,'fdel':2}[slot]
-        for kind in alternatives(shape(descriptor)):
+        kinds=tuple(dict.fromkeys(kind for item in members for kind in alternatives(shape(self.model.class_namespaces.field(item,node)))))
+        ordinary=tuple(kind for kind in kinds if not isinstance(kind,PropertyType))
+        if None in ordinary and not self.model.final:raise AnalysisPending()
+        from .native_class_inheritance import _ancestors
+        from .native_named_tuple_descriptors import FieldDescriptor
+        for kind in ordinary:
+            descriptor=function_kind(kind) or isinstance(kind,FieldDescriptor)
+            if isinstance(kind,InstanceType):
+                owner_class=self.model.classes[kind.name]
+                descriptor=any('__get__' in ancestor.methods for ancestor in (owner_class,*_ancestors(owner_class)))
+            if descriptor:
+                raise ClassUnsupported(node,'this mutable property slot can expose a non-property descriptor; invoking its binding protocol is not implemented for this fallback',proof='non-property descriptor after property replacement')
+        if slot=='fget':
+            for kind in ordinary:
+                self.model.namespace.contribute(result,self.model.cell_for_kind(kind),node,force=True)
+            field=declaration.fields.get(member.name)
+            if (ordinary or member.optional_slot) and field is not None and field.written:
+                self.model.namespace.contribute(result,field.cell,node,force=True)
+        elif slot=='fset' and (ordinary or member.optional_slot):
+            field=self.model.field(declaration,member.name,node,writing=True,property_fallback=True)
+            self.model.contribute(field,value,node)
+        for kind in kinds:
+            if not isinstance(kind,PropertyType):continue
             source=kind.record.fields[index]
             if shape(source)is None:
                 if not self.model.final:raise AnalysisPending()
@@ -224,7 +254,7 @@ class Properties:
                 identity=('property_callback',slot,kind.record.index))
             callbacks[kind]=callback
             if not self.model.namespace.contribute(result,callback.result,node,force=True):self.model.contribute(result,callback.result,node)
-        self.accesses[plan.index,id(node),slot]=Access(member,self.model.flow_copy(owner),callbacks,result)
+        self.accesses[plan.index,id(node),slot]=Access(members,self.model.flow_copy(owner),callbacks,result)
         if slot=='fget':return self.model.remember(plan,node,result)
         self.model.remember(plan,node,value if value is not None else Cell('none'))
         return result
@@ -237,27 +267,82 @@ class Properties:
         from .native import _string
         site=self.accesses.get((emitter.plan.index,id(node),slot))
         if site is None:return None
-        member=site.member;context=emitter.fresh()
+        member=site.members[0];context=emitter.fresh()
+        declaration=self.model.classes[owner.kind.name]
+        namespaces=self.model.class_namespaces
         setup='let '+context+'={'+owner.code+'.borrow().class_definition.clone()};'
-        descriptor=emitter.model.class_namespaces.emit_get(emitter,node,Expression(context,ClassReferenceType(member.owner.index)),member,instance=True)
-        before,descriptor=emitter.capture(descriptor);setup+=before
+        reference=Expression(context,ClassReferenceType(declaration.index))
         raw=shape(site.result)
         wanted=(wanted or emitter.kind(node))if slot=='fget'else'none'
         index={'fget':0,'fset':1,'fdel':2}[slot]
         noun={'fget':'getter','fset':'setter','fdel':'deleter'}[slot]
         arguments=[Expression('('+owner.code+').clone()',owner.kind)]+([]if value is None else[value])
+
+        def getter_name(kind,code):
+            from .native_aot_callables import function_kind
+            from .native_callable_carriers import dispatch
+            from .native_bound_methods import BoundMethodTarget
+            plans=self.model.callable_cells.plans
+            def target_name(target,payload):
+                if isinstance(target,BoundMethodTarget):target=target.definition
+                definition=plans.get(target)
+                name=getattr(definition.node,'name','<lambda>') if definition is not None else getattr(target,'name',None)
+                return 'None' if name is None else 'Some('+_string(name)+')'
+            return dispatch(emitter,kind,code,target_name,borrow=True) if function_kind(kind) else 'None'
+
         def property_branch(kind,code):
             getter=Expression('('+code+').'+slot+'.clone()',shape(kind.record.fields[index]))
             def callback_branch(source,payload):
                 if source=='none':
-                    message='format!("AttributeError: property \'{}\' of '+repr(member.owner.node.name)+' object has no '+noun+'",('+code+').name.borrow().as_deref().unwrap_or('+_string(member.name)+'))'
+                    suffix=' of '+repr(declaration.node.name)+' object has no '+noun
+                    default=project(shape(kind.record.fields[0]),'('+code+').fget',getter_name)
+                    name=emitter.fresh()
+                    message=('{let '+name+'=('+code+').name.borrow();match '+name+'.as_deref().or_else(||'+default+')'
+                             '{Some(name)=>format!('
+                             +_string("AttributeError: property '{}'"+suffix)+',name),None=>'
+                             +_string('AttributeError: property'+suffix)+'.to_owned()}}')
                     return emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+message+')',node)
                 callback=site.callbacks[kind]
                 result=emit_values(emitter,node,callback,Expression('('+payload+').clone()',source),arguments,[],raw)
                 if slot!='fget':return '{'+result.code+';()}'
                 return emitter.coerce(result,wanted,node)
             return project(getter.kind,getter.code,callback_branch)
-        return Expression('{'+setup+project(descriptor.kind,descriptor.code,property_branch)+'}',wanted)
+        if not member.dynamic_slot:
+            descriptor=namespaces.emit_get(emitter,node,reference,member,instance=True,owner=declaration)
+            before,descriptor=emitter.capture(descriptor)
+            return Expression('{'+setup+before+project(descriptor.kind,descriptor.code,property_branch)+'}',wanted)
+
+        field=declaration.fields.get(member.name)
+        field_index=list(declaration.fields).index(member.name) if field is not None and field.written else None
+        missing=_string("AttributeError: '"+declaration.node.name+"' object has no attribute '"+member.name+"'")
+        failure=emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+missing+'.to_owned())',node)
+
+        def ordinary_lookup(fallback):
+            if field_index is None:return fallback
+            if slot=='fset':
+                from .native_copy_scalar_fields import store
+                return '{'+store(self.model,declaration,owner.code,field_index,emitter.coerce(value,shape(field.cell),node))+'()}'
+            if slot=='fdel':
+                from .native_class_deletion import remove_slot
+                return remove_slot(emitter,node,owner,declaration,field_index)
+            from .native_copy_scalar_fields import load
+            current=emitter.fresh()
+            loaded=load(self.model,declaration,owner.code,field_index)
+            result=emitter.coerce(Expression('value',shape(field.cell)),wanted,node)
+            return f'{{let {current}={{{loaded}}};match {current}{{Some(value)=>{result},None=>{fallback}}}}}'
+
+        def read_branch(kind,code):
+            if isinstance(kind,PropertyType):return property_branch(kind,code)
+            fallback=emitter.coerce(Expression('('+code+').clone()',kind),wanted,node) if slot=='fget' else failure
+            return ordinary_lookup(fallback)
+
+        result=ordinary_lookup(failure) if member.optional_slot else failure
+        for candidate in reversed(site.members):
+            current=emitter.fresh()
+            stored=shape(self.model.namespace.cells[candidate.key])
+            selected=project(stored,current,read_branch)
+            result=f'match {namespaces.read_slot(reference,candidate)}{{Some({current})=>{selected},None=>{{{result}}}}}'
+        return Expression('{'+setup+result+'}',wanted)
 
     def captured_store(self,plan,node,value,environment):
         site=self.accesses.get((plan.index,id(node),'fget'))

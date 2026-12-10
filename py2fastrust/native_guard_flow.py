@@ -8,6 +8,18 @@ class AnalysisPending(Exception):
     """A guard consumer waits for its producing argument/type constraints."""
 
 
+def literal_if_truth(test):
+    """Prove a total literal test identically in every integer mode."""
+    from .native_assertions import literal_truth
+
+    invert = False
+    while isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        invert = not invert
+        test = test.operand
+    value = literal_truth(test)
+    return None if value is None else value != invert
+
+
 def requires_frames(unit,analysis):
     for node in ast.walk(unit.tree):
         observers=([node.test]if isinstance(node,(ast.If,ast.While,ast.IfExp))else
@@ -28,7 +40,7 @@ def requires_frames(unit,analysis):
                 if(current is not None and not current.unbound and not current.unknown
                         and any(isinstance(part,IteratorValue)for part in current.alternatives)):
                     return True
-        if not isinstance(node,ast.If):continue
+        if not isinstance(node,(ast.If,ast.IfExp)):continue
         operand=node.test
         while isinstance(operand,ast.UnaryOp)and isinstance(operand.op,ast.Not):operand=operand.operand
         site=unit.ordinal(operand)
@@ -41,7 +53,8 @@ def requires_frames(unit,analysis):
 
 def unbound_local(model,plan,node,environment):
     """Choose a phantom ABI payload for a slot that cannot be read normally."""
-    if not (getattr(model,'none_truth_guards',False)or getattr(model,'loop_reachability_used',False))or model.unit is None:return None
+    if model.unit is None or not (getattr(model,'none_truth_guards',False)
+            or getattr(model,'loop_reachability_used',False) or getattr(model,'literal_if_reachability_used',False)):return None
     name=model.resolved_name(plan,node)
     if name in environment or name in plan.arguments:return None
     binding=model.namespace.owners.get(model.unit.ordinal(node))
@@ -61,6 +74,21 @@ def descendant_readonly(model,owner,name):
             and binding.scope!=owner and binding.role not in {'load','parameter'}
             for binding in model.iter_bindings())
     return model.guard_readonly_bindings[key]
+
+
+def refinable_binding(model, plan, binding, name):
+    """A guarded point read must denote the same private binding."""
+    owner = model.lexical.scope(plan)
+    if binding is None or binding.owner != owner:
+        return False
+    if model.module_owner(owner):
+        # Module-local slots have no external write path. An exposed module
+        # cell or literal exec needs a separate write-effect proof.
+        if (not model.is_module_plan(plan) or name in model.namespace.active
+                or getattr(model.unit, 'exec_units', None) or not descendant_readonly(model, owner, name)):
+            return False
+    captured = model.lexical.environments.get(owner)
+    return captured is None or name not in captured.fields or descendant_readonly(model, owner, name)
 
 
 def lexical_point(model,plan,node,environment,owner,name):
@@ -106,6 +134,7 @@ def _classinfo(model,plan,node,environment):
     if isinstance(kind,BuiltinClass)and kind.name in TYPE_NAMES:return [('builtin',kind.name)]
     if isinstance(kind,ClassReferenceType):
         owner=next(owner for owner in model.classes.values()if owner.index==kind.definition)
+        if owner.node in model.class_namespaces.local_definitions:return None
         if not isinstance(owner.node,ast.ClassDef)or owner.node.bases and owner.base is None or owner.node.keywords:return None
         return [('source',kind.definition)]
     targets=getattr(kind,'targets',())
@@ -145,6 +174,11 @@ def branches(model,plan,test,environment):
     # A proof belongs to the current solved input. Earlier iterations may have
     # seen only None before a later call contributes another return type.
     if hasattr(model,'type_guard_branches'):model.type_guard_branches.pop(key,None)
+    literal=literal_if_truth(test)
+    if literal is not None:
+        model.literal_if_reachability_used=True
+        selected=Environment(environment)
+        return (selected,None)if literal else(None,selected)
     operand=test;inverted=False
     while isinstance(operand,ast.UnaryOp)and isinstance(operand.op,ast.Not):
         inverted=not inverted;operand=operand.operand
@@ -171,16 +205,8 @@ def branches(model,plan,test,environment):
     if classes is None:return None
     subject=call.args[0]
     binding=model.namespace.owners.get(model.unit.ordinal(subject))if model.unit is not None else None
-    owner=model.lexical.scope(plan)
-    if binding is None or binding.owner!=owner:return None
-    captured=model.lexical.environments.get(owner)
     name=model.resolved_name(plan,subject)
-    if model.module_owner(owner):
-        # Module bindings managed as local slots have no external mutation
-        # path. Exposed module cells need their own write-effect proof.
-        if (not model.is_module_plan(plan)or name in model.namespace.active
-                or getattr(model.unit,'exec_units',None)or not descendant_readonly(model,owner,name)):return None
-    if captured is not None and name in captured.fields and not descendant_readonly(model,owner,name):return None
+    if not refinable_binding(model, plan, binding, name):return None
     if name not in environment or name not in environment.definite:return None
     value=environment[name]
     members=list(choices(value))
@@ -214,7 +240,15 @@ def branches(model,plan,test,environment):
 
 
 def emit(emitter,node,setup,test):
+    statements=only_arm(emitter,node)
+    if statements is None:return None
+    return setup+'let _='+test.code+';'+emitter.statements(statements)
+
+
+def only_arm(emitter,node):
+    """The reachable arm when an original conditional has one."""
+    literal=literal_if_truth(node.test)
+    if literal is not None:return node.body if literal else node.orelse
     masks=getattr(emitter.model,'type_guard_branches',{}).get((emitter.plan.index,id(node.test)))
     if masks is None or all(masks):return None
-    statements=node.body if masks[0]else node.orelse
-    return setup+'let _='+test.code+';'+emitter.statements(statements)
+    return node.body if masks[0] else node.orelse

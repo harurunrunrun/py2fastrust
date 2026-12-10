@@ -116,6 +116,11 @@ def analyze(model, plan, target, value, environment,*,bind_target=None):
     else:
         record.source_kind=model.iterators.source(plan,target,value,environment=environment)
         member=model.iterators.demand(plan,target,Cell(record.source_kind),environment)
+        if star is not None:
+            from .native_source_sequences import SequenceHint
+            cursor=getattr(record.source_kind,'record',None)
+            if getattr(cursor,'hint_protocol',None) is SequenceHint:
+                SequenceHint.analyze_hint(model,plan,target,cursor,environment)
         for i,node in enumerate(target.elts):
             if i==star:
                 rest=model.cell(plan,node,'list',(Cell(),))
@@ -188,6 +193,15 @@ def emit(emitter, target, value,*,assign_target=None):
         values,item=(emitter.fresh()for _ in range(2))
         setup+='let mut '+values+':Vec<'+emitter.rust_type(pulled.kind)+'>=Vec::new();'
         reserve=emitter.at(values+'.try_reserve(1).map_err(|_|"MemoryError: cannot allocate unpacked remainder".to_owned())',target)
+        from .native_source_sequences import SequenceHint
+        if getattr(getattr(record.source_kind,'record',None),'hint_protocol',None) is SequenceHint:
+            # CPython unpacks the fixed prefix before materializing the tail.
+            for index in range(record.star):
+                message=_string(f'ValueError: not enough values to unpack (expected at least {expected-1}, got {index})')
+                missing=emitter.at(f'Err::<{emitter.rust_type(pulled.kind)},String>({message}.to_owned())',target)
+                setup+=f'let {item}=match {pulled.code}{{Some(value)=>value,None=>{missing}}};{reserve};{values}.push({item});'
+            from .native_source_lengths import reserve_hint
+            setup+=reserve_hint(emitter,target,values,SequenceHint.emit(emitter,target,source))
         setup+='while let Some('+item+')=('+pulled.code+'){'+reserve+';'+values+'.push('+item+');}'
         return setup+emit_star_values(emitter,target,record,values,pulled.kind,assign_target=assign_target)
     members = []

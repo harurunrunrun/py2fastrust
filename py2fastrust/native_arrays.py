@@ -66,6 +66,56 @@ class ArrayCall:
     source:object=None
 
 
+def literal_typecode(model, plan, expression):
+    """Read a literal or a private lexical binding with one possible text value."""
+    from .native_classes import ClassUnsupported
+
+    if isinstance(expression, ast.Constant):
+        return expression.value
+    if isinstance(expression, ast.Name):
+        unit = model.unit
+        binding = unit.binding_for(expression)
+        if binding is not None and binding.owner == model.lexical.scope(plan):
+            owner = binding.owner
+            module_binding = model.module_owner(owner)
+            if not module_binding or (binding.name not in model.namespace.active and not unit.exec_units):
+                cache = model.__dict__.setdefault('array_literal_typecodes', {})
+                key = owner, binding.name
+                if key not in cache:
+                    cache[key] = binding_text(model, owner, binding.name)
+                if cache[key] is not None:
+                    return cache[key]
+    raise ClassUnsupported(
+        expression,
+        'array typecode needs one proved text value to select its native C element layout',
+        proof='static native array C element layout',
+    )
+
+
+def binding_text(model, owner, name):
+    unit = model.unit
+    writes = {
+        binding.node for binding in model.iter_bindings()
+        if binding.name == name and binding.owner == owner and binding.role != 'load'
+    }
+    if not writes:
+        return None
+    values = set()
+    for target in model.iter_nodes():
+        if unit.ordinal(target) not in writes:
+            continue
+        store = unit.parents.get(id(target))
+        if not isinstance(target, ast.Name) or not isinstance(store, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            return None
+        if isinstance(store, ast.Assign) and target not in store.targets:
+            return None
+        if not isinstance(store.value, ast.Constant) or type(store.value.value) is not str:
+            return None
+        values.add(store.value.value)
+        writes.remove(unit.ordinal(target))
+    return next(iter(values)) if not writes and len(values) == 1 else None
+
+
 class ArrayAdapter:
     NAMES=frozenset({'array'})
     TYPES=NAMES
@@ -86,9 +136,7 @@ class ArrayAdapter:
         elif len(positional)>2:error='TypeError: array() takes at most 2 arguments ('+str(len(positional))+' given)'
         if error:return ArrayCall(factory(EMPTY),error=error)
         expression=normalized_call.positional[0].expression
-        if not isinstance(expression,ast.Constant):
-            raise ClassUnsupported(expression,'array typecode is not a proved literal character; runtime-varying array element layouts are not implemented',proof='static native array C element layout')
-        code=expression.value
+        code=literal_typecode(model,plan,expression)
         if not isinstance(code,str):
             names={type(None):'NoneType',bool:'bool',int:'int',float:'float',bytes:'bytes'}
             error='TypeError: array() argument 1 must be a unicode character, not '+names.get(type(code),type(code).__name__)
@@ -119,7 +167,7 @@ class ArrayAdapter:
             raise ClassUnsupported(node,'floating array reads create fresh Python float objects; the identity-preserving packed-array conversion adapter is not implemented',proof='floating array element identity')
         if len(positional)==1:return Expression(kind.rust+'(Rc::new(RefCell::new(Vec::new())))',kind)
         source=positional[1]
-        if source.kind==kind:return Expression(emitter.at('class_array_'+str(ord(kind.code))+'_copy(&'+source.code+')',node),kind)
+        if source.kind==kind:return emit_copy(emitter,node,source)
         if source.kind=='bytes':return Expression(emitter.at('class_array_'+str(ord(kind.code))+'_bytes(&'+source.code+')',node),kind)
         if source.kind=='str'and kind.code=='w':return Expression(emitter.at('class_array_119_from_text(&'+source.code+')',node),kind)
         if isinstance(source.kind,ArrayType)and source.kind.code=='w':
@@ -131,6 +179,18 @@ class ArrayAdapter:
 def error(emitter,node,kind,message):
     from .native_classes import Expression
     return Expression(emitter.at('Err::<'+emitter.rust_type(kind)+',String>('+message+')',node),kind)
+
+
+def emit_copy(emitter,node,source):
+    """Copy the selected packed buffer into independent storage of the same type."""
+    from .native_classes import Expression
+    from .native_unions import project
+
+    def branch(kind,code):
+        copied=emitter.at('class_array_'+str(ord(kind.code))+'_copy(&'+code+')',node)
+        return emitter.coerce(Expression(copied,kind),source.kind,node)
+
+    return Expression(project(source.kind,source.code,branch),source.kind)
 
 
 def decode(emitter,kind,code,node):
@@ -356,8 +416,9 @@ class ArrayMethod:
     source:object=None
 
 
-METHODS=frozenset({'append','extend','frombytes','fromlist','tobytes','tolist','pop','reverse','clear','byteswap','count','index','remove','insert','buffer_info',
-                   'tounicode','fromunicode'})
+COPY_METHODS=frozenset({'__copy__','__deepcopy__'})
+METHODS=COPY_METHODS | {'append','extend','frombytes','fromlist','tobytes','tolist','pop','reverse','clear','byteswap','count','index','remove','insert','buffer_info',
+                        'tounicode','fromunicode'}
 SEARCH_VALUES=frozenset({'int','bool','int_bool','float','str'})
 
 
@@ -368,7 +429,7 @@ def method_binding(name,count,keywords):
         if count!=1:return 'TypeError: extend() takes exactly 1 positional argument ('+str(count)+' given)'
         return None
     if keywords:return 'TypeError: array.'+name+'() takes no keyword arguments'
-    if name in {'append','frombytes','fromlist','count','remove','fromunicode'}:
+    if name in {'append','frombytes','fromlist','count','remove','fromunicode','__deepcopy__'}:
         if count!=1:return 'TypeError: array.'+name+'() takes exactly one argument ('+str(count)+' given)'
     elif name=='index':
         if count<1:return 'TypeError: index expected at least 1 argument, got '+str(count)
@@ -384,17 +445,18 @@ def method_binding(name,count,keywords):
 def analyze_method(model,plan,node,owner,arguments,keywords,environment):
     from .native_classes import shape,ClassUnsupported
     kind=shape(owner)
-    if not isinstance(kind,ArrayType):
-        if array_kind(kind):raise ClassUnsupported(node,'array method '+repr(node.func.attr)+' on differing typecode alternatives needs a finite per-branch method adapter; that call layout is not implemented',proof='finite native array method alternatives')
-        return None
     name=node.func.attr
+    if not isinstance(kind,ArrayType):
+        if not array_kind(kind):return None
+        if name!='extend'and name not in COPY_METHODS:raise ClassUnsupported(node,'array method '+repr(name)+' on differing typecode alternatives needs a finite per-branch method adapter; that call layout is not implemented',proof='finite native array method alternatives')
     if name not in METHODS:raise ClassUnsupported(node,'array method '+repr(name)+' is not implemented by the native numeric-buffer adapter',proof='native array method '+name)
     if any(isinstance(value,ast.Starred)for value in node.args)or any(key is None for key,_ in keywords):
         raise ClassUnsupported(node,'array method '+repr(name)+' with expanded starred/keyword arguments needs a retained typed method-binding adapter; that call form is not implemented',proof='expanded native array method arguments')
     error=method_binding(name,len(arguments),keywords)
     from .native_types import TupleType,alternatives
     result=(EMPTY if error else ListType(kind.element)if name=='tolist'else'bytes'if name=='tobytes'else kind.element if name=='pop'
-            else'int'if name in {'count','index'}else TupleType(('int','int'))if name=='buffer_info'else'str'if name=='tounicode'else'none')
+            else'int'if name in {'count','index'}else TupleType(('int','int'))if name=='buffer_info'else'str'if name=='tounicode'
+            else kind if name in COPY_METHODS else'none')
     if not error and name in {'tounicode','fromunicode'}:
         # array_array_fromunicode_impl checks the argument type before the typecode.
         if name=='fromunicode'and shape(arguments[0])!='str':
@@ -417,11 +479,12 @@ def analyze_method(model,plan,node,owner,arguments,keywords,environment):
     record=ArrayMethod(kind,name,model.cell_for_kind(result),error)
     if not error and name in {'extend','fromlist'}:
         value=arguments[0]
-        if name=='extend'and array_kind(shape(value))and not isinstance(shape(value),ArrayType):
-            raise ClassUnsupported(node,'array.extend() with differing array typecode alternatives needs exact per-branch typecode validation; that call layout is not implemented',proof='finite array extend typecode validation')
-        if name=='fromlist'and not isinstance(shape(value),ListType):record.error='TypeError: arg must be list';record.result=model.cell_for_kind(EMPTY)
-        elif name=='extend'and isinstance(shape(value),ArrayType)and shape(value)!=kind:
-            record.error='TypeError: can only extend with array of same kind';record.result=model.cell_for_kind(EMPTY)
+        source_kind=shape(value)
+        if name=='fromlist'and not isinstance(source_kind,ListType):record.error='TypeError: arg must be list';record.result=model.cell_for_kind(EMPTY)
+        elif name=='extend'and array_kind(source_kind):
+            if set(alternatives(kind)).isdisjoint(alternatives(source_kind)):
+                record.error='TypeError: can only extend with array of same kind'
+                record.result=model.cell_for_kind(EMPTY)
         else:
             record.source=model.iterators.source(plan,node,value,('array_method',name),environment=environment)
             model.iterators.demand(plan,node,model.cell_for_kind(record.source),environment)
@@ -435,6 +498,25 @@ def analyze_method(model,plan,node,owner,arguments,keywords,environment):
         record.result=model.cell(plan,node,'list',(model.cell_for_kind(kind.element),))
         return record.result
     return model.remember(plan,node,record.result)
+
+
+def emit_extend(emitter,node,owner,source,iterator):
+    from .native_classes import Expression
+    from .native_unions import project
+
+    def destination(kind,code):
+        receiver=Expression(code,kind)
+        if not array_kind(source.kind):
+            return build_iterable(emitter,node,kind,source,iterator,append_to=receiver).code
+
+        def array_argument(source_kind,source_code):
+            if source_kind!=kind:
+                return error(emitter,node,'none','"TypeError: can only extend with array of same kind".to_owned()').code
+            return emitter.at('class_array_'+str(ord(kind.code))+'_extend_raw(&'+code+',&'+source_code+')',node)
+
+        return project(source.kind,source.code,array_argument)
+
+    return Expression(project(owner.kind,owner.code,destination),'none')
 
 
 def emit_method(emitter,node):
@@ -451,12 +533,12 @@ def emit_method(emitter,node):
     if record.error=='fromunicode_type':
         result=error(emitter,node,wanted,'format!("TypeError: fromunicode() argument must be str, not {}",'+_type_name(emitter,arguments[0],node)+')')
     elif record.error:result=error(emitter,node,wanted,_string(record.error)+'.to_owned()')
+    elif name in COPY_METHODS:result=emit_copy(emitter,node,owner)
     elif name=='tounicode':result=Expression(emitter.at('class_array_119_unicode(&'+owner.code+')',node),'str')
     elif name=='fromunicode':result=Expression(emitter.at('class_array_119_extend_text(&'+owner.code+',&'+arguments[0].code+')',node),'none')
-    elif name=='extend'and isinstance(arguments[0].kind,ArrayType):
-        result=Expression(emitter.at('class_array_'+str(ord(kind.code))+'_extend_raw(&'+owner.code+',&'+arguments[0].code+')',node),'none')
-    elif name in {'extend','fromlist'}:
-        result=build_iterable(emitter,node,kind,arguments[0],record.source,append_to=owner,atomic=name=='fromlist')
+    elif name=='extend':result=emit_extend(emitter,node,owner,arguments[0],record.source)
+    elif name=='fromlist':
+        result=build_iterable(emitter,node,kind,arguments[0],record.source,append_to=owner,atomic=True)
     elif name=='append':
         raw=emitter.fresh();code='let '+raw+'='+pack(emitter,node,kind,arguments[0])+';'+emitter.at('class_array_'+str(ord(kind.code))+'_append_raw(&'+owner.code+','+raw+')',node)+';'
         result=Expression('{'+code+'}', 'none')
@@ -541,12 +623,10 @@ def emit_method(emitter,node):
         else:code=owner.code+'.0.borrow_mut().'+name+'();'
         result=Expression('{'+code+'}', 'none')
     else:
-        index=arguments[0]if arguments else Expression(emitter.literal(-1),'int')
-        if index.kind not in {'int','bool','int_bool'}:
-            result=error(emitter,node,wanted,'format!("TypeError: \'{}\' object cannot be interpreted as an integer",'+_type_name(emitter,index,node)+')')
-        else:
-            code=emitter.at('class_array_'+str(ord(kind.code))+'_pop(&'+owner.code+',&('+emitter.number(index)+'))',node)
-            result=Expression(decode(emitter,kind,code,node),kind.element)
+        from .native_index_conversion import ssize_index
+        index=ssize_index(emitter,node,arguments[0])if arguments else'-1_isize'
+        code=emitter.at('class_array_'+str(ord(kind.code))+'_pop(&'+owner.code+','+index+')',node)
+        result=Expression(decode(emitter,kind,code,node),kind.element)
     before,result=emitter.capture(result)
     return Expression('{'+setup+before+emitter.coerce(result,wanted,node)+'}',wanted)
 

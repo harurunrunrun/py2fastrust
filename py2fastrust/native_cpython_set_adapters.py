@@ -80,6 +80,14 @@ def canonical_hash(emitter,kind,code):
     if numeric(kind)and floating(kind):return 'native_numeric_key_hash(&('+code+'))'
     if kind in {'int','bool','int_bool'}:return 'native_cp_hash_native(&('+code+'))'
     if kind=='none':return 'native_cp_hash_none()'
+    from .native_source_hash_keys import object_key
+    if object_key(kind):
+        from .native_value_classes import selected
+        identity = '('+code+')'
+        if not selected(emitter.model, emitter.model.classes[kind.name]):
+            identity += '.rotate_right(4)'
+        hashed=emitter.fresh()
+        return '{let '+hashed+'='+identity+' as isize as i64;if '+hashed+'==-1{-2}else{'+hashed+'}}'
     if kind=='str':
         return ('native_cp_hash_bytes(('+code+').as_bytes(),native_cp_program_secret())'if emitter.model.string_mode=='ascii'else
                 'native_cp_hash_text(&('+code+'),native_cp_program_secret())')
@@ -174,6 +182,7 @@ class CPythonSets:
     def literal(self,emitter,node,wanted):
         from .native_classes import Expression
         record=wanted.record;record.emitted=True;plan=self.plan_literal(node)
+        rebuild=False
         if plan in {'frozen_direct','frozen_bulk'}:
             from .native_cpython_set_interning import certify,unobserved
             proved=[]
@@ -181,7 +190,7 @@ class CPythonSets:
                 if not proved:proved.append(unobserved(emitter.model,emitter.plan,node,self.parents))
                 return proved[0]
             self.constant_origins.certify(node,order_irrelevant=order_irrelevant)
-            certify(emitter,node,record,self,order_irrelevant)
+            rebuild=certify(emitter,node,record,self,order_irrelevant)
         owner=emitter.fresh();prefix='';items=[]
         if plan!='incremental':
             for original in node.elts:
@@ -192,6 +201,11 @@ class CPythonSets:
                 before,item=emitter.capture(emitter.expression(original));prefix+=before+self.insert(emitter,node,Expression(owner,wanted),item)
         else:
             for item in items:prefix+=self.insert(emitter,node,Expression(owner,wanted),item)
+        if rebuild:
+            reconstructed=emitter.fresh()
+            replay=emitter.at(owner+'.borrow().rebuild_in_entry_order()',node)
+            prefix+='let '+reconstructed+'=Rc::new(RefCell::new('+replay+'));'
+            owner=reconstructed
         if plan=='frozen_bulk':
             destination=emitter.fresh();prefix+='let '+destination+'='+self.new(emitter,record)+';'
             prefix+=self.merge(emitter,node,Expression(destination,wanted),Expression(owner,wanted));owner=destination

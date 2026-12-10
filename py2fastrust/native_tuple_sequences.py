@@ -1,7 +1,7 @@
 """Immutable homogeneous tuples materialized from the common typed pull plan."""
 import ast
 
-from .native_types import TupleSequenceType,TupleType,immutable,rust_type
+from .native_types import EmptyType,TupleSequenceType,TupleType,alternatives,immutable,rust_type
 
 
 HELPERS=r'''
@@ -117,6 +117,25 @@ def _equal(g,left,right,node):
     return 'false'
 
 
+def tuple_length(value):
+    if isinstance(value.kind,TupleType):return f'{len(value.kind.fields)}_usize'
+    return f'({value.code}).len()'
+
+
+def mixed_tuple_fields(left,right):
+    """Pair borrowed fixed fields with length-guarded runtime elements."""
+    from .native import _Expression
+    fixed_first=isinstance(left.kind,TupleType)
+    fixed,runtime=(left,right)if fixed_first else(right,left)
+    pairs=[]
+    for index,kind in enumerate(fixed.kind.fields):
+        field=_Expression(f'({fixed.code}).{index}',kind,owned=False)
+        item=_Expression(f'({runtime.code}).as_slice()[{index}]',runtime.kind.element,owned=False)
+        first,second=(field,item)if fixed_first else(item,field)
+        pairs.append((f'{tuple_length(runtime)}<={index}',first,second))
+    return pairs
+
+
 def _ordering(g,left,right,operator,node):
     from .native import _Expression,_Unsupported
     from .native_comparisons import ordering,ORDERING
@@ -132,21 +151,12 @@ def _ordering(g,left,right,operator,node):
         return (f'{{let mut {result}=None;for({x},{y})in ({left.code}).iter().zip(({right.code}).iter())'
                 f'{{if !({equal}){{{result}=Some({test});break;}}}}'
                 f'{result}.unwrap_or_else(||({left.code}).len(){symbol}({right.code}).len())}}')
-    if isinstance(a,TupleSequenceType)and isinstance(b,TupleType):
-        tail=f'({left.code}).len(){symbol}{len(b.fields)}'
-        for index,kind in reversed(list(enumerate(b.fields))):
-            lhs=_Expression(f'({left.code}).as_slice()[{index}]',a.element,owned=False);rhs=_Expression(f'({right.code}).{index}',kind,owned=False)
+    if isinstance(a,TupleType)or isinstance(b,TupleType):
+        tail=tuple_length(left)+symbol+tuple_length(right)
+        short=str(isinstance(a,TupleSequenceType)==isinstance(operator,(ast.Lt,ast.LtE))).lower()
+        for exhausted,lhs,rhs in reversed(mixed_tuple_fields(left,right)):
             equal=scalar_equal(g,lhs,rhs);test=ordering(g,lhs,rhs,operator,node)
-            short='true'if isinstance(operator,(ast.Lt,ast.LtE))else'false'
-            tail=f'if ({left.code}).len()<={index}{{{short}}}else if {equal}{{{tail}}}else{{{test}}}'
-        return '{'+tail+'}'
-    if isinstance(a,TupleType)and isinstance(b,TupleSequenceType):
-        tail=f'{len(a.fields)}{symbol}({right.code}).len()'
-        for index,kind in reversed(list(enumerate(a.fields))):
-            lhs=_Expression(f'({left.code}).{index}',kind,owned=False);rhs=_Expression(f'({right.code}).as_slice()[{index}]',b.element,owned=False)
-            equal=scalar_equal(g,lhs,rhs);test=ordering(g,lhs,rhs,operator,node)
-            short='false'if isinstance(operator,(ast.Lt,ast.LtE))else'true'
-            tail=f'if ({right.code}).len()<={index}{{{short}}}else if {equal}{{{tail}}}else{{{test}}}'
+            tail=f'if {exhausted}{{{short}}}else if {equal}{{{tail}}}else{{{test}}}'
         return '{'+tail+'}'
     from .native_comparisons import _unsupported_pair
     return _unsupported_pair(g,left,right,operator,node)
@@ -177,10 +187,18 @@ def comparison(g,node,values):
                 test=_equal(g,lhs,rhs,node)
                 return f'!({test})'if isinstance(operator,ast.NotEq)else test
             if isinstance(operator,(ast.In,ast.NotIn)):
-                if not isinstance(b,TupleSequenceType):raise _Unsupported('this membership adapter requires an immutable dynamic tuple container',node=node,proof='tuple membership protocol')
-                from .native_tuples import _equal as scalar_equal
-                item=g.temporary();test=scalar_equal(g,lhs,_Expression(f'(*{item})',b.element,owned=False))
-                test=f'({y}).iter().any(|{item}|{test})'
+                if isinstance(b,TupleSequenceType):
+                    item=g.temporary()
+                    same=_equal(g,_Expression(f'(*{item})',b.element,owned=False),lhs,node)
+                    test=f'({y}).iter().any(|{item}|{same})'
+                elif isinstance(b,TupleType):
+                    from .native_types import tuple_field
+                    tests=(_equal(g,_Expression(tuple_field(y,index),kind,owned=False),lhs,node)
+                           for index,kind in enumerate(b.fields))
+                    test='||'.join(f'({same})' for same in tests) or 'false'
+                else:
+                    raise _Unsupported('this membership adapter requires a fixed or runtime-length tuple container',
+                                       node=node,proof='tuple membership protocol')
                 return f'!({test})'if isinstance(operator,ast.NotIn)else test
             return _ordering(g,lhs,rhs,operator,node)
         return project(left.kind,left.code,lambda a,x:project(right.kind,right.code,lambda b,y:both(a,x,b,y)))
@@ -192,12 +210,37 @@ def comparison(g,node,values):
     return _Expression(f'{{let {names[0]}={g.coerce(values[0],values[0].kind)};{tail}}}','bool')
 
 
+def has_total_order(left,right):
+    """Prove each reachable pair of fields has Python-compatible total ordering."""
+    from .native_unions import union_kind
+    if union_kind(left)or union_kind(right):
+        return all(has_total_order(a,b)for a in alternatives(left)for b in alternatives(right))
+    if isinstance(left,EmptyType)or isinstance(right,EmptyType):return True
+    numeric={'int','bool','int_bool'}
+    if left in numeric and right in numeric:return True
+    if left==right and left in {'str','bytes','none'}:return True
+    if left!=right and any(getattr(kind,'_native_named_tuple',False)for kind in (left,right)):return False
+    if isinstance(left,TupleType)and isinstance(right,TupleType):
+        return all(has_total_order(a,b)for a,b in zip(left.fields,right.fields))
+    if isinstance(left,TupleSequenceType)and isinstance(right,TupleSequenceType):
+        return has_total_order(left.element,right.element)
+    if isinstance(left,TupleType)and isinstance(right,TupleSequenceType):
+        return all(has_total_order(kind,right.element)for kind in left.fields)
+    if isinstance(left,TupleSequenceType)and isinstance(right,TupleType):
+        return all(has_total_order(left.element,kind)for kind in right.fields)
+    return False
+
+
 def total_order(g,left,right,node):
     """Non-fallible lexicographic ordering for proved builtin tuple payloads."""
     from .native import _Expression,_Unsupported
-    from .native_types import EmptyType
+    from .native_unions import project,union_kind
     a,b=left.kind,right.kind
-    if isinstance(a,EmptyType)and isinstance(b,EmptyType):return 'std::cmp::Ordering::Equal'
+    if union_kind(a):
+        return project(a,left.code,lambda kind,code:total_order(g,_Expression(code,kind,owned=False),right,node))
+    if union_kind(b):
+        return project(b,right.code,lambda kind,code:total_order(g,left,_Expression(code,kind,owned=False),node))
+    if isinstance(a,EmptyType)or isinstance(b,EmptyType):return 'std::cmp::Ordering::Equal'
     numeric={'int','bool','int_bool'}
     if a in numeric and b in numeric:return f'({g.number(left)}).cmp(&({g.number(right)}))'
     if a==b and a in {'str','bytes'}:return f'({left.code}).cmp(&({right.code}))'
@@ -216,4 +259,13 @@ def total_order(g,left,right,node):
             nested=total_order(g,_Expression(f'({left.code}).{index}',a.fields[index],owned=False),_Expression(f'({right.code}).{index}',b.fields[index],owned=False),node)
             result=f'{{let {step}={nested};if {step}==std::cmp::Ordering::Equal{{{result}}}else{{{step}}}}}'
         return result
+    if isinstance(a,(TupleType,TupleSequenceType))and isinstance(b,(TupleType,TupleSequenceType)):
+        result=f'{tuple_length(left)}.cmp(&{tuple_length(right)})'
+        shorter='Less'if isinstance(a,TupleSequenceType)else'Greater'
+        for exhausted,first,second in reversed(mixed_tuple_fields(left,right)):
+            step=g.temporary()
+            nested=total_order(g,first,second,node)
+            result=(f'if {exhausted}{{std::cmp::Ordering::{shorter}}}else{{let {step}={nested};'
+                    f'if {step}==std::cmp::Ordering::Equal{{{result}}}else{{{step}}}}}')
+        return '{'+result+'}'
     raise _Unsupported('this tuple payload has no proved non-fallible native total ordering; float/NaN identity, custom comparison protocols and mixed unorderable alternatives need a fallible comparator',node=node,types=(('left',a),('right',b)),proof='non-fallible built-in tuple element ordering')

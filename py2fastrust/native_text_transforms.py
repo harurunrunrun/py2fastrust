@@ -65,14 +65,10 @@ def analyze(model, plan, node, receiver, arguments, keywords):
             raise ClassUnsupported(node, f'str.{name}() in Unicode mode needs Unicode 16.0.0 case-mapping data from the converting CPython',
                                    proof='Python Unicode case mapping and conditional casing')
     if _arity_error(name, arguments, keywords) is None:
-        for index, argument in enumerate(arguments):
+        for argument in arguments:
             kinds = alternatives(shape(argument))
-            if kinds is None or any(kind is None for kind in kinds):
+            if any(kind is None for kind in kinds):
                 return model.cell(plan, node) if not model.final else None
-            expected = INTEGRAL if name in PADDING and index == 0 else frozenset({'str'})
-            if not set(kinds) <= expected:
-                raise ClassUnsupported(node, f'this str.{name}() argument needs its index or text conversion protocol; builtin integers and str values are implemented',
-                                       types=(('argument', shape(argument)),), proof='str transform argument conversion')
     sites = getattr(model, 'text_transform_sites', None)
     if sites is None:
         sites = model.text_transform_sites = {}
@@ -125,8 +121,9 @@ def _emit_bytes(emitter, node, name, receiver, arguments, keywords, wanted):
 
 def emit(emitter, node, receiver, arguments, keywords, wanted):
     from .native_classes import Expression
-    from .native_class_builtins import _error
+    from .native_class_builtins import _error, _type_name
     from .native import _string
+    from .native_unions import project
     name = getattr(emitter.model, 'text_transform_sites', {}).get((emitter.plan.index, id(node)))
     if name is not None and receiver.kind == 'bytes':
         return _emit_bytes(emitter, node, name, receiver, arguments, keywords, wanted)
@@ -141,12 +138,31 @@ def emit(emitter, node, receiver, arguments, keywords, wanted):
     unicode = str(emitter.model.string_mode != 'ascii').lower()
     text = '(' + receiver.code + ').as_str()'
     if name in PADDING:
-        used.add('pad')
-        width = emitter.number(arguments[0])
-        wide = '(' + width + ').to_i128()' if emitter.model.integer == 'bigint' else 'Some((' + width + ') as i128)'
-        fill = '"0"' if name == 'zfill' else '" "' if len(arguments) == 1 else '(' + arguments[1].code + ').as_str()'
-        call = f'native_text_pad({text},{wide},{fill},{PADDING[name]},{unicode})'
-        code = 'NativeText::from(' + emitter.at(call, node) + ')'
+        from .native_index_protocol import frame as integer_index
+        number = integer_index(emitter, arguments[0], node)
+        wide = '(' + number + ').to_i128()' if emitter.model.integer == 'bigint' else 'Some((' + number + ') as i128)'
+        # Argument Clinic checks the width, including overflow, before the fill.
+        checked = emitter.at(wide + '.and_then(|width|isize::try_from(width).ok())'
+                             '.ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())', node)
+        width = emitter.fresh()
+
+        def pad(fill):
+            used.add('pad')
+            call = f'native_text_pad({text},{width},{fill},{PADDING[name]},{unicode})'
+            return 'NativeText::from(' + emitter.at(call, node) + ')'
+
+        def fill(kind, value):
+            if kind == 'str':
+                return pad('(' + value + ').as_str()')
+            typename = _type_name(emitter, Expression(value, kind), node)
+            message = 'format!("TypeError: The fill character must be a unicode character, not {}",' + typename + ')'
+            return _error(emitter, node, 'str', message).code
+
+        if len(arguments) == 1:
+            result = pad('"0"' if name == 'zfill' else '" "')
+        else:
+            result = project(arguments[1].kind, arguments[1].code, fill)
+        code = f'{{let {width}={checked};{result}}}'
     elif name in CASES and emitter.model.string_mode != 'ascii':
         from .native_unicode_case import emit as unicode_case
         code = unicode_case(emitter, receiver.code, name)
@@ -154,16 +170,21 @@ def emit(emitter, node, receiver, arguments, keywords, wanted):
         used.add('case')
         code = f'NativeText::from(native_text_ascii_case({text},{CASES[name]}))'
     else:
-        affix = '(' + arguments[0].code + ').as_str()'
         method = 'strip_prefix' if AFFIXES[name] else 'strip_suffix'
-        code = f'NativeText::from({text}.{method}({affix}).unwrap_or({text}).to_owned())'
+
+        def affix(kind, value):
+            if kind == 'str':
+                return f'NativeText::from({text}.{method}(({value}).as_str()).unwrap_or({text}).to_owned())'
+            typename = '"None"' if kind == 'none' else _type_name(emitter, Expression(value, kind), node)
+            message = f'format!("TypeError: {name}() argument must be str, not {{}}",{typename})'
+            return _error(emitter, node, 'str', message).code
+
+        code = project(arguments[0].kind, arguments[0].code, affix)
     return Expression(emitter.coerce(Expression(code, 'str'), wanted, node), wanted)
 
 
 PAD = r'''
-fn native_text_pad(text:&str,width:Option<i128>,fill:&str,mode:u8,unicode:bool)->Result<String,String>{
-    // Argument Clinic converts the width before the fill character.
-    let width=width.and_then(|width|isize::try_from(width).ok()).ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())?;
+fn native_text_pad(text:&str,width:isize,fill:&str,mode:u8,unicode:bool)->Result<String,String>{
     let mut fills=fill.chars();
     let fill=match(fills.next(),fills.next()){(Some(fill),None)=>fill,_=>return Err("TypeError: The fill character must be exactly one character long".to_owned())};
     let length=if unicode{text.chars().count()}else{text.len()};

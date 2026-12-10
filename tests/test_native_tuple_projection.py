@@ -229,22 +229,15 @@ class TupleProjectionProofs(unittest.TestCase):
    old,_=self.compile(name,disabled=True)
    self.assertFalse(calls)
    self.assertEqual(result.rust_source,old.rust_source)
- def test_existing_unsupported_invocations_keep_positioned_diagnostics(self):
-  from native_boundaries import converted_or_positioned
-  # Former boundary now converts and must match CPython (IndexError exit).
-  converted_or_positioned(self,BOUNDARIES['invalid_index_boundary'])
-  for source in (BOUNDARIES['namedtuple_excluded'],):
-   for mode in ('i64','i128','bigint'):
-    result=transpile(source,TranspileOptions(integer=mode,license='none'))
-    self.assertFalse(result.success)
-    self.assertTrue(result.diagnostics)
-    self.assertTrue(all(d.code=='E006'for d in result.diagnostics))
-
 @unittest.skipUnless(shutil.which('rustc'),'rustc required')
 class TupleProjectionExecution(unittest.TestCase):
  cases=CASES
  inputs=INPUTS
  check=iterator_tests.IteratorExecutionTests.check
+ def test_index_failure_and_namedtuple_projection(self):
+  from test_native_exception_handlers import compare
+  for name,source in BOUNDARIES.items():
+   with self.subTest(name=name):compare(self,source,'')
  def test_class_leaves(self):self.check('class_leaves')
  def test_list_leaf_alias(self):self.check('list_leaf_alias')
  def test_same_class_alias(self):self.check('same_class_alias')

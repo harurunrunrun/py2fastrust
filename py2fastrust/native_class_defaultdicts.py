@@ -24,15 +24,18 @@ class DefaultDicts:
         register(self.model,self.effects)
 
     def construct(self,plan,node,arguments,keywords,environment,factory):
-        from .native_classes import Cell,shape,ClassUnsupported
-        if len(arguments)>2:raise ClassUnsupported(node,'defaultdict accepts a default factory and at most one initial mapping/iterable; this constructor binding is not represented',proof='defaultdict constructor signature')
+        from .native_classes import Cell
+        from .native_types import EMPTY
+        if len(arguments)>2:return factory(EMPTY)
         record=self.mappings.record(plan,node,'dict','defaultdict',flavor='defaultdict')
+        record.pair_rows=None
         if record.default_factory is None:record.default_factory=Cell()
         supplied=arguments[0]if arguments else Cell('none')
         self.model.contribute(record.default_factory,supplied,node)
         site=DefaultSite(record);self.sites[(plan.index,id(node))]=site
         if len(arguments)>1:
-            source=arguments[1];site.source=source
+            from .native_mapping_proxy import mapping_constructor_source
+            source=mapping_constructor_source(self.model,arguments[1],node);site.source=source
             self._initial(plan,node,site,source,environment)
             record.source=source;record.source_type=site.source_type
         for name,value in keywords:
@@ -41,7 +44,7 @@ class DefaultDicts:
         return factory(record.kind)
 
     def _initial(self,plan,node,site,source,environment):
-        from .native_classes import Cell,shape,ClassUnsupported
+        from .native_classes import Cell,shape
         from .native_class_mappings import mapping_kind
         kinds=alternatives(shape(source));record=site.record
         if kinds and all(mapping_kind(kind)and kind.record.category=='dict'for kind in kinds):
@@ -57,12 +60,13 @@ class DefaultDicts:
         if item.tag=='tuple'and len(item.args)==2:
             self.mappings.contribute_key(record,item.args[0],node)
             self.model.contribute(record.value,item.args[1],node)
-        elif shape(item)is not None:
-            raise ClassUnsupported(node,'defaultdict initial iterable needs typed two-element update pairs; generic element unpacking has no defaultdict update adapter',types=(('element',shape(item)),),proof='defaultdict initial dictionary update pairs')
+        else:
+            from .native_mapping_update import analyze_pairs
+            record.pair_rows=analyze_pairs(self.model,plan,node,item,(record.kind,),environment)
 
     def analyze_get(self,plan,node,record,index,environment):
         from .native_classes import Cell,shape,Environment
-        from .native_aot_callables import function_kind,analyze_values
+        from .native_aot_callables import analyze_values
         from .native_class_mappings import key_supported
         from .call_semantics import CallArguments
         if record.flavor!='defaultdict':return
@@ -107,7 +111,8 @@ class DefaultDicts:
         return any(index==record.index and site.result.root().tag is None for (plan,node,index),site in self.calls.items())
 
     def effects(self,plan,node):
-        return any(index==plan.index and ordinal==id(node)and(bool(site.targets)or bool(site.members))for (index,ordinal,record),site in self.calls.items())
+        return any(index==plan.index and ordinal==id(node)and bool(site.targets or site.members or site.constructors)
+                   for (index,ordinal,record),site in self.calls.items())
 
     def new(self,emitter,record,factory):
         from .native_classes import shape
@@ -119,16 +124,30 @@ class DefaultDicts:
 
     def emit_constructor(self,emitter,node,arguments,keywords,wanted):
         from .native_classes import Expression
-        from .native_aot_callables import function_kind
         from .native_unions import project,union_kind
         from .native_class_builtins import _error
+        if len(arguments)>2:
+            from .native import _string
+            from .native_classes import domain
+            from .native_instance_calls import defines_slot
+            from .native_module_linking import ClassReferenceType
+
+            def binding_error(kind, _code):
+                callable_factory = (kind == 'none' or domain(kind) in {'function', 'builtin_type', 'exception_class', 'cmp_key'}
+                                    or isinstance(kind, ClassReferenceType) or defines_slot(emitter.model, kind, '__call__'))
+                message = (f'TypeError: dict expected at most 1 argument, got {len(arguments)-1}' if callable_factory
+                           else 'TypeError: first argument must be callable or None')
+                return _error(emitter,node,wanted,_string(message)+'.to_owned()').code
+
+            supplied = arguments[0]
+            return Expression(project(supplied.kind, supplied.code, binding_error), wanted)
         record=wanted.record;record.emitted=True
         supplied=arguments[0]if arguments else Expression('()','none')
         def build(kind,text):
             if kind!='none'and not callable_kind(kind):
                 from .native_classes import ClassUnsupported,domain
-                if domain(kind)=='object'or type(kind).__name__=='ClassReferenceType':
-                    raise ClassUnsupported(node,'this default factory needs a user class/callable-object constructor protocol; a captured zero-argument callable ABI is not implemented for this object',types=(('factory',kind),),proof='captured default factory callable protocol')
+                if domain(kind)=='object':
+                    raise ClassUnsupported(node,'this default factory needs a source instance __call__ protocol; the captured zero-argument ABI does not support that factory',types=(('factory',kind),),proof='captured default factory callable protocol')
                 return _error(emitter,node,wanted,'"TypeError: first argument must be callable or None".to_owned()').code
             owner=emitter.fresh();code='let '+owner+'='+self.new(emitter,record,Expression('('+text+').clone()',kind))+';'
             if len(arguments)>1:code+=self._emit_initial(emitter,node,Expression(owner,wanted),arguments[1],self.sites[(emitter.plan.index,id(node))])
@@ -141,9 +160,14 @@ class DefaultDicts:
         return Expression(code,wanted)
 
     def _emit_initial(self,emitter,node,owner,source,site):
+        from .native_mapping_proxy import backing
+        source=backing(emitter,source,node)
         from .native_classes import Expression,shape
         from .native_class_mappings import mapping_kind
         from .native_unions import project,union_kind
+        if site.record.pair_rows is not None:
+            from .native_mapping_update import emit_pairs
+            return emit_pairs(emitter,node,owner,source,site.source_type,site.record.pair_rows)
         if getattr(source.kind,'_native_class_generator',False):
             def append(e,pair):
                 return self.mappings._set(e,node,owner,Expression(pair.code+'.0',pair.kind.fields[0]),Expression(pair.code+'.1',pair.kind.fields[1]))
@@ -165,7 +189,7 @@ class DefaultDicts:
 
     def missing(self,emitter,node,owner,key,wanted):
         from .native_classes import Expression,shape,ClassUnsupported
-        from .native_aot_callables import function_kind,emit_values
+        from .native_aot_callables import emit_values
         from .native_class_builtins import _error,_type_name
         from .native_unions import project,union_kind
         record=owner.kind.record;factory=emitter.fresh();read=emitter.fresh();kind=shape(record.default_factory)

@@ -176,18 +176,13 @@ obj=Receiver()
 print(obj.first(),obj.alias(),Receiver.first(obj))
 ''',profiles=(False,True))
 
-    def test_unimplemented_expanded_keywords_have_explicit_diagnostic(self):
-        source='''class Receiver:
+    def test_expanded_literal_keywords_on_a_retained_method(self):
+        self.differential('''class Receiver:
     def original(self,x=3): return x
     alias=original
 f=Receiver().alias
-f(**{'x':5})
-'''
-        result=transpile(source,TranspileOptions(filename='keywords.py'))
-        self.assertFalse(result.success)
-        self.assertTrue(result.diagnostics)
-        self.assertIn('expanded keyword',result.diagnostics[0].message)
-        self.assertEqual(result.diagnostics[0].line,5)
+print(f(**{'x':5}))
+''',profiles=(False,True))
 
     def test_already_bound_class_data_retains_its_original_receiver(self):
         self.differential('''class Original:

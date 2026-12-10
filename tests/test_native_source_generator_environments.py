@@ -80,7 +80,7 @@ class SourceGeneratorEnvironmentOwnershipTests(unittest.TestCase):
       self.assertIn(('function_defaults',definition),observed[-1]['environment',scope])
       self.assertIn(('function_defaults',definition),observed[-1])
     scope=environment.parent
- def test_default_function_backedges_remain_in_the_actual_ownership_graph(self):
+ def test_relative_default_removes_backedge_but_preserves_actual_environment_cycle(self):
   from unittest.mock import patch
   from py2fastrust import transpile,TranspileOptions
   import py2fastrust.native_class_gc as gc
@@ -95,7 +95,8 @@ class SourceGeneratorEnvironmentOwnershipTests(unittest.TestCase):
   self.assertTrue(observed)
   nodes=[node for node in observed[-1]if node[0]=='function_defaults']
   self.assertTrue(nodes)
-  self.assertTrue(any(target[0]=='environment'for node in nodes for target in observed[-1][node]))
+  self.assertTrue(all(not observed[-1][node] for node in nodes))
+  self.assertTrue(any(source in targets for source,targets in observed[-1].items()if source[0]=='environment'))
   self.assertTrue(any(node in targets for source,targets in observed[-1].items()if source[0]=='environment'for node in nodes))
 
 if __name__=='__main__':unittest.main()

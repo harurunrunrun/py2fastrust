@@ -49,7 +49,7 @@ def analyze(model,plan,node,name,heap,environment):
 
 def _builtin(emitter,operator,left,right,node,display=('<',False)):
  """display: the source operator and whether left/right were swapped to express it with '<'."""
- from .native_classes import Expression,ClassUnsupported
+ from .native_classes import Expression
  from .native_unions import union_kind,project
  from .native_class_builtins import _type_name
  if union_kind(left.kind):return project(left.kind,left.code,lambda kind,code:_builtin(emitter,operator,Expression('('+code+').clone()',kind),right,node,display))
@@ -59,21 +59,27 @@ def _builtin(emitter,operator,left,right,node,display=('<',False)):
  identity=scalar_comparison(emitter,operator,left,right,node,identity=True)
  if identity is not None:return identity
  equal=isinstance(operator,ast.Eq)
- if isinstance(a,(TupleType,TupleSequenceType))and isinstance(b,(TupleType,TupleSequenceType))and type(a)is not type(b):
-  raise ClassUnsupported(node,'heap tuple keys mixing fixed and homogeneous runtime layouts need a cross-layout lexicographic comparator; that tuple-storage pairing is not implemented',types=(('left',a),('right',b)),proof='cross-layout heap tuple comparator')
  if isinstance(a,EmptyType)or isinstance(b,EmptyType):return 'false'
  if a in {'int','bool','int_bool'}and b in {'int','bool','int_bool'}:
   return '('+emitter.number(left)+')'+('=='if equal else'<')+'('+emitter.number(right)+')'
  if a==b and a in {'str','bytes'}:return '('+left.code+')'+('=='if equal else'<')+'('+right.code+')'
  if a=='none'or b=='none':
   if equal:return str(a==b).lower()
- elif isinstance(a,TupleType)and isinstance(b,TupleType):
-  result=str(len(a.fields)==len(b.fields)if equal else len(a.fields)<len(b.fields)).lower()
-  for index in reversed(range(min(len(a.fields),len(b.fields)))):
-   x=Expression('('+left.code+').'+str(index)+'.clone()',a.fields[index]);y=Expression('('+right.code+').'+str(index)+'.clone()',b.fields[index])
+ elif isinstance(a,(TupleType,TupleSequenceType))and isinstance(b,(TupleType,TupleSequenceType))and (isinstance(a,TupleType)or isinstance(b,TupleType)):
+  from .native_tuple_sequences import mixed_tuple_fields,tuple_length
+  symbol='=='if equal else'<'
+  result=tuple_length(left)+symbol+tuple_length(right)
+  if isinstance(a,TupleType)and isinstance(b,TupleType):
+   pairs=[(None,Expression(f'({left.code}).{index}',x,owned=False),
+           Expression(f'({right.code}).{index}',y,owned=False))
+          for index,(x,y)in enumerate(zip(a.fields,b.fields))]
+  else:pairs=mixed_tuple_fields(left,right)
+  shorter=str(not equal and isinstance(a,TupleSequenceType)).lower()
+  for exhausted,x,y in reversed(pairs):
    same=_builtin(emitter,ast.Eq(),x,y,node)
    result='('+same+')&&('+result+')'if equal else'if '+same+'{'+result+'}else{'+_builtin(emitter,ast.Lt(),x,y,node,display)+'}'
-  return '{'+result+'}'
+   if exhausted is not None:result='if '+exhausted+'{'+shorter+'}else{'+result+'}'
+  return result if equal else '{'+result+'}'
  elif (isinstance(a,ListType)and isinstance(b,ListType))or(isinstance(a,TupleSequenceType)and isinstance(b,TupleSequenceType)):
   first,second,read_a,read_b,x,y,outcome=(emitter.fresh()for _ in range(7))
   item_a=Expression(x+'.clone()',a.element);item_b=Expression(y+'.clone()',b.element)

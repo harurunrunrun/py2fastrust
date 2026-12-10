@@ -353,8 +353,9 @@ def try_statement(generator,node,environment):
             if type(keyword.value.value) is not str:raise _Unsupported
             if keyword.arg=="sep":sep=keyword.value.value
             else:end=keyword.value.value
+    from .native_stdout import append as write_stdout
     for index,value in enumerate(values):
-        if index:setup.append(f"native_output.push_str({_string(sep)});")
+        if index:setup.append(write_stdout(generator, node, _string(sep), literal=sep))
         code=tuple_repr(generator,value) if isinstance(value.kind,TupleType) else value.code
         if value.kind=="bool":code=f'if {code}{{"True"}}else{{"False"}}'
         if value.kind=='float':
@@ -362,18 +363,20 @@ def try_statement(generator,node,environment):
             code=f'native_float_text({code})'
         if value.kind=='none':code='"None"'
         if not isinstance(value.kind,TupleType) and value.kind not in {"int","bool","int_bool","str","float","none"}:raise _Unsupported
-        setup.append(f'write!(&mut native_output,"{{}}",{code}).unwrap();')
-    setup.append(f"native_output.push_str({_string(end)});")
+        if value.kind == 'str':setup.append(write_stdout(generator, node, f'&({code})'))
+        else:setup.append(f'write!(&mut native_output,"{{}}",{code}).unwrap();')
+    setup.append(write_stdout(generator, node, _string(end), literal=end))
     if flush:setup.append(generator.at("native_flush_output(&mut native_output)",node)+";")
     return "\n".join(setup),environment
 
-def membership(generator,left,right,operator,node):
-    if not isinstance(right.kind,TupleType)or not _scalar(left.kind)or not _scalar(right.kind):
+def membership(generator,left,right,operator,node,*,equal=None):
+    if not isinstance(right.kind,TupleType)or equal is None and (not _scalar(left.kind)or not _scalar(right.kind)):
         raise _Unsupported('fixed tuple membership requires identity-aware equality for these element types, which is not implemented',node=node,types=(('item',left.kind),('container',right.kind)),proof='fixed tuple element equality')
     fresh=getattr(generator,'fresh',None)or generator.temporary
     item,owner=fresh(),fresh()
     key=_Expression(item,left.kind,owned=False)
-    tests=[_equal(generator,_Expression(tuple_field(owner,i),kind,owned=False),key)for i,kind in enumerate(right.kind.fields)]
+    if equal is None:equal=lambda first,second:_equal(generator,first,second)
+    tests=[equal(_Expression(tuple_field(owner,i),kind,owned=False),key)for i,kind in enumerate(right.kind.fields)]
     found='||'.join('('+test+')'for test in tests)or'false'
     if isinstance(operator,ast.NotIn):found='!('+found+')'
     return '{let '+item+'=('+left.code+').clone();let '+owner+'=&('+right.code+');'+found+'}'
@@ -382,11 +385,18 @@ def membership(generator,left,right,operator,node):
 def comparison(generator,node,expressions):
     if len(node.ops)==1 and isinstance(node.ops[0],(ast.In,ast.NotIn)):
         return _Expression(membership(generator,*expressions,node.ops[0],node),'bool')
-    if any(type(operator) not in {ast.Eq,ast.NotEq,ast.Lt,ast.LtE,ast.Gt,ast.GtE} for operator in node.ops):
-        raise _Unsupported
+    from .native_fixed_tuple_identity import comparison as tuple_identity
     names=[generator.temporary() for _ in expressions];tail="true"
     for index in reversed(range(len(node.ops))):
         a,b=expressions[index:index+2]
-        comparison=tuple_compare(generator,_Expression(names[index],a.kind),_Expression(names[index+1],b.kind),node.ops[index],node)
+        operator=node.ops[index]
+        if isinstance(operator,(ast.Is,ast.IsNot)):
+            comparison=tuple_identity(generator,generator.source_unit,node,index,operator,a,b)
+            if comparison is None:
+                raise _Unsupported('identity of copied fixed tuples needs proved aliases or distinct runtime tuple literals',
+                                   node=node,proof='fixed tuple object provenance')
+        elif type(operator) in {ast.Eq,ast.NotEq,ast.Lt,ast.LtE,ast.Gt,ast.GtE}:
+            comparison=tuple_compare(generator,_Expression(names[index],a.kind),_Expression(names[index+1],b.kind),operator,node)
+        else:raise _Unsupported
         tail=f"{{let {names[index+1]}=&({b.code}); ({comparison})&&({tail})}}"
     return _Expression(f"{{let {names[0]}=&({expressions[0].code});{tail}}}","bool")

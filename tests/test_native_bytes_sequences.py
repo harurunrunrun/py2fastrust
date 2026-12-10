@@ -110,8 +110,7 @@ CASES = {'raw_octets_concat': ('print(b"a\\x00"+b"\\xff\\x85")\n', ('',)),
                           'print((int(b"9"*641+b"\\x85")).bit_length())\n',
                           ('',))}
 
-BOUNDARIES = {'bytes_identity_boundary': 'first=b"a"\nsecond=first\nprint(first is second)\n',
- 'custom_index_boundary': 'class Count:\n'
+BOUNDARIES = {'custom_index_boundary': 'class Count:\n'
                           ' def __index__(self):\n'
                           '  print("index")\n'
                           '  return 2\n'
@@ -119,6 +118,7 @@ BOUNDARIES = {'bytes_identity_boundary': 'first=b"a"\nsecond=first\nprint(first 
  'bytearray_finite_boundary': 'value=bytearray(b"a")if int(input())else b"a"\nprint(b"b"+value)\n'}
 
 CASES['finite_builtin_nonbuffers'] = ('value={1:2}if int(input())else {1}\nprint(b"x"+value)\n', ('0\n', '1\n'))
+CASES['bytes_alias_identity'] = ('first=b"a"\nsecond=first\nprint(first is second)\n', ('',))
 
 BOUNDARIES['finite_array_buffer_boundary'] = 'from array import array\nvalue=array("B",[255])if int(input())else b"a"\nprint(b"x"+value)\n'
 
@@ -143,8 +143,7 @@ class BytesSequenceProofTests(unittest.TestCase):
         self.assertEqual(Solver.computed('binary:Add', ('bytes', 'bytes')), 'bytes')
 
     def test_unrepresented_protocols_remain_positioned_boundaries(self):
-        fragments = {'bytes_identity_boundary': "'is'",
-                     'custom_index_boundary': '__index__',
+        fragments = {'custom_index_boundary': '__index__',
                      'bytearray_finite_boundary': 'bytearray',
                      'finite_array_buffer_boundary': 'buffer'}
         for name, source in BOUNDARIES.items():

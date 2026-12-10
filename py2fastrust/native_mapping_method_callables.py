@@ -3,7 +3,8 @@ import ast
 from dataclasses import dataclass
 from .native_types import alternatives,EMPTY
 
-METHODS=frozenset({'__getitem__','get','setdefault','popitem','update','pop'})
+NOARGS_METHODS=frozenset({'clear','copy'})
+METHODS=NOARGS_METHODS | {'__getitem__','get','setdefault','popitem','update','pop','move_to_end'}
 
 
 @dataclass(frozen=True)
@@ -13,7 +14,9 @@ class MappingMethod:
     _native_bound_mapping_method=True
     _native_stored_reference=True
     _native_reference_cloneable=True
-    _native_python_type_name='builtin_function_or_method'
+    @property
+    def _native_python_type_name(self):
+        return 'method' if self.name in {'copy','update'} and self.receiver.record.flavor=='Counter' else 'builtin_function_or_method'
     @property
     def _native_kind_tag(self):return 'mapping_method_'+str(self.receiver.index)+'_'+self.name
     @property
@@ -26,6 +29,7 @@ class MappingMethod:
 class Invocation:
     result:object
     error:str|None=None
+    ordered_truth_identity:object=None
 
 
 def is_method(kind):return isinstance(kind,MappingMethod)
@@ -33,13 +37,16 @@ def is_method(kind):return isinstance(kind,MappingMethod)
 
 def callable_kind(kind):
     from .native_aot_callables import function_kind
-    return function_kind(kind)or is_method(kind)or getattr(kind,'_native_builtin_type',False)
+    from .native_module_linking import ClassReferenceType
+    return (function_kind(kind)or is_method(kind)or getattr(kind,'_native_builtin_type',False)
+            or isinstance(kind,ClassReferenceType))
 
 
 def supported(kind,name):
     from .native_class_mappings import mapping_kind
     return(name in METHODS and mapping_kind(kind)and kind.record.category=='dict'
-           and(name!='update'or kind.record.flavor in {'dict','defaultdict'}))
+           and(name!='move_to_end'or kind.record.flavor=='OrderedDict')
+           and(name!='update'or kind.record.flavor in {'dict','defaultdict','Counter'}))
 
 
 def _literal_default(node):
@@ -54,7 +61,7 @@ def requires_frames(unit,analysis):
     for node in ast.walk(unit.tree):
         if not isinstance(node,ast.Attribute)or node.attr not in METHODS:continue
         parent=parents.get(id(node))
-        if (node.attr=='popitem'and isinstance(parent,ast.Call)and parent.func is node
+        if (node.attr in NOARGS_METHODS | {'popitem'} and isinstance(parent,ast.Call)and parent.func is node
                 and not parent.args and not parent.keywords):continue
         # d.get(k, <non-None literal>) has a direct ordinary lowering (the counting idiom).
         if (node.attr=='get'and isinstance(parent,ast.Call)and parent.func is node and len(parent.args)==2 and not parent.keywords
@@ -73,13 +80,13 @@ def acquire(model,plan,node,receiver):
     if not kinds or not all(supported(kind,node.attr)for kind in kinds):return None
     if node.attr=='popitem':
         from .native_mapping_popitem import require_origin
-        require_origin(model,node,kinds)
+        require_origin(model,node,tuple(kind for kind in kinds if kind.record.flavor!='OrderedDict'))
     if node.attr=='pop':
         from .native_mapping_pop import require_origin
         require_origin(model,node,kinds)
     if node.attr=='update':
         from .native_mapping_update import require_origin
-        require_origin(model,node,kinds)
+        require_origin(model,node,tuple(kind for kind in kinds if kind.record.flavor!='Counter'))
     registry=getattr(model,'mapping_method_types',None)
     if registry is None:
         registry=model.mapping_method_types=set()
@@ -106,7 +113,7 @@ def read(emitter,node,wanted):
     return Expression('{'+setup+project(receiver.kind,receiver.code,branch)+'}',wanted)
 
 
-def binding_error(kind,count,keywords):
+def binding_error(kind,count,keywords,*,direct=False):
     name=kind.name;record=kind.receiver.record
     if name=='popitem':
         from .native_mapping_popitem import binding_error as popitem_error
@@ -118,7 +125,14 @@ def binding_error(kind,count,keywords):
         from .native_mapping_update import binding_error as update_error
         return update_error(count)
     owner='Counter'if record.flavor=='Counter'else'defaultdict'if record.flavor=='defaultdict'else'dict'
+    # A direct inherited clear uses dict's descriptor. Bound builtins use the receiver type.
+    if direct and name=='clear':owner='dict'
+    if name=='copy' and owner=='Counter':
+        from .native_class_counters import _binding_error as counter_binding_error
+        return counter_binding_error(name,count,[key for key,_ in keywords]) if count or keywords else None
     if keywords:return f'TypeError: {owner}.{name}() takes no keyword arguments'
+    if name in NOARGS_METHODS:
+        return f'TypeError: {owner}.{name}() takes no arguments ({count} given)' if count else None
     if name=='__getitem__':return None if count==1 else f'TypeError: {owner}.__getitem__() takes exactly one argument ({count} given)'
     if count<1:return f'TypeError: {name} expected at least 1 argument, got {count}'
     if count>2:return f'TypeError: {name} expected at most 2 arguments, got {count}'
@@ -127,10 +141,26 @@ def binding_error(kind,count,keywords):
 
 def analyze_call(model,plan,node,kind,positional,keywords,environment,*,identity=None):
     from .native_classes import Cell
+    if kind.name in {'clear','pop','popitem'}:
+        from .native_function_defaults import check_removal
+        check_removal(node,(kind.receiver,))
+    if kind.receiver.record.flavor=='OrderedDict'and kind.name in {'move_to_end','popitem'}:
+        from .native_ordered_dict import analyze_values
+        return analyze_values(model,plan,node,kind.name,(kind.receiver,),positional,keywords,environment,
+                              identity=('bound_ordered_dict',identity,kind))
     if kind.name=='pop':
         from .native_mapping_pop import analyze_values
         return analyze_values(model,plan,node,Cell(kind.receiver),positional,keywords,identity=('captured_pop',identity,kind))
     if kind.name=='update':
+        if kind.receiver.record.flavor=='Counter':
+            if not hasattr(model,'mapping_method_calls'):model.mapping_method_calls={}
+            model.mapping_method_calls.setdefault((plan.index,id(node)),set()).add(kind)
+            counters=model.mappings.counters
+            mutation=counters.analyze_mutation(
+                plan,node,Cell(kind.receiver),kind.name,positional,keywords,environment,
+                identity=('captured_counter_update',identity,kind))
+            counters.bound_mutations[(plan.index,id(node),identity,kind)]=mutation.site
+            return mutation
         from .native_mapping_update import analyze_values
         return analyze_values(model,plan,node,Cell(kind.receiver),positional,keywords,environment,identity=('captured_update',identity,kind))
     error=binding_error(kind,len(positional),keywords)
@@ -142,6 +172,11 @@ def analyze_call(model,plan,node,kind,positional,keywords,environment,*,identity
     if calls is None:calls=model.mapping_method_calls={}
     calls.setdefault((plan.index,id(node)),set()).add(kind)
     record=kind.receiver.record
+    if kind.name=='clear':
+        model.contribute(result,Cell('none'),node)
+        return Invocation(result)
+    if kind.name=='copy':
+        return Invocation(model.mappings.analyze_copy(plan,node,Cell(kind.receiver),identity=('captured_copy',identity)))
     if kind.name=='popitem':
         value=Cell('tuple',(record.key,record.value))
         if not model.namespace.contribute(result,value,node,force=True):model.contribute(result,value,node)
@@ -161,15 +196,30 @@ def emit_call(emitter,node,kind,record,callee,positional,keywords,wanted):
     from .native import _string
     if record.error:return _error(emitter,node,wanted,_string(record.error)+'.to_owned()')
     owner=Expression('('+callee+').receiver.clone()',kind.receiver)
+    if kind.receiver.record.flavor=='OrderedDict'and kind.name in {'move_to_end','popitem'}:
+        from .native_ordered_dict import emit_values
+        setup,owner=emitter.capture(owner)
+        result=emit_values(emitter,node,kind.name,owner,positional,keywords,wanted,identity=record.ordered_truth_identity)
+        return Expression('{'+setup+result.code+'}',wanted)
     if kind.name=='pop':
         from .native_mapping_pop import emit_values
         return emit_values(emitter,node,record,owner,positional,keywords,wanted)
     if kind.name=='update':
+        if kind.receiver.record.flavor=='Counter':
+            setup,owner=emitter.capture(owner)
+            code=emitter.model.mappings.counters._emit_method(emitter,node,record.site,owner,positional,keywords,'none')
+            return Expression('{'+setup+emitter.coerce(Expression(code,'none'),wanted,node)+'}',wanted)
         from .native_mapping_update import emit_values
         return emit_values(emitter,node,record,owner,positional,keywords,wanted)
     if kind.name=='popitem':
         from .native_mapping_popitem import remove
         return remove(emitter,node,owner,wanted)
+    if kind.name=='clear':
+        cleared=emitter.model.mappings.emit_clear(owner)
+        return Expression(emitter.coerce(cleared,wanted,node),wanted)
+    if kind.name=='copy':
+        copied=emitter.model.mappings.emit_copy(emitter,node,owner,shape(record.result))
+        return Expression(emitter.coerce(copied,wanted,node),wanted)
     key=positional[0]
     if kind.name=='__getitem__':return emitter.model.mappings.emit_get(emitter,node,owner,key,wanted)
     default=positional[1]if len(positional)==2 else Expression('()','none')

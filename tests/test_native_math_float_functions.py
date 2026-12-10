@@ -18,11 +18,6 @@ class MathFloatFunctionSelection(unittest.TestCase):
                     result = transpile(source, TranspileOptions(integer=integer, license='none', arithmetic='python'))
                     self.assertTrue(result.success, result.diagnostics)
 
-    def test_cbrt_stays_unsupported(self):
-        result = transpile('import math\nprint(math.cbrt(27))\n', TranspileOptions(license='none'))
-        self.assertFalse(result.success)
-
-
 @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
 class MathFloatFunctionExecution(unittest.TestCase):
     compare = execution.NativeMappingMutationTests.compare

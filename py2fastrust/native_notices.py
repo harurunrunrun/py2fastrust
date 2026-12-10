@@ -53,11 +53,29 @@ def retain_native_notices(source: str) -> str:
             "// Modifications: Rust f64 arithmetic and Result-based error reporting.\n"
         )
         notices.append(attribution + licenses["PYTHON_LICENSE.txt"])
+    if 'class_float_fromhex' in functions:
+        notices.append(
+            '// CPython-derived float.fromhex rounding: Objects/floatobject.c, Python 3.14.4.\n'
+            '// Copyright Python Software Foundation; PSF License Version 2.\n'
+            '// Modifications: typed Rust byte scanning, integer rounding and binary64 bit assembly.\n'+
+            (''if notices else licenses['PYTHON_LICENSE.txt']))
+    if functions.intersection({'math_fsum_finish', 'math_nextafter', 'math_remainder'}):
+        notices.append(
+            '// CPython-derived floating-point math: Modules/mathmodule.c, Python 3.14.\n'
+            '// Copyright Python Software Foundation; PSF License Version 2.\n'
+            '// Modifications: typed Rust partial sums, IEEE 754 steps and remainders, and checked calls.\n'+
+            (''if notices else licenses['PYTHON_LICENSE.txt']))
     if functions.intersection({'native_cmp_sort_indices','native_cmp_sort_indices_async'}):
         notices.append(
             '// CPython-derived stable sorting: Objects/listobject.c, Python 3.14.4.\n'
             '// Copyright Python Software Foundation; PSF License Version 2.\n'
             '// Modifications: typed Rust index permutations and fallible synchronous/asynchronous callbacks.\n'+
+            (''if notices else licenses['PYTHON_LICENSE.txt']))
+    if 'native_heapify_cpython' in functions:
+        notices.append(
+            '// CPython-derived heap cache traversal: Modules/_heapqmodule.c, Python 3.14.4.\n'
+            '// Copyright Python Software Foundation; PSF License Version 2.\n'
+            '// Modifications: traversal over a typed Rust Vec and comparator.\n'+
             (''if notices else licenses['PYTHON_LICENSE.txt']))
     if any(name.startswith('native_fallible_heap')for name in functions):
         notices.append(

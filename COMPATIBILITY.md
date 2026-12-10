@@ -4,8 +4,12 @@
 or- and sequence patterns with guards; a capture made before a failing guard
 stays bound. A sequence pattern matches lists and tuples (never `str` or
 `bytes`), checks the length, then its subpatterns, and a star capture binds a
-new list. Sequence patterns on values of union type, mapping, class and
-capturing or-patterns remain positioned diagnostics.
+new list. Or-patterns stage shared captures until the complete pattern
+succeeds. Native dictionaries support literal-key mapping patterns, and
+source instances support class patterns over their data fields, including
+positional patterns with a fixed literal `__match_args__`. Mapping remainders,
+dynamic mapping keys, and class patterns that need descriptor extraction
+receive positioned diagnostics.
 
 `sum()` over int, bool and float items follows CPython 3.14.4: integers
 accumulate exactly until the first float, after which a Neumaier compensated
@@ -27,22 +31,37 @@ messages. Integer precision is a minimum digit count, as in CPython.
 Mapping keys and `*` widths remain positioned diagnostics.
 
 Programs with assignment expressions (`:=`) use the framed path, which binds
-them in the enclosing scope, including from comprehensions.
+them in the enclosing scope, including from comprehensions. Retained generator
+expressions with multiple clauses use the same binding cells and evaluate
+assignment expressions as their filters and results are reached.
 
 `zip(*iterables)` with a runtime number of arguments takes `iter()` of each
-argument when called and yields variable-length tuples until one iterator is
-exhausted; expanded calls may also be comprehension sources.
+argument when called and yields variable-length tuples. It accepts `strict`
+and reports unequal lengths using the same ordered source pulls as direct
+`zip` calls. Expanded calls may also be comprehension sources.
 
 `itertools.groupby` follows CPython's groupby/grouper
 state: advancing the outer iterator skips the rest of the current group and an
 older grouper yields nothing.
-The key function, when not None, is called once per pulled element.
+The key function, when not None, is called once per pulled element. Source
+keys use identity-first equality, including a reached `__eq__` and the truth
+protocol of its result. The cursor releases its state borrow before either
+callback.
 
 `for` loops and comprehensions over `sys.stdin` or `sys.stdin.buffer` yield
 successive `readline()` results, text or bytes with their newlines, until end
 of file, through the same buffer as `input()`.
 `sys.stdin.readlines()` and `sys.stdin.buffer.readlines()` collect those
 remaining lines into a list; a size hint is a positioned diagnostic.
+`sys.stdin.buffer.read1()` and `peek()` use shared read-ahead; `readinto()`
+mutates a writable `bytearray` or its contiguous writable `memoryview`.
+These calls preserve unread bytes for subsequent text and binary reads.
+Unix pipe and regular-file behavior is covered by differential tests.
+
+`sys.stdout.buffer.write()` and `flush()` use a byte buffer beneath pending
+text. Binary flush keeps the text pending until its ordinary flush or shutdown.
+Raw descriptor writes and atexit cleanup retain their order on Unix. Only
+closed builtin bytes and bytearray exporters are supported for binary writes.
 
 `math.prod(iterable, start=1)` multiplies integer and boolean values exactly in
 the selected integer mode and returns `start` for an empty iterable; float
@@ -56,18 +75,25 @@ ordinary programs for the configured string profile.
 
 `str.ljust`, `rjust`, `center` and `zfill` pad as CPython does (code points in
 Unicode mode, bytes in the ASCII profile), and `removeprefix`/`removesuffix`
-drop one matching affix. `swapcase`, `capitalize` and `title` follow ASCII case
+drop one matching affix. Invalid builtin width, fill and affix values raise
+CPython's `TypeError` after argument evaluation, with width checked before
+fill. `swapcase`, `capitalize` and `title` follow ASCII case
 rules in the default profile and remain positioned diagnostics in Unicode mode.
 
 `itertools.zip_longest` with a fixed number of iterables follows CPython's
 pull order: an exhausted iterator is never pulled again and yields `fillvalue`.
 Starred argument lists remain positioned diagnostics.
 
+Builtin `input()` sends pending stdout before reading, including when stdin
+is a regular file. Empty output buffers require no write.
+
 `open(0)` is a text file over standard input with universal newlines (`\r\n`
 and `\r` read as `\n`), supporting `read()`, `readline()`, `readlines()` and line
-iteration. Because CPython gives it a separate buffer, it is admitted only as a
+iteration. A CR-terminated line is available as soon as it can be
+distinguished from CRLF, including with an open writer. Because CPython gives it a separate buffer, it is admitted only as a
 single `open(0)` evaluated once in a program that does not also use `input()`
-or `sys.stdin`; other `open()` calls remain positioned diagnostics.
+or `sys.stdin`. The check follows canonical reader aliases and raw descriptor
+reads. Other `open()` calls remain positioned diagnostics.
 
 `sys.maxsize` is `2**63 - 1`, the 64-bit target's `Py_ssize_t` maximum.
 
@@ -90,6 +116,17 @@ with `==`, respecting the search bounds and reporting the original index.
 Reading a global name that no statement binds and that is not a builtin raises
 CPython's `NameError` (with its traceback) when the read executes.
 
+Copying builtin list backing storage reserves the replacement vector
+fallibly. `deepcopy` reads the original list without keeping a second full
+temporary buffer, and equality of element references still follows the
+copy memo. An unsuccessful backing allocation raises `MemoryError`.
+
+Plain shared source instances can be copied with their original class and
+field presence, without invoking their initializer. A shallow copy shares
+the field values. Deep copy supports builtin field values and preserves
+shared lists through the same memo across fields. Custom reconstruction,
+collected instances and other specialized layouts retain positioned diagnostics.
+
 `copy.copy` and `copy.deepcopy` handle builtin lists, tuples and immutable
 scalars. Deep copies keep CPython's identity memo, so a list reached twice stays
 shared in the copy. Shallow copies of forward list iterators share the list with
@@ -97,9 +134,11 @@ an independent position. Shallow `zip` copies share their input cursors and
 preserve the strict flag.
 
 `@dataclass` classes are ordinary native instances whose `__init__`, `__eq__`
-and `__repr__` follow the decorator's generated methods; `__hash__` is None, so
-instances are never hashed by identity. A `field(default_factory=list)` builds
-a new list for each instance.
+and `__repr__` follow the decorator's generated methods. Mutable dataclasses
+have `__hash__ = None`; dictionary subscript assignment reports `TypeError`
+after evaluating the value and key. Hashing frozen dataclasses requires the
+generated field hash and produces a positioned diagnostic. A
+`field(default_factory=list)` builds a new list for each instance.
 
 When floats are tracked as objects (for example NaN keys in a heap), a float
 power whose result is proved real, `pow(x, y)` with such a proof, and
@@ -132,13 +171,21 @@ CPython's `TypeError` after the value, receiver and index are evaluated.
 An `...` expression statement is a placeholder with no effect, in functions,
 class bodies and module code; using the `Ellipsis` value is a positioned diagnostic.
 
-`chr()` converts integer code points, reporting CPython 3.14's `ValueError`
-for every value outside `range(0x110000)`; a lone surrogate code point is a
-runtime `NotImplementedError` because native text cannot hold it.
+`chr()` converts integer code points and reports CPython 3.14's `ValueError`
+for values outside `range(0x110000)`. Canonical `ascii(chr(value))` escapes
+all valid code points, including lone surrogates, before constructing native
+text. A standalone `chr()` producing a lone surrogate raises
+`NotImplementedError` because native text stores Unicode scalar values.
 
 `round()` of a float follows `float.__round__`: ties to even, an int result
 without `ndigits`, correctly rounded decimal digits for positive and negative
-`ndigits`, and its `NDIGITS_MAX`/`NDIGITS_MIN` bounds.
+`ndigits`, and its `NDIGITS_MAX`/`NDIGITS_MIN` bounds. A finite value whose
+rounded result overflows binary64 raises `OverflowError`.
+
+Canonical `int.__round__`, `float.__round__`, and their bound methods use
+the existing ties-to-even kernels. The methods can be retained and invoked
+later. Receiver checks precede signature checks. Supported source
+`__index__` methods run only after binding succeeds.
 
 `min()`/`max()` whose candidates mix int and float values, such as distances
 initialised with `float("inf")`, use the framed extrema adapter that returns
@@ -155,17 +202,23 @@ compare two builtin sets by size and subset. The named methods `union`,
 algorithms. Other operand types and several method arguments remain positioned
 diagnostics.
 
-`functools.cache` and `functools.lru_cache(maxsize=None)` decorate module
-functions that are defined once at top level and only called directly with
-every parameter passed positionally. Each call looks up the exact argument
-tuple before entering the function frame, so a hit uses no recursion depth;
-results are stored only after normal completion. Keys are int, bool, str,
-`None` or tuples of them, and results are immutable scalars or tuples
-(runtime-length tuples keep their identity on hits). The function may live in
-an imported source module. `cache_clear()` and direct `cache_info()` field
-reads (`hits`, `misses`, `maxsize`, `currsize`) are lowered. Other decorators,
-bounded LRU caches, other wrapper-object uses (a `CacheInfo` value, passing the
-function) and float or mixed int/bool keys remain positioned diagnostics.
+`functools.partial` retains a typed callable and immutable arguments. It
+uses the captured positional prefix and the call-time keyword overrides
+when binding the target signature. Nested partial flattening, mutable
+capture payloads and wrapper attribute mutation remain diagnostics.
+
+`functools.cache` and `functools.lru_cache` decorate module functions
+defined once at top level and called directly with all parameters passed
+positionally. A cache hit skips the function frame. Only successful results
+are stored. Keys are int, bool, str, `None`, or tuples of them. Results are
+immutable scalars or tuples, and runtime-length tuples retain their identity
+on hits. The function may live in an imported source module.
+`lru_cache` accepts a constant integer or `None` for `maxsize`, including the
+default 128, and `typed=False`. A positive size uses average constant-time
+lookup and recency updates. Zero disables storage. `cache_clear()` and
+direct reads of `cache_info()` fields are supported. Dynamic capacity,
+`typed=True`, wrapper-object introspection, and unsupported key or result
+layouts remain positioned diagnostics.
 
 `sys.setrecursionlimit` with a closed integer constant from 1000 to
 `2**31-1`, such as `10**6` or `1 << 25`, keeps a program without recursive
@@ -178,19 +231,25 @@ operations such as `int`, indexing, `input` at end of file and recursion
 limits. `return`, `break` and `continue` leave protected regions after
 `finally` runs; an error raised by a handler or `finally` keeps the handled
 error as its context. Exit requests are not caught by `except Exception`.
-`except ... as name` binds the caught error's `str()` text when the name is
-used only inside its handler (sibling handlers may reuse the name), as a `print()` argument, `str(name)` or a plain
-f-string field. Other uses of the caught object, catch-all
-handlers in programs that call `exit()`, `except*`, suspension inside `try`
+`except ... as name` supports `print(name)`, `str(name)`, and plain f-string
+fields inside the handler. Typed exception payloads also support `name.args`
+and retained exceptions support `name.__suppress_context__`. Other uses of
+the caught object, including metadata reads in escaping scopes, catch-all
+handlers in programs that call `exit()`, suspension inside `try`
 and control transfer out of `finally` remain positioned diagnostics.
 
-A module-level exception class in the main module whose body is only `pass`,
-`...` or a docstring, and whose single base is `Exception`, `LookupError`,
-`IndexError`, `ValueError`, `TypeError`, `RuntimeError` or another such class,
-is a native exception class: raising, `except` clauses (including builtin
-handlers that cover it), `isinstance`, `str`, `repr`, class display and the
-traceback line follow CPython. Exception subclasses with their own methods or
-attributes, other bases, and rebound class names remain positioned diagnostics.
+Explicit `KeyError` construction uses `repr` for a single argument. Native
+`OSError` supports the Linux errno-based subtype, filename formatting and
+normalized `args`. Explicit `UnicodeDecodeError` on bytes preserves the
+encoding, byte object, positions and reason for typed handlers. Mutable
+exports and non-Linux errno mappings need additional adapters.
+
+Module-level source exception classes in the main module can derive from
+supported native exception classes. An ordinary `__init__` can populate
+plain typed fields, and caught handlers read those same fields. The
+initializer runs with its original argument binding and may be inherited.
+Custom exception methods, escaped initializer receivers, nonliteral
+defaults, other bases, and rebound class names remain positioned diagnostics.
 
 Ordinary typed lists support `in` / `not in` for integer, boolean, text,
 bytes, tuple and `None` elements after evaluating the item and then the list.
@@ -246,6 +305,10 @@ native structured Rust. Iterator sources retained by suspended loops participate
 in ownership validation. Generator exhaustion and PEP 479 exception chaining
 retain their separate behavior.
 
+Source generators retain shared `bytearray` and `array.array` storage across
+suspension. Indexing and retained forward or reverse buffer iterators see
+mutations to the original object.
+
 Typed source-generator frames can own their real local and enclosing lexical
 environments. Captured parameter cells are initialized at generator creation;
 the body and nonlocal mutations still run only on pulls. Every resume restores
@@ -255,10 +318,20 @@ Captured locals use those cells alone rather than duplicate frame slots.
 Iterator-to-environment ownership edges participate in the existing cycle
 checks. Callable/iterator payloads, unsafe object ownership and genuine closure
 cycles remain explicit boundaries.
+A class-field path from the retained instance to a collected cycle still needs
+a suspended collector-root adapter. Independent classes do not affect this proof.
 
-`send`/`throw`/`close`, expression yields, `yield from`, non-`None` return values,
-cleanup/exception statements, opaque retained payloads and
-recursive resume regions still produce specific source-positioned diagnostics.
+Statement-yield source generators accept direct `send(None)`, `close()`,
+and `throw(exception)` with a supported exception instance. Statement
+`yield from` can retain a live builtin list cursor. Its factory still creates
+a generator when all yields are unreachable. The cursor representation uses
+the generator’s qualified name and identity. Expression yields,
+other delegated inputs, unsupported terminal return types, nested exception
+regions, and cleanup bodies that suspend or transfer loop or function control,
+opaque retained payloads and recursive resume regions retain positioned
+diagnostics. An ordinary `try/finally` preserves one pending nonsuspending
+cleanup and runs it during normal resume, exception propagation, `close()`
+or `throw()`. Explicit exception raises close the frame.
 Ordinary call-depth elimination is withheld for reached suspended source frames
 until its lifetime proof covers suspension. Unreachable generator declarations
 do not disable that optimization for ordinary reached functions.
@@ -271,6 +344,13 @@ handles across suspension when their ownership graph is safe; borrowed/GC
 captures and ownership cycles remain guarded. Manual `__next__` protocols,
 alternate `__iter__` descriptors and unresolved/noniterator results remain
 explicit diagnostics. Other class protocols retain their separate boundaries.
+
+When a source class supplies `__getitem__` and has no `__iter__`, forward
+iteration calls its original method with successive nonnegative indices.
+`IndexError` and `StopIteration` exhaust the shared cursor and release its
+source. Other errors propagate and the next pull retries the same index.
+Unpacking shares this cursor and preserves the starred remainder length-hint
+callback after the fixed prefix.
 
 Ordinary source `__len__` methods serve `len()`, truth fallback, conditions and
 boolean operators; `__bool__` takes precedence and must return an actual bool.
@@ -301,18 +381,42 @@ cells and repeated/local class definitions retain explicit implementation
 boundaries.
 
 Single inheritance between module-level source classes is native when a class
-names one base class defined earlier in the same module and that name is never
-rebound. Attribute lookup follows the static MRO: an inherited method is the
-base's function object called with the subclass receiver, an inherited class
+names one base class defined earlier in the same module or imports one stable
+class declaration directly from a linked source module. Attribute lookup
+follows the static MRO: an inherited method is the base's function object
+called with the subclass receiver, an inherited class
 attribute is the base's namespace slot, and special data names stay per class.
 Zero-argument `super()` in plain methods binds the next class's method to the
 receiver (`super().__init__()` without arguments reaches `object`).
+A classmethod can call an inherited classmethod through `super()` with
+the actual class as `cls`. The base function reads the globals of its
+defining module.
+Immediate calls bind keyword-only arguments and expand supported positional
+iterables or literal keyword dictionaries.
 `isinstance` and its branch narrowing match subclass instances. Literal
 `__slots__` accumulate along the static hierarchy. An ancestor with an instance
-dictionary lets its descendants store additional fields. Duplicate, shadowed
-or class-side slot descriptors, writes or deletes of inherited class attributes through a
-subclass, `super()` in nested scopes or static/class methods, and multiple,
-imported or dynamically selected bases remain positioned conversion errors.
+dictionary lets its descendants store additional fields. Direct assignment to
+a missing attribute on a fully slotted instance raises the ordinary
+`AttributeError` after evaluating the assigned value and receiver. Duplicate, shadowed
+or class-side slot descriptors, writes that replace an inherited method through a
+subclass, `super()` in nested scopes or static methods, and multiple or
+dynamically selected bases remain positioned conversion errors.
+
+The first live MRO slot determines descriptor binding. A subclass's own
+ordinary class value hides a base property. Annotation-only declarations do
+not publish a class value. Deleting a subclass's own data slot exposes the
+next live class attribute for class and instance reads. A property reached
+after deletion takes precedence over an existing instance field. Dynamic
+fallback to inherited methods and non-property descriptors remains positioned.
+Assigning inherited ordinary class data through a subclass preserves the base
+value and creates a subclass slot. Descendants see the nearest live slot,
+while deleting through a subclass without its own value raises
+`AttributeError`.
+
+Canonical `vars(instance)` retains the ordinary source instance for live
+lookup by a literal field name. Absent and deleted fields raise `KeyError`,
+and fully slotted instances raise `TypeError`. General namespace mutation
+and iteration retain positioned diagnostics.
 
 `__name__`, `__qualname__` and `__module__` of a source class, read through the
 class or through `type(instance)`, are constants of its class statement unless
@@ -326,14 +430,17 @@ them, and reading them through bound methods, remain positioned diagnostics.
 
 
 Local `is None` / `is not None` predicates refine the actual official binding
-within each `if` branch. Direct local truth guards exclude `None` only from
+within statements and conditional expressions. A proved reachable arm
+still evaluates the original test for side effects. Direct local truth guards exclude `None` only from
 the true branch; empty containers remain possible on the false branch. Normal
 reassignment retires the older point fact, mutable values keep their aliases,
 and captured locals with descendant writers retain conservative storage.
 Missing local bindings remain distinct from actual `None`. Newly specialized
 bodies reach a fair fixed point before still-empty list storage is finalized
 with an uninhabited element kind. Range truth compares its immutable endpoints
-and step sign, including ranges whose length cannot fit a machine index.
+and step sign, including ranges whose length cannot fit a machine index. Native
+indexing is constant time, handles negative and boolean indices, and checks
+against the full logical length.
 
 Attribute loads and calls preserve an original receiver with no normal result:
 lookup and argument expressions are never reached after that receiver fails.
@@ -357,9 +464,9 @@ remaining-size hints handle actual forward/reverse range cursors without
 calling the original source object's `__len__`.
 
 Augmented slice references capture the original receiver and bounds once;
-proved list addition and integral repetition are supported. General iterable
-`__iadd__`, custom bound `__index__` and escaping generator expressions retain
-specific diagnostics. Finite builtin list index alternatives preserve
+addition accepts the usual typed list-extension inputs, including tuples and
+ranges. Integral repetition is supported. Custom bound `__index__` and
+escaping generator expressions retain specific diagnostics. Finite builtin list index alternatives preserve
 runtime type errors; fused augmented stores require an integral index, and an
 uninhabited target read stops before RHS evaluation.
 
@@ -456,9 +563,11 @@ chained-comparison short circuits and `not in` negation preserve Python order.
 Builtin return values use their normal truth conversion; source-instance
 results call the original `__bool__` or `__len__`, preserving callback effects
 and strict return checks. The same truth callbacks serve rich-sort comparisons.
-Python 3.14 `NotImplemented` truth conversion raises `TypeError`. Unsupported
-descriptors, replaced slots and iterator/sequence membership fallback remain
-specific diagnostics.
+Python 3.14 `NotImplemented` truth conversion raises `TypeError`. When
+`__contains__` is absent, a typed source `__iter__` or `__getitem__` cursor
+yields one item at a time. Identity is checked before item-to-needle equality
+and iteration ends at the first match. Unsupported descriptors and replaced slots retain
+positioned diagnostics.
 
 
 Source indexed reads, stores and augmented assignments call ordinary original
@@ -485,19 +594,28 @@ receiver/key evaluation order and shared mapping identity. Queries use the
 existing builtin key hash/equality layouts; deleting a missing ordinary key
 raises `KeyError`, while Counter deletion retains its missing-key behavior.
 Default factories are not invoked. Live iterators observe the mapping mutation.
-Custom/floating key protocols and mixed nonmapping receivers retain specific
-diagnostics.
+Finite alternatives with dictionary, list, array and bytearray receivers
+dispatch through the selected storage. Custom and floating key protocols
+retain specific diagnostics.
 
 
-Canonical `array.array` with a literal numeric typecode uses target C-width
+Canonical `array.array` with a literal typecode or a private lexical binding
+whose stores all assign the same text uses target C-width
 `Vec<T>` storage behind a shared handle. Numeric construction, raw native-endian
-bytes, indexed reads/stores, forward/reverse cursors, slice reads, repetition,
+bytes, indexed reads/stores, forward/reverse cursors, slice reads and writes,
+repetition,
 concatenation and the implemented mutation/conversion methods retain sharing
 and checked conversions. Supported codes are `bBhHiIlLqQfd` and `w` (Py_UCS4
 storage read as one-character strings, with str initializers, `tounicode`,
 `fromunicode` and the `chr()`/UTF-32 errors of invalid code points); the
-deprecated `u`, varying typecodes, slice writes/deletion, buffer exports and
+deprecated `u`, varying typecodes, buffer exports and
 unlisted object conversion protocols remain specific diagnostics.
+An array's bound `__getitem__` retains the original buffer and accepts builtin
+integral indices, including as a typed callback such as a `min` key.
+Array slice assignment accepts an array with the same typecode. Contiguous
+slices may grow or shrink. Extended slices accept a replacement of the
+same length or an empty array to delete the selection. Writes preserve
+receiver aliases, including self-assignment.
 
 Known failing builtin subscripts have no normal result in native flow analysis.
 Eager tuple construction and ordinary assignment retain the original evaluated
@@ -505,6 +623,9 @@ prefix and error, then omit unreachable stores/statements. Point facts are
 recomputed when inputs widen; Python `None` remains a real value. This does not
 resolve every recursive or temporally changing container type constraint.
 
+
+`bytes.maketrans` and `bytearray.maketrans` build 256-byte tables from `bytes` or
+`bytearray` inputs. Other buffer exporters remain positioned diagnostics.
 
 Canonical `bytearray` values use a distinct shared `Vec<u8>` carrier. Empty,
 integer-count, bytes/bytearray-copy and admitted integral-iterable constructors,
@@ -524,8 +645,11 @@ operations or ordered Python type errors. Bytes/bytearray concatenation keeps
 the existing mutable-buffer snapshot and result-kind rules. Observing immutable
 bytes identity and finite bytearray buffer-operand dispatch remain positioned
 diagnostics rather than inferred object identities or invented type errors.
-Encoding overloads, custom indices, external buffer exports, slice augmented
-assignment/deletion, generic iterable extend and generator-expression collectors
+Bytearray slices support `+=` with supported buffers and `*=` with integers.
+The original target and bounds are captured once, and writeback normalizes
+the bounds against the buffer length after RHS effects.
+Encoding overloads, custom indices, external buffer exports, slice deletion,
+generic iterable extend and generator-expression collectors
 remain explicit diagnostics. Source generator-function iterables use the
 existing typed cursor.
 
@@ -547,7 +671,8 @@ leaves. Complex `abs` returns a real norm, preserves infinity/NaN rules and
 raises on finite-input norm overflow. Demanded float identity wraps that actual
 real result; the embedded complex components remain raw binary64 values.
 `complex()` with up to two int/bool/float arguments (or one complex), and the
-`real`, `imag` and `conjugate()` members, are lowered. Equality/identity,
+`real`, `imag`, `conjugate()` and `__abs__()` members, are lowered.
+Explicit magnitude uses the same typed operation as builtin `abs()`. Equality/identity,
 other complex arithmetic and nonempty numeric formatting remain explicit
 boundaries.
 Mixed real/complex addition and subtraction retain the imaginary zero's sign,
@@ -568,13 +693,15 @@ Canonical `from math import *` publishes all 62 Python 3.14.4 public names:
 Imports preserve source overwrites, saved aliases, repeated imports and module
 member replacement. Constants are initialized once in the cached module;
 identity-aware NaN allocation is checked in its fallible import lifecycle.
+Direct `from math import pow` binds the math callable over the builtin
+at that source position, so calls after the import return a float.
 Unused exports do not demand numerical operation kernels. Callable inventory
 does not imply every operation is implemented: an unsupported invocation names
 the actual API, such as `math.sin` or `math.pow`, in its positioned diagnostic.
 Complete namespace observers and dynamic export changes remain diagnostics.
-Existing identity-aware float producer boundaries also apply; for example,
-combining a source re-export's `math.sqrt` with NaN identity observation still
-requires an unimplemented numeric producer adapter.
+Supported math functions read the numeric value of captured floats and retain
+the identity of each float result when containers require it. This also
+applies to math functions reached through source re-exports.
 
 Immediate builtin list `append` supports finite receivers with different list
 element layouts. Every selected list retains its original shared handle and
@@ -629,8 +756,11 @@ default formatting observes the captured object's state after those expressions.
 Debug fields, nested f-strings, canonical `format`/`repr`/`ascii` aliases,
 integer/boolean/string/binary64 formatting, and supported container display work
 in all integer modes. Nonempty specs for containers raise `TypeError`.
-Source-defined `__format__`, `__str__`, and `__repr__` methods, complex formatting,
-dynamic string templates and `str.format_map` with a nonliteral template remain positioned diagnostics. Unicode format
+Ordinary source `__format__` methods receive the captured receiver and final
+string specification through f-strings, `format()`, and literal `str.format`
+and `str.format_map` templates. Implicit formatting checks that the result
+is a string. Nonempty complex format specifications and dynamic string
+templates remain positioned diagnostics. Unicode format
 widths and fills follow the selected string mode; Unicode data is included and
 attributed only when its helpers remain reachable.
 
@@ -639,9 +769,8 @@ bytes of length one; invalid lengths raise the corresponding Python `TypeError`.
 `bin`, `oct`, and `hex` accept integral and boolean values in every integer mode,
 with Python signs and prefixes. Saved aliases, callbacks and class fields use
 the same captured-call contract. These operations need no Unicode data tables.
-Custom integer-index protocols, unpaired surrogate string storage, and `chr`
-remain unfinished. Fixed-width input normalization still follows the chosen
-integer mode.
+Custom integer-index protocols and unpaired surrogate string storage remain
+unfinished. Fixed-width input normalization follows the chosen integer mode.
 
 Explicit-base `int(text, base)` and `int(text, base=...)` calls have direct
 lowering for builtin strings, bytes and bytearray, including saved aliases, class fields
@@ -1053,23 +1182,39 @@ identity; `isinstance(counter, Counter)` and `isinstance(counter, dict)` use the
 registered class metadata. User modules named `collections` retain their own
 exports and are never replaced by this adapter.
 
+Native `collections.OrderedDict` uses shared linked slots for average constant
+time `move_to_end` and `popitem(last=...)`, including retained methods. Typed
+mappings and pair iterables are accepted. OrderedDict views, live
+order-changing iteration, and comparison between two OrderedDicts remain
+positioned native diagnostics.
+
 Counter constructors accept typed iterables, dictionaries, other Counters,
-`None`, and compatible named counts. Missing indexing returns zero without
-inserting a key; `get` keeps its ordinary dictionary default behavior. Copy,
+`None`, and compatible named counts. Extra positional arguments raise the
+constructor's `TypeError` after evaluating the supplied arguments. Missing
+indexing returns zero without inserting a key; `get` keeps its ordinary
+dictionary default behavior. Copy,
 mutation, class fields and returned aliases retain the same count/key storage
 rules. `update` and `subtract` accept supported iterable/mapping/optional sources
-and keywords. Counts must be builtin integers or booleans. Integral/boolean
-key equivalence retains the original key, including during updates.
+and keywords. Counts can be builtin integers, booleans, or floats. A missing
+count remains the integer zero, and updates preserve the numeric type of the
+result. Integral/boolean key equivalence retains the original key, including
+during updates.
 
 `most_common` preserves insertion-order ties. A requested finite positive limit
 uses O(m log(min(n,m)+1)) counting/selection work and O(min(n,m)) auxiliary storage;
 a nonpositive limit avoids traversal. Unbounded selection and Counter display
-sort by count. `total` adds in the selected integer mode. Live keys/items/values
-views use the same checked dictionary cursors. Binary `+ - | &` between
-Counters build a new Counter in CPython's item order, keeping positive counts.
-Counter `elements`, in-place and unary arithmetic, set-like comparison, arbitrary count objects, subclassing/custom protocol
-methods remain unfinished. Nonescaping generator-expression sources have direct
-loop sinks for Counter construction, `update` and `subtract`.
+sort by count. A float limit of `1.0` selects one item; other float limits
+raise the corresponding CPython `heapq.nlargest` binding error.
+`total` shares the compensated floating sum with builtin `sum`. Integral
+totals use the selected integer mode. Ordering mixed integer and float counts
+keeps integer precision and preserves insertion order on ties. Ordering with
+NaN counts has an explicit unsupported error. Live keys/items/values views use
+the same checked dictionary cursors. Integral Counter arithmetic, set
+operations, and comparisons retain their existing behavior. Fractional
+operands for those operators remain positioned diagnostics. `elements()`
+raises CPython's `TypeError` when it reaches a float count. Arbitrary count
+objects and subclass protocols remain unfinished. Nonescaping generator
+expressions have direct loop sinks for construction, `update` and `subtract`.
 
 `collections.defaultdict` has canonical class identities, constructor aliases,
 `isinstance` support and the dict base class. Factories can be `None`, builtin
@@ -1083,9 +1228,12 @@ key. A reentrant insertion preserves the existing key/value, matching CPython
 `default_factory` is a mutable shared attribute; assignment need not be callable,
 and a later missing read reports the resulting Python error. Constructors
 accept an optional typed dictionary or iterable of two-element pairs and named
-values; nonescaping generator pairs use direct loops and preserve first-iterable
-evaluation before later arguments. Copies retain the factory and mutable value
-aliases with independent mapping/factory fields. A live cursor owns the whole
+values. The `dict` and `defaultdict` constructors accept typed list and range
+entries and validate each entry's length before inserting its key and value.
+Nonescaping generator pairs use direct loops and preserve first-iterable
+evaluation before later arguments. An excessive positional argument count
+raises `TypeError` after the factory's callability check. Copies retain the
+factory and mutable value aliases with independent mapping/factory fields. A live cursor owns the whole
 mapping, including its captured factory. Missing factory calls invalidate loop
 field caches through the same semantic callback effect registry as sorting and
 extrema callbacks. Custom callable-object/class factory protocols, explicit
@@ -1186,8 +1334,8 @@ Bounds are validated before patterns. Tuple members are checked in order and
 matching stops on the first success, so a later invalid member raises only
 when reached. Integer byte needles are rejected for these methods. Original
 receiver and argument evaluation order and exact tested Python binding/type
-errors are retained. Custom index/buffer objects and saved builtin methods
-remain separate protocols; source user methods keep their own identities.
+errors are retained. Saved search methods and builtin text descriptors use
+these same kernels. Custom index and buffer objects remain separate protocols.
 
 `tuple(iterable)` shares the typed source/pull adapter on frames. It materializes
 immutable tuples with alias-preserving mutable elements, retains an existing
@@ -1287,26 +1435,33 @@ methods are still required work. Producer/consumer normalization is being
 unified further; these operations do not establish full Python compatibility.
 
 `os.read(0, n)` performs one read of at most `n` bytes from standard input and
-returns what that read obtained, sharing the standard-input reader, so bytes it
-has already buffered come first. `os.write(1, data)` and `os.write(2, data)`
+returns what that read obtained. On Unix it reads beneath the input buffer,
+leaving prefetched bytes available to subsequent buffered or text operations.
+`os.write(1, data)` and `os.write(2, data)`
 write immediately and return the length. As with CPython writing to a pipe or
 file, buffered print output can follow raw bytes written earlier. Other
 descriptors and other `os` members report `E006`. Assigning `None` to
 `sys.stdin` or `sys.stdout` is accepted when no code uses `print`, `input` or a
 standard stream object, where the replacement is unobservable.
 
-Canonical `atexit.register`, `_clear` and `_ncallbacks` compile to typed
+Canonical `atexit.register`, `unregister`, `_clear` and `_ncallbacks` compile to typed
 normal-termination callbacks. Registration captures the callable and arguments
 once and returns that same callable; shutdown invokes a snapshot in LIFO order
-after normal return, `SystemExit` or an unhandled main exception. Main errors are
+after normal return, `SystemExit` or an unhandled main exception. Uncaught `sys.exit` with
+a typed source instance calls its display method after pending cleanup.
+Suppressed exits leave that display unused. Main errors are
 reported first. Callback failures are reported and do not stop later callbacks
-or replace the main exit status. Registration/clearing during shutdown preserves
-the original snapshot; newly registered callbacks are cleared without running.
+or replace the main exit status. Registration, clearing and removal during
+shutdown preserve the original snapshot. Newly registered callbacks are
+cleared after the snapshot finishes. `unregister` removes every equal
+callback from the live registry. Source functions and closures use their
+retained identity, and ordinary bound methods compare the original
+function and receiver.
 Callbacks use live module bindings and retain supported owned arguments,
 defaults, lexical cells and bound receivers. The immutable NativeComplex leaf
 is retained by value and has no callbacks or outgoing GC edges. Unknown retained providers, cyclic
 class/closure payloads, custom callable objects, classmethod/custom-receiver
-error representations, `unregister`, `_run_exitfuncs` and registration decorators
+error representations, user equality callbacks during removal, and `_run_exitfuncs`
 remain positioned diagnostics. Function-address observations outside shutdown
 remain unsupported; unraisable function headers use real snapshot-local identity
 witnesses, preserving alias relationships without extending callable lifetimes.
@@ -1336,13 +1491,20 @@ streams, binary output buffers and additional stream attributes/protocols remain
 positioned unsupported cases. Rebinding an imported module reference retains
 its existing separate namespace-ownership boundary.
 
+The generated program checks terminal status once when first needed. On a
+terminal, a text write containing a carriage return or line feed flushes stdout,
+including individual writes within `print`. Redirected stdout gains no
+automatic flush on text writes.
+
 Canonical `sys.argv` is a shared typed list in the actual builtin module
 namespace. Its initial value is materialized on the first value access; importing
 `sys`, calling unrelated APIs, or taking a branch that does not read `argv` never
 inspects OS arguments. A successful source assignment replaces the module slot
 before cancelling pending initialization. Saved references and `from sys import
 argv` aliases retain the original list; in-place changes preserve shared element
-and list identity. The binding may later hold a different native type.
+and list identity. Canonical `getattr(sys, "argv"[, default])` uses the same
+namespace slot and evaluates any default before lookup. The binding may later
+hold a different native type.
 
 The standalone launch contract uses the actual OS argument vector, including
 its original `argv[0]`, empty arguments and invocation spelling. It does not replace
@@ -1472,8 +1634,11 @@ are `int`, `bool`, `float`, `str`, `list`, `tuple`, `dict`, `set`, `range`, `map
 `zip`, `filter` and `enumerate`; checking an iterator's class does not execute
 its callback. Boolean values match `int`. Class-info tuples short-circuit in
 order, including invalid later members, and runtime variadic tuples use the
-same protocol. This does not add source-class inheritance, metaclass
-`__instancecheck__`, or arbitrary union-type objects.
+same protocol. A PEP 604 runtime union of supported builtin classes and
+`None` also acts as class-info for `isinstance` and `issubclass`. These
+unions preserve ordered `__args__`, equality, identity, display and their
+`typing.Union` metatype. Source-class union operands, parameterized
+generics and arbitrary union members retain positioned diagnostics.
 
 Canonical one-argument `type(value)` returns finite builtin class objects for
 represented scalar/container kinds, source and verified callable kinds, and
@@ -1486,6 +1651,13 @@ without an implicit receiver.
 Source-instance lookup reads its retained definition holder even after the
 public class name is rebound. Returned builtin classes participate in local
 `isinstance` guards; shared global subjects retain conservative facts.
+Direct module-level constructor calls use the class at the call site. A
+later assignment, including one made by an argument callback, does not
+change the class retained by the call or by its result.
+For top-level class-syntax `NamedTuple` declarations in the main module,
+`type(value)` in the same module reads the original class definition even after
+rebinding its name. Other NamedTuple declarations still require a per-value
+class holder.
 Three-argument dynamic class construction, unrepresented metatypes and class
 attributes, builtin class addresses, and unsupported constructor protocols
 remain positioned diagnostics. Further callback/rebinding contexts that lack
@@ -1605,7 +1777,9 @@ fallible helpers include their targeted attribution and license notice.
 
 `heapq.nlargest` and `nsmallest` use the shared typed iterable and callback
 adapters, including immediate generator expressions, saved cursors, class fields
-and captured keys. Stable ties retain the original input order and object
+and captured keys. Builtin floating scores, including nested list and tuple
+keys, retain Python NaN comparisons and identity-aware decorated ordering.
+Stable ties retain the original input order and object
 identity. Count one skips the length shortcut and consumes live input. Otherwise
 a count at least a known builtin length snapshots all elements before evaluating
 keys. The bounded route retains O(k) entries, evaluates the first k keys before
@@ -1615,9 +1789,11 @@ construct/validate iteration without pulling values; a checked overflowing range
 length still raises before this route, matching Python. User callbacks execute
 without source/heap borrows. Errors retain exact original-program/callback
 frames and messages; CPython standard-library implementation frames are not
-fabricated. Integer/bool counts and supported structural builtin ordering are
-implemented. Custom count/index/ordering protocols and floating decorated key
-identity/NaN ordering remain precise conversion diagnostics.
+fabricated. Counts use the original shortcut comparisons for supported
+builtin types, including a one-item selection for `1.0`. An invalid count
+can raise during the length comparison, range construction or the slice
+after a full sort. Custom count/index/ordering protocols require
+additional adapters.
 
 The six `bisect`/`insort` names use the same list storage adapter, including
 read-only function parameters, shared rows, empty lists, and immutable scalar
@@ -1661,7 +1837,7 @@ fixed-width normalization follows the same rules as `//` and `%`. Negative
 operands retain floor division and divisor-signed remainders. Binary64 pairs
 work in every integer mode, including signed zero, and fixed-width modes also
 accept mixed integral/binary64 inputs. Explicit argument effects precede binding
-and operand errors. Mixed BigInt/binary64 conversion, raw fixed-tuple identity
+and operand errors. Mixed BigInt/binary64 conversion, unproved fixed-tuple identity
 and user `__divmod__`/`__rdivmod__` dispatch remain positioned boundaries.
 
 Captured builtin `pow(base, exp, mod)` calls on typed frames support integral
@@ -1940,7 +2116,7 @@ through the same compiled-call ABI, including saved bound methods. General
 identity-sensitive float search remains required work.
 
 Canonical `list.extend` also consumes native ranges, fixed and homogeneous
-tuples, text/bytes, map/filter/zip/enumerate cursors, retained generator
+tuples, text/bytes, map/filter/zip/enumerate cursors, immediate/retained generator
 expressions, source generators and supported source `__iter__` results.
 It acquires the iterator before consulting the original iterable's length,
 retains original receiver identity across argument and protocol callbacks,
@@ -1972,6 +2148,9 @@ implemented remaining-state hint certificate. Canonical accumulate, chain,
 islice, pairwise, product and choice iterators use their actual absent hint;
 repeat, range, live builtin sequence and deque cursors use checked current
 state. Reverse text cursors count remaining Unicode codepoints in Unicode mode.
+For a forward `iter()` source with finite iterable and noniterable alternatives,
+only alternatives that can produce a cursor require a remaining-length hint.
+Invalid alternatives raise their usual `TypeError` during iterator construction.
 A missing provider certificate stays unknown. Custom `__length_hint__` methods,
 stored `extend` method references, and existing general exception-handler or
 suspended-raise gaps are diagnosed.
@@ -2048,6 +2227,20 @@ still needs integration with common semantic lowering. Inheritance, general
 user-defined descriptors, metaclasses, cyclic field layouts and incompatible
 field/result types remain explicit implementation gaps.
 
+Template literals evaluate original interpolation values and nested format
+specifiers in Python order. Typed template members expose `strings`, `values`,
+`interpolations`, and the interpolation's `value`, `expression`, `conversion`
+and `format_spec`. Stored payloads retain mutable references. Direct template
+iteration, display, constructors and recursive template payloads remain
+positioned diagnostics.
+
+A canonical `functools.cached_property` decorator caches a successful source
+method result in the instance's ordinary attribute slot. Assignment shadows
+the descriptor and deletion allows the next read to recompute. Getter failures
+leave the cache untouched by the descriptor, and a slots-only receiver raises
+Python's `TypeError`. Class-side descriptor metadata and standalone descriptor
+construction remain positioned diagnostics.
+
 Canonical `@property` and `property(fget, fset, fdel, doc)` retain owned typed
 descriptors over real compiled callbacks. Constructor aliases, captured defaults,
 closures and defining modules retain their original payloads. Instance reads
@@ -2060,8 +2253,9 @@ initialization in ordinary class-namespace insertion order, including shared
 descriptors assigned to multiple names or classes.
 
 This adapter requires ordinary exact instance receivers and fixed descriptor
-presence. Repeated `@item.setter`/`@item.deleter` definitions, descriptor metadata
-and update methods, dynamic class replacement/deletion, class assignment-expression
+presence. Same-name `@item.getter`, `@item.setter` and `@item.deleter` definitions
+publish a fresh property and keep earlier aliases intact. General property update
+method calls, descriptor metadata, dynamic class replacement/deletion, class assignment-expression
 publication order, inherited/metaclass lookup, custom getter metadata callbacks
 and property-containing ownership cycles retain specific positioned errors.
 Instance dictionary emulation and unsupported finite receiver projection are
@@ -2084,14 +2278,623 @@ add CPython's optional spelling suggestions to `NameError` messages.
 
 ## Additional class-frame builtins
 
+Canonical `copy.deepcopy(x, memo)` and `copy.deepcopy(x, memo=...)` can share
+an initially empty builtin dictionary across calls. Repeated copies of the
+same source reuse its snapshot, and the memo keeps originals alive to preserve
+identity. The supported copy graphs include native lists, packed arrays,
+shared runtime tuples and atomic leaves. The memo may be aliased or cleared
+with `.clear()`. Reading or manually changing memo entries, custom memo
+mappings, recursive graphs, and inline tuples holding mutable fields require
+separate native storage support.
+
+Canonical `float.fromhex(text)` parses hexadecimal floating-point strings
+at runtime in every integer mode. It implements binary64 round-to-nearest,
+ties-to-even, including subnormal boundaries and underflow, and preserves
+signed zero, infinities and NaNs.
+
+Source `__getitem__`, `__setitem__`, and `__delitem__` receive a typed
+`slice` object for bracket syntax with integral or omitted bounds.
+`slice.indices(length)` normalizes positive and negative steps, including
+arbitrary-width lengths in BigInt mode. The bundled `SortedList` uses the
+same path for slice reads and deletion.
+
+Zero-argument `super().name` can read a stable base property or retain a
+bound source method. Lookup starts after the lexical class in the source
+inheritance chain and binds the actual instance.
+
+`operator.getitem`, `operator.setitem`, and `operator.delitem` evaluate
+the receiver and arguments in order and use typed item operations.
+Original source item methods can receive a stored slice as the key.
+
+`operator.itemgetter` can retain runtime keys in its native callable payload.
+Supported builtin sequence and dictionary lookups use their typed subscript
+operations in key order.
+
+The implicit `__spec__` is `None` in the entry script and a distinct
+identity for each imported source module. The native adapter supports
+identity and truth checks. Inspecting or mutating import-spec fields
+requires a separate adapter.
+
+The fixed-name linker accepts a computed `__all__` when it can derive the
+ordered string sequence from original source bindings without executing
+the program. Helpers that depend on input, effects, or mutable shared data
+receive a positioned diagnostic.
+
+Module-level writes to `__name__` use the linked namespace. Functions
+read and update the globals of their defining module. Observing a class
+or function's definition-time module metadata after a possible rebind
+requires separate metadata storage and receives a positioned diagnostic.
+
+Source function default metadata uses the defining module's captured state.
+The typed binding supports same-arity positional replacement and indexed
+updates to homogeneous keyword defaults. Removing defaults or replacing
+the whole keyword mapping requires runtime missing-argument binding.
+
+Observable module and lexical exception targets are cleared as the
+handler exits, including return and error exits before `finally` runs.
+
+Module `__package__` updates share its linked namespace. A module with
+relative imports requires dynamic import resolution to accept such a write.
+
+Generator parameters and lexical captures may retain linked module
+references across suspension. Module lookups read the shared namespace
+when the generator resumes.
+
+Class-body generator expressions create the first iterator immediately in
+the class scope. Later clauses and yielded expressions use the original
+enclosing lexical or module scope. The class cell and nested lambda
+qualification are retained.
+
+A non-`None` explicit `itertools.accumulate` seed and the callback results
+determine the accumulator layout. Source items seed it only on the
+`initial=None` path.
+
+A plain function-local class with an inert body binds a fresh class
+reference on every execution. Local classes with base expressions,
+decorators, methods, or executable class bodies keep positioned diagnostics.
+
+Self-only list elements and dictionary values use non-owning self slots.
+The allocation must be proved to execute once, and the result of an
+indexed read retains the original container. Self-only lists display each
+recursive element as `[...]`. Mutually recursive builtin containers and
+recursive comparison need additional storage protocols.
+
+Module-scope loop definitions capture defaults before publishing a new
+function object. Previously saved functions retain their own defaults and
+all versions read the live defining-module globals. Repeated decorators
+and default metadata reflection on those functions require other adapters.
+
+Ordinary module-level multiple inheritance uses C3 linearization for
+inherited fields and methods, including diamond hierarchies. The native
+class references retain the actual bases and MRO. Cooperative `super()`
+through a multiple-inheritance hierarchy and dynamic class layout changes
+keep positioned diagnostics.
+
+`types.MappingProxyType` and dictionary views' `.mapping` retain the
+original typed dictionary storage. Changes made through the original
+mapping are visible through the proxy and its views. Indexed assignment
+and deletion through a proxy raise `TypeError`.
+
+Standard builtin generic aliases such as `list[int]` and `dict[str, list[int]]`
+can be constructed and used as runtime values. Their origin, arguments, empty
+type parameters, names, representation, equality and identity are observable.
+An invalid parameterized generic in `isinstance` or `issubclass` raises only
+when checking reaches that entry. The native path supports closed builtin
+class arguments, nested aliases, `None`, and `...`. Calling an alias and its
+runtime type variable substitution require separate support.
+
+Fixed imports in ordinary class bodies use the linked module loader, preserve
+private-name mangling and bind the class namespace in source order. Conflicts
+with slots and imported NamedTuple field defaults retain positioned diagnostics.
+
+Independent construction sites for an eligible plain source class can each use
+typed instance fields and method bodies. This supports distinct callback and
+element types in multiple ACL SegTree instances. The proof requires constructed
+bindings in the entry module or a function, with uses limited to instance
+attributes and immediate method calls. Code that observes class or method
+identity keeps the canonical class layout.
+
+Saved source bound methods expose `__name__` and the original receiver via
+`__self__`. Bound methods with a captured class-slot function expose that
+same callable through `__func__`, including inherited classmethods. Later
+class-slot changes leave the saved callable intact. Finite method families
+select the metadata of the actual receiver and function.
+
+Fixed-name imports respect the conversion runtime's CPython builtin and
+enabled frozen module priority before searching local source paths.
+
+`re.findall` lowers a supported literal text pattern through the CPython
+regular expression parser. Character predicates and greedy repetitions
+run in a native scanner. See the API support table for pattern and flag
+coverage.
+
+`operator.length_hint` reads builtin container lengths and remaining lengths
+from supported cursors. Ordinary source `__len__` and `__length_hint__`
+methods preserve Python's fallback and validation rules. Materializers that
+need a retained custom hint callback continue to emit a positioned diagnostic.
+
+Fixed tuples support `is` and `is not` for proved lexical aliases, the
+canonical empty tuple, different fixed sizes, and distinct runtime tuple
+literals. These proofs retain the ordinary tuple storage and operand
+evaluation order. Identity across unproved rebindings or escaping tuple
+producers remains a positioned conversion boundary.
+
+Canonical `random.sample` accepts integer list or tuple counts. It builds
+exact cumulative counts, uses the existing sample draws on range indices,
+and selects original population values by the resulting ranks.
+
+Call sites can expand literal keyword dictionaries with constant string
+keys. Each dictionary is evaluated in source order, and duplicates between
+argument groups raise at their original merge. Dynamic mappings and mixed
+starred positional and keyword expansion remain positioned.
+
+Dictionary displays can merge ordinary typed mappings with `**`.
+Each operand is evaluated in source order. Later entries overwrite values
+while retaining the first key's identity and order in the result.
+Sources that need a custom mapping protocol remain positioned.
+
+Source class and class-syntax NamedTuple constructors accept `*args`
+when every expanded operand has a fixed tuple layout. The callee and
+operands retain their original evaluation order. Tuple fields bind directly
+to the original constructor signature, including defaults and explicit
+keywords. Runtime-length positional expansion at these constructors
+remains a positioned conversion boundary.
+
+Native `ExceptionGroup(message, exceptions)` accepts a typed string and
+list or tuple of native exception instances, including nested groups.
+`except*` splits matching leaves into subgroups and runs the clauses in
+source order. Unhandled and bare-reraised leaves retain their original
+nesting and traceback. New handler errors are combined with any remainder.
+Subclassing groups, `BaseExceptionGroup` construction, and metadata such
+as `args` and `exceptions` remain positioned conversion boundaries.
+
+Direct `NamedTuple` source method calls bind the actual typed tuple
+receiver, preserve the ordinary default and keyword binding rules,
+and evaluate the receiver before arguments. Stored bound record methods
+and calls from another module remain positioned.
+
+Canonical `copy.replace(record, **changes)` supports generated source and
+functional NamedTuple records. It preserves the nominal record class and
+shallow field references, while allowing supported replacement field types.
+Unknown fields and malformed argument bindings raise `TypeError` after argument
+evaluation. Dataclass and arbitrary `__replace__` dispatch require separate
+support.
+
+NamedTuple `_replace` keeps shared fields and accepts new supported field
+types. `_asdict` returns a fresh dictionary in field order. `_make` consumes a
+typed iterable before checking its length. Stored helper callables and
+`**` expansion retain positioned diagnostics.
+
+Functional `typing.NamedTuple` and `collections.namedtuple` declarations
+with literal names and fields compile to the typed tuple layout. Constructors
+retain field order, keyword binding, tuple indexing and record formatting.
+Runtime factories and dynamic field declarations remain positioned.
+
+Source classes can inherit canonical `abc.ABC` and declare ordinary
+`@abstractmethod` methods. Missing implementations are inherited and
+prevent construction with `TypeError`. The native boundary covers
+`ABCMeta`, virtual registration, composed abstract descriptors and
+dynamic abstract namespace changes.
+
+A class-body `functools.partialmethod` can retain a plain source function
+and immutable arguments. Instance access binds the actual receiver before
+the captured positional arguments. Explicit call keywords override the
+captured values. Unbound access through the class and arbitrary descriptor
+targets remain positioned.
+
+When a source instance has ordinary `__len__` and `__getitem__` slots,
+`reversed()` can capture its initial length and lazily read its indices
+in descending order. An explicit `__reversed__` still takes precedence.
+An index or stop error exhausts the cursor. Other callback errors
+propagate and exhaust it. List construction, sorting and list extension
+request a fresh length hint following [CPython 3.14.4](https://github.com/python/cpython/blob/v3.14.4/Objects/enumobject.c#L426).
+
+Typed iterable packs passed with `*` construct Cartesian products at their
+runtime rank. Fixed tuples passed to `product` and `groupby` preserve the
+original per-position argument types and callable binding.
+
+A source-generator frame can retain `itertools.product` across yields.
+The ownership check follows the materialized pool elements, and the cursor
+keeps its exact position and shared aliases when the generator resumes.
+
+Literal-name `getattr`, `hasattr`, and `setattr` use typed source-instance
+fields. They distinguish a missing field from one containing `None` and
+share mutations across aliases. An explicit default for `getattr` is
+evaluated before the field read. Dynamic names, descriptors and lookup
+hooks through these builtins remain positioned boundaries.
+
+Source `__new__` methods use Python’s implicit static method binding. Direct
+class calls and retained class references pass the actual requested class
+through the original signature and defaults. A result outside the requested
+class hierarchy passes through directly. Running the initializer on a same-class
+or subclass result and replacing the static allocator descriptor remain
+positioned conversion boundaries.
+
+Native `contextlib.nullcontext` enters with the supplied typed value and
+retains shared mutable payloads. `contextlib.suppress` accepts supported
+exception classes and tuples of classes. Native exit requests are covered
+by `suppress(BaseException)`. Exception groups, runtime-selected class
+alternatives and direct contextlib manager attributes remain positioned
+conversion boundaries.
+
+Source-instance attribute lookup invokes a retained `__getattribute__`
+before field or descriptor lookup. A retained `__getattr__` can receive the
+name of a missing ordinary field after the native presence check. Call
+arguments are evaluated after the hooked lookup returns the callable.
+
+Reads of a source non-data descriptor call `__get__` with the actual class
+and the instance, or `None` for class access. Each lookup retains the
+descriptor's original identity and observes instance-field overrides.
+Source data descriptors requiring `__set__` or `__delete__` remain positioned.
+
+Source `__set_name__` hooks receive the owning class and assigned name in
+class namespace insertion order, before the class name is bound. The target
+objects are captured before any hooks run. A failing hook keeps its original
+exception and receives the Python 3.14 class-publication note.
+
+Typed dictionaries can use retained source-instance identities as keys
+when their classes preserve builtin identity equality and have a default
+or effect-free constant integer hash. Arbitrary hash or equality callbacks
+and sets of source instances retain positioned diagnostics.
+Typed sets of one ordinary source class can use default identity hashing for
+construction, membership, mutation, copying and equality. Traversal, pop and
+display still need address-dependent order, and set keys with custom hashes
+retain positioned diagnostics.
+
+Explicit standard `struct` layouts compile to fixed Rust byte operations for
+integer, boolean, padding and fixed-width bytes fields. The `=` order follows
+the Rust target. Range, argument count and buffer length are checked. Layouts
+that need native C alignment, runtime parsing, floating-point pack/unpack or a
+custom buffer protocol have positioned diagnostics.
+
+Dictionary key and item views support `&` with other key/item views and
+builtin sets or frozensets when the possible result elements have native
+hash keys. Operand sizes select the scan order and retained elements,
+following [CPython 3.14.4](https://github.com/python/cpython/blob/v3.14.4/Objects/dictobject.c#L5824).
+Other view set operations and arbitrary iterable operands remain positioned
+conversion boundaries.
+
+Deleting an ordinary linked source-module attribute clears its live binding
+once. Aliases observe the deletion, an existing `from` import retains its
+value, and deleting a missing attribute raises `AttributeError`. Literal-name
+`hasattr` consults presence separately from the attribute's value.
+
+Native `collections.ChainMap` searches retained builtin dictionary or
+`OrderedDict` layers in order. Subscript reads and positional `get()` see
+changes to the original layers. The empty constructor produces a false
+map, and truth testing reflects whether any layer has entries. Custom
+mapping layers, iteration, and mutation through the ChainMap remain
+positioned conversion boundaries.
+
+Native `collections.UserDict` and `collections.UserList` construct independent
+backing containers with shallow copies. Their `.data` attributes expose the
+shared typed backing containers. Indexed reads and writes preserve this
+sharing. `collections.UserString` retains its text and returns a fresh wrapper
+for each integer index. Slicing, iteration, subclassing, and rebinding
+`.data` remain positioned boundaries.
+
+Native `enum.IntEnum` classes represent each member by a compact singleton
+tag. Aliases share the first declared member's name and identity. Integer
+lookup raises `ValueError` for values absent from the closed member table.
+
+Reading a module-level function's `__annotations__` in its defining module
+evaluates its typed annotations on demand and caches the first successful
+dictionary. Readers share mutations to that dictionary. A failed evaluation
+can be retried. Lazy reads from another function and cross-module reads
+require a retained defining context.
+
+Native module-level function declarations admit typed source decorators.
+The decorator expressions run before defaults and are applied inside
+out. The resulting value becomes the function name. If application
+raises, any older binding remains visible.
+
+Decorated ordinary classes declared at module level capture their decorators
+before the class body and apply them inside out before publication. Typed
+source decorators returning the same native class layout are supported.
+A sole canonical `functools.total_ordering` decorator on a class without
+source inheritance supplies derived comparison operators. Explicit root
+methods keep their precedence, `NotImplemented` keeps reflected dispatch,
+and secondary equality is short-circuited. Derived slots require boolean
+results and are available through comparison operators. Runtime inspection
+of generated methods and arbitrary replacement layouts remain unsupported.
+
+Canonical `functools.wraps` transfers a typed source function's `__name__`,
+`__qualname__`, `__module__`, and `__doc__`, and retains its exact
+`__wrapped__` reference. The wrapper keeps its invocation, defaults and
+identity. Custom `assigned` and `updated` and generic mutable annotation
+or attribute dictionaries remain positioned.
+
+`sorted` and `list.sort` accept source `__bool__` and `__len__` for
+`reverse`. `sorted` consumes the iterable first. `list.sort` checks the
+flag before detaching the live list. Both check it before extracting keys.
+
+
+`iter(callable, sentinel)` uses a lazy native cursor for typed nullary
+callables, including bound standard input methods. Sentinel equality or
+`StopIteration` closes the cursor. Other invocation errors propagate.
+
+
+`fractions.Fraction` reduces its exact numerator and denominator with a
+positive denominator. Basic rational arithmetic and comparisons use exact
+integer intermediates in every mode. Mixed float arithmetic follows
+binary64 conversion, and finite float comparisons use the exact binary
+ratio. Extracted Python integers follow the selected integer mode.
+
+`SortedDict.items()` supports typed cursors and comprehensions over a
+function-local dictionary. Its values retain their original identities
+across nested generator suspension.
+
+Bundled `SortedDict.keys()` and `SortedDict.items()` support intersection
+with builtin sets and supported typed iterables, including reflected set
+intersection. They read the live dictionary and return a builtin set with
+the representatives from the candidate iterable. Item membership needs
+supported value equality. A builtin dict keys/items view on the left, a
+legacy sequence-only operand, and dynamic `Iterable` registration require
+additional protocol lowering.
+
+
+`functools.singledispatch` chooses an implementation using the first positional
+argument and forwards the original arguments. Registering a function replaces
+that type's implementation on the shared wrapper. A `bool` registration takes
+precedence over `int`; other eligible values use the nearest supported builtin
+class or the source fallback. Registration accepts a proved builtin class or an
+original unshadowed builtin annotation on a source function.
+
+A typed list read invokes its source index object's `__index__` method before
+checking the current length of the captured list. The callback can change the
+list or rebind its source name. Negative indices and index-size overflow use
+Python's checked addressing. A source `__index__` returning bool still needs
+Python's deprecation-warning protocol. Stores and slice bounds retain their
+existing source-index diagnostics.
+
+Native `itertools.compress` retains the original data and selector cursors.
+Each step pulls data before its selector and evaluates the selector with
+the existing Python truth protocol.
+
+Native `itertools.takewhile` and `dropwhile` keep the typed source cursor and
+stop calling the predicate as soon as it first returns false.
+
+An absent root module in a single optional import can raise
+`ModuleNotFoundError` inside an original protected branch. An
+unconditional missing import has an E003 diagnostic. Missing submodules
+of a found package and mixed import statements keep their existing
+conversion diagnostics.
+
+`import __main__` returns the existing entry module, even from an imported
+helper. Attribute writes share the entry namespace. `from __main__ import x`
+copies the current binding.
+
+A fixed `from package import name` reads an explicit re-export from the
+package initializer, even when a child module is also named `name`. This
+typed path requires an acyclic initializer and a stable export binding.
+
+
+`isinstance(value, dict)` and `issubclass(type, dict)` recognize the
+bundled `sortedcontainers.SortedDict` ancestry. The bundled class keeps its
+native sorted storage and its own dictionary API.
+
+
+`math.degrees` and `math.radians` scale binary64 values directly. Degree
+conversion overflows to signed infinity. On Unix, `math.cbrt` explicitly links
+the platform math library to match CPython on the same target.
+
 These follow CPython 3.14 on the class-frame path, with CPython's messages:
 
+- An `array.array()` typecode can come from a private binding with one proved
+  text value. The call retains the original argument's evaluation.
+- `array.pop()` applies the signed-size index conversion to the actual
+  value of a finite builtin alternative, preserving index error order.
+- `array.extend()` selects typed storage from the runtime typecode of each
+  array operand and raises on mismatches before changing the destination.
+- Array copy protocols create independent packed buffers. Deep copies of
+  supported nested containers preserve shared array references in the result.
+- Assignment expressions in nested retained generator filters and results
+  update the enclosing binding during the corresponding pull.
+- Function result validation ignores returns that typed control flow never
+  reaches, including a literal after an unconditional raise or exhausted pull.
+- Positional expansion in `print()` preserves source display callbacks,
+  nested printing, and partial output on a later display error.
+- Indexed assignment through a finite choice of list, deque and array uses
+  the selected receiver's typed storage and index rules.
+- Indexed reads across finite dictionary and sequence alternatives preserve
+  aliases and the selected receiver's lookup and bounds behavior.
+- Indexed deletion among finite dictionary, list, array and bytearray
+  alternatives applies the selected container's key and removal rules.
+- Direct builtin integer bit methods validate argument counts and keyword
+  arguments after operand evaluation, using the inherited integer
+  descriptor name for boolean receivers.
+- `set.remove()` and `set.discard()` distinguish unhashable queries from
+  misses, including builtin set queries with a disjoint stored key family.
+- `itertools.product()` validates the keyword argument count before
+  keyword names, the repeat value or source iteration.
+- Bytearray prefix and suffix methods borrow the original buffer after
+  evaluating arguments, and support builtin buffer patterns and tuples.
+- Ordinary unpacking assignment stores through typed dictionary
+  subscripts, evaluating the keys after earlier target stores.
+- Combinations and permutations constructors distinguish excessive
+  keyword-only arguments from mixed argument-count errors.
+- Core `heapq` min/max operations compare mixed integers and floats without
+  rounding integers and preserve original item types and NaN ordering.
+- `locals()` builds an independent, shallow snapshot of supported optimized
+  function slots, including parameters and conditional local bindings.
+- Bytearray `+` and `+=` accept numeric array buffers and append their packed
+  platform-native bytes, with `+=` preserving receiver aliases.
+- Bytearray slice augmented assignment captures the target and bounds before
+  evaluating the RHS and writes back using the current buffer length.
+- Bytearray membership accepts byte values and builtin buffer patterns,
+  retaining Python argument errors and searching borrowed storage.
+- Builtin `min()` and `max()` preserve the two-keyword limit and its
+  validation order after evaluating all supplied argument expressions.
+- Literal-key reads from a live `globals()` view use the typed binding slot
+  of the single module and report missing keys as `KeyError`.
+- The live module namespace reflects Python 3.14 annotation metadata
+  presence and installs literal-exec metadata when that code runs.
+- Fixed tuples of known builtin classes support membership checks using
+  native class identities, including class objects returned by `type()`.
+- Runtime writes and deletes of supported class property slots are visible to
+  existing instances, with descriptor precedence and inherited fallback.
+- Core heap operations compare fixed and runtime-length tuple keys
+  lexicographically while keeping each original key.
+- Fixed tuple heap keys can compare nested mutable lists and observe element
+  effects before checking the current lengths and first differing values.
+- Core heap operations preserve shared list key identity and use Python
+  lexicographic ordering for supported element types.
+- Core heap operations compare list keys containing floats with Python
+  NaN identity shortcuts and lexicographic rules.
+- A runtime-length tuple can be located in a fixed tuple by native
+  cross-layout equality, including empty candidate containers.
+- Sets and dictionaries that store fixed and runtime-length tuples use a
+  shared canonical hash key layout for both. An equal insertion retains
+  the first source key object.
+- Fixed and runtime-length tuple keys probe the same typed dictionary hash
+  table when their elements compare equal, preserving Python key handling.
+- Class-body conditionals preserve ordinary class field publication,
+  absent attributes and class-local fallback to module bindings.
+- `bytearray.resize()` updates the original buffer in place, with zero-fill
+  on growth, truncation on shrink and Python signed-size errors.
+- Exhaustive native match statements exclude unreachable function
+  fallthrough while preserving guard failure and capture bindings.
+- `itertools.groupby()` checks constructor argument limits and the
+  required iterable before unknown keyword names.
+- Literal `if` conditions with a proved truth value omit unreachable control
+  flow while retaining the original Python name-binding scope.
+- Closed list allocations with no reachable element insertion skip the
+  loop body while preserving evaluation of the iterable and the loop else.
+  This includes minimum-cost flow over bundled ACL graphs without arcs.
+- Proven nonempty native for-loop sources omit the zero-iteration edge
+  from type inference while retaining reached exits and loop feedback.
+- Mixed iterable and iterator sources select a concrete cursor at runtime
+  while preserving existing iterator identity and consumption.
+- Context managers preserve typed body returns through cleanup, separately
+  from suppression of a possible body exception. Cleanup failures retain
+  the body exception and any surrounding handler in traceback order.
+Native source generator frames can define and call a local function. The
+definition runs when execution reaches it, and calls share lexical cells
+across suspension. Retaining arbitrary escaping callables still needs
+a proved frame lifetime.
+
+- Source generator returns preserve typed terminal values in the first
+  `StopIteration`. Ordinary iteration consumes completion, and a genuine
+  exception escaping the generator body retains PEP 479 behavior.
+- Source generators can retain or yield generator-expression cursors when
+  their lexical storage and cursor ownership are complete and acyclic.
+- Literal string percent formatting supports named builtin dictionary
+  lookups in directive order, including repeated keys.
+- Positional percent formatting preserves the first reached conversion
+  error and source display effects before later count errors.
+- Literal integer percent directives support starred width and precision in
+  text and numeric ASCII bytes templates, with CPython's operand order and
+  integer range checks.
+- Literal percent formatting accepts the Python-compatible single
+  `h`, `l` and `L` length modifiers.
+- Random sampling selects fixed tuple fields using the shared native
+  index sampler, retaining the original selected objects.
+- Builtin `map()` and `zip()` report an excessive keyword count before
+  an unknown keyword or strict-value validation.
+- Writable bytearray memoryviews preserve alias updates and guard
+  buffer length changes until the last view is released.
+- `bytearray.count()` applies the native nonoverlapping byte search to
+  bounded integer and builtin buffer needles.
+- Native bytes and bytearray decode support UTF-8 and strict ASCII
+  and report the first invalid ASCII byte with Python diagnostics.
+- Integral `Counter -=` updates the original dictionary, retaining
+  insertion order and pruning nonpositive entries after subtraction.
+- Native `heapq.merge()` lazily pulls sorted typed sources, preserving
+  stable ties, reverse order and existing cursor positions.
+Native `graphlib.TopologicalSorter(graph).static_order()` handles typed
+dictionary graphs with list or tuple predecessor sequences, in insertion
+order. The lazy cursor detects cycles when advanced. Incremental graph
+operations and direct `CycleError` imports remain positioned diagnostics.
+
+Native `itertools.tee` provides independent lazy branches of a typed
+iterator. Each branch advances on demand. Splitting an existing branch
+copies its position, and the lag buffer retains values still needed by a
+live branch. Custom source iteration and count conversion remain
+positioned diagnostics.
+
+- Native `itertools.batched()` supports runtime batch sizes, lazy cursor
+  pulls and strict handling of incomplete final batches.
+- `statistics.median_low()` selects the original lower middle value using
+  native stable sorting and raises the statistical error on empty input.
+- Canonical `operator.matmul` and `operator.imatmul` use the same source
+  matrix dispatch as `@` and `@=`, including when saved as callables.
+- `operator.itemgetter` reports the original builtin sequence index error
+  at the first failed lookup, including indexes wider than the host size.
+- `operator.itemgetter` uses native integer-key lookup for ranges and
+  typed dictionaries, including finite alternatives of both receiver kinds.
+- `operator.attrgetter` traverses literal source attribute paths, and
+  `operator.methodcaller` binds original methods with captured immutable arguments.
+- `dict.update()` selects the correct acquisition and insertion rules when
+  the source is a finite mapping-or-pair-iterable alternative.
+- Mapping constructors and updates read canonical `NamedTuple` rows through
+  their fixed tuple payload and check the row length before inserting it.
+- Comprehensions and retained generator expressions can assign iteration
+  items to indexed and attribute targets with the ordinary assignment order.
+- Conditional expressions can carry compiler-known aliases into
+  `typing.cast()`, retaining the condition and selected branch effects.
+- Canonical `typing.TYPE_CHECKING` is available as a runtime boolean for
+  direct imports and module attribute loads.
+- Canonical `typing.NewType()` creates callable markers with their supported
+  metadata and preserves the input object's identity through a marker call.
+- Scalar slice assignment reads a captured RHS list after bound callbacks
+  and before mutating the target, including when the lists alias.
+- List slice `+=` extends the temporary slice with typed iterables and stores
+  it back through the original captured receiver and bounds.
+- `defaultdict` invokes ordinary source class factories through their
+  captured zero-argument constructor binding on a missing-key lookup.
+- Canonical `list.extend()` consumes an immediate generator expression in
+  its current binding context and appends each value before the next pull.
+- Lexical defaults can refer to a stable sibling function while preserving
+  definition-time lookup errors and the sibling's original closure.
+- List and tuple ordering raises catchable `TypeError` for incompatible
+  outer operands or the first incompatible pair the comparison reaches.
+- Proved text and bytes aliases preserve object identity. Independent
+  canonical input and UTF-8 output use CPython's singleton sharing rules.
+- `is None` and `is not None` guards refine a private module slot on the
+  selected branch, including when its value feeds unary arithmetic.
+- Source constructors validate `__init__` results after initializer effects.
+  A non-None result raises at the constructor call, and an explicit method
+  call returns that result.
+- Canonical `reversed()` reports invalid positional/keyword bindings after
+  evaluating the supplied arguments, including through a saved alias.
+- Sequence patterns use unpacked references across value-pattern callbacks.
+  A wildcard star reads a needed index when its subpattern is reached.
+- Dictionary `clear()` and `copy()` retain the original receiver and report
+  direct and saved-method binding errors after argument evaluation.
+- A source `NamedTuple` class publishes `_field_defaults` on demand as a
+  typed dictionary initialized from previously evaluated defaults.
+- A `NamedTuple` class field exposes its descriptor, and explicit `__get__`
+  projects the recorded position from a compatible tuple.
+- `Counter.most_common()` preserves the result or catchable `TypeError`
+  of CPython's `heapq.nlargest` when the limit is a float.
 - Reentering a once-created retained generator cursor with `next()` raises
   `ValueError: generator already executing` when the native call cycle is
   statically bounded by that cursor's running guard.
 - A canonical `isinstance` guard narrows a finite module-body slot when its
   binding has no external writers. Mutating a narrowed list retains the
   original list handle, including a value returned by `dict.setdefault()`.
+- `list(iter(source))` and `sorted(iter(source))` use the valid forward
+  cursor's length hint and preserve catchable `TypeError` on a noniterable
+  source alternative.
+- The builtin `dict.setdefault()` contributes its possible default to
+  dictionary value inference. Later mutations and loops over `dict.values()`
+  retain the same typed row handles after extraction.
+- `itertools.groupby()` and its group cursors support source key equality,
+  including `__eq__`, truth conversion and the identity shortcut.
+- `str` and `bytes` search methods can be saved with their receiver or called
+  through the builtin class descriptor. Both use the direct search kernel.
+- Builtin `str` padding and affix methods raise catchable argument-type
+  errors, including when a valid type shares the same argument slot.
+- Float results of supported canonical `math` calls can be used as mapping
+  keys or in container comparisons. Distinct NaN results retain distinct
+  identities, and aliases share the same identity.
+- `pow()` accepts fixed tuples expanded with `*`. Their fields bind directly
+  to the existing numeric operation after evaluating the original arguments.
+- `Counter()` and `defaultdict()` raise catchable `TypeError` for excess
+  positional arguments, preserving CPython's factory check for `defaultdict`.
+- `dict()` and `defaultdict()` share the typed pair decoder with `dict.update()`.
+  Lists and ranges can supply pairs, with original aliases and indexed length
+  errors preserved.
 - Dictionary item assignment and `set.add` with a proved builtin list key
   evaluate their operands and raise the unhashable-list `TypeError` before
   changing the container.
@@ -2111,7 +2914,8 @@ These follow CPython 3.14 on the class-frame path, with CPython's messages:
   compiler-normalized docstring.
 
 - `hash()` of int, bool, `None` and tuples of them; `math.sumprod`,
-  `math.isclose`, `math.hypot`, `math.dist`, `math.ulp`; `float.is_integer()`,
+  `math.isclose`, `math.hypot`, `math.dist`, `math.ulp`, `math.remainder`, `math.fsum` over
+  typed real iterables and `math.nextafter` with optional `steps`; `float.is_integer()`,
   `float.as_integer_ratio()`, `float.hex()`, `int.to_bytes()`,
   `int.from_bytes()`, `bytes.hex()`, `bytes.fromhex()`.
 - Text: `str.maketrans`/`str.translate` with dictionary tables,
@@ -2153,14 +2957,25 @@ These follow CPython 3.14 on the class-frame path, with CPython's messages:
   a maxlen instance without `__index__`.
 - Explicit builtin `__divmod__` calls use the receiver's numeric kernel and
   return `NotImplemented` when the other value does not match the slot.
+- Module and instance `choice` select directly from a native `range`, with
+  the same random draws and length checks as CPython.
 - `random.Random`: `triangular`, `randbytes`, `getstate`/`setstate`, and seeds
   from str/bytes (versions 1 and 2) and float.
+- Numeric random seeds admit builtin container version arguments because their
+  comparison with the version integers has no side effects.
 - `sum()` follows `builtin_sum_impl` (C long accumulator, compensated floats,
   generic fallback) for lists, iterables and generator expressions; sorts whose
   comparisons can raise use CPython's listsort, so partial states match.
 - `callable()`; `math.fma`, `math.frexp`, `math.ldexp`, `math.modf`, and
   `math.gamma`/`math.lgamma` (a port of CPython's own Lanczos implementation);
   `time.process_time`/`process_time_ns`; `itertools.cycle`.
+- `time.get_clock_info` supports clock name validation and reads of
+  `monotonic` and `adjustable`. Implementation labels and clock resolutions
+  remain target-specific and unsupported. `time.gmtime` exposes the UTC
+  calendar fields, `tm_zone` and `tm_gmtoff`, with integral or fractional
+  epoch seconds and the current time for omitted or `None` timestamps.
+  Timestamp and calendar overflow follow the 64-bit Linux CPython oracle.
+  Tuple behavior and mutable metadata objects remain unsupported.
 - Formatting: 3.14 fractional grouping (`'{:,._f}'`), grouping/type conflicts
   checked before type-specific errors, `bool` named in integer format errors,
   `%e`/`%f`/`%g` on integers, `bytes % values` with ASCII templates and
@@ -2341,6 +3156,10 @@ Named character sequences are not accepted in literal escapes, matching Python.
 Raw strings and bytes literals retain their normal escape behavior.
 
 ## Standard modules
+
+Supported frozen modules use their native adapters. A frozen module without
+an adapter produces a diagnostic at the import. With frozen modules disabled
+in CPython, ordinary source-path precedence applies.
 
 | Module | Scope |
 |---|---|
@@ -2563,10 +3382,22 @@ Canonical class declarations based on `typing.NamedTuple` use typed tuple
 payloads with nominal record metadata. Nested declarations, captured factory
 aliases, positional/keyword construction, trailing defaults, field reads,
 `_fields`, repr, tuple equality/order, unpacking and iteration are supported.
-Field annotations do not coerce values. Mutable field/default payloads retain
-their shared handles. Constant fixed-layout slices and `tuple(record)` produce
+Field annotations do not coerce values. Generic aliases and union expressions
+composed of canonical builtin types are checked as metadata during
+conversion. Mutable field/default payloads retain
+their shared handles. A class exposes an insertion-ordered `_field_defaults`
+dictionary, including an empty dictionary for a class without defaults.
+Mutating an object in the dictionary also mutates the original default,
+while replacing a dictionary entry leaves the constructor's default unchanged.
+Constant fixed-layout slices and `tuple(record)` produce
 plain tuples. Constructors retain Python argument/default evaluation order and
 argument-binding errors.
+
+Finite NamedTuple alternatives support reads of fields declared on every
+possible record. A read selects the field position of the actual record
+and preserves aliases to mutable field values. A `None` alternative raises
+`AttributeError`. Fields missing from an alternative record remain positioned
+diagnostics.
 
 Functional `NamedTuple(...)` factories, user-defined record methods, observable
 annotation evaluation, record identity, field descriptor mutation, dynamically
@@ -2575,6 +3406,12 @@ unsupported diagnostics. Heterogeneous named/plain tuple dictionary-key storage
 also remains unsupported; ordinary compatible record keys use structural tuple
 hashing and equality. This support does not replace imported Python algorithms
 with prewritten implementations.
+
+Canonical `typing.TypedDict` class declarations lower their constructors
+to the builtin dictionary path, with ordinary mapping inputs and explicit
+keywords. Supported declarations use annotation-only fields, a literal
+`total` flag and single-base TypedDict inheritance. Runtime metadata and
+functional `TypedDict(...)` factories receive positioned diagnostics.
 
 Canonical `float` construction shares one typed conversion adapter across
 ordinary numeric code, saved builtin aliases, callbacks and linked frames.
@@ -2598,9 +3435,24 @@ same-named classes from different modules. Source inheritance and metaclass
 instance-check protocols still require their own registered adapters. This does
 not implement finite class-constructor unions or new class-object admission.
 
+Canonical `string.Template` supports named and braced placeholders, escaped
+dollars, missing values and malformed-placeholder errors with typed keyword
+values. `string.Formatter.format` supports original literal root fields and
+format specifications. Positional Template mappings and other Formatter
+methods retain positioned diagnostics.
+
+A retained `cmp_to_key` factory can be called directly. Its typed wrappers
+expose `.obj` and provide the six rich comparisons. `min` and `max` can
+compare the original inputs without allocating a wrapper for each item.
+Heap selection with native cursors or immediate generators likewise stores
+the original candidates, preserving CPython comparator order and stability.
+Mutable wrapper attributes and repeated source-defined iterator lookup remain positioned.
+
 `functools.cmp_to_key` retains its captured comparator for ordinary `sorted`
 and `list.sort` keys. Each comparison enters the original compiled function
 with the actual shared element handles and tests its result against zero.
+Source-object results use their rich comparison with zero, and the sorter
+observes the comparison result through Python truth conversion.
 The native fallible Powersort kernel follows CPython 3.14.4's run detection,
 binary insertion, galloping and stable merge schedule. Reverse sorting keeps
 tie stability. A failed in-place sort restores the same partial permutation
@@ -2610,9 +3462,7 @@ callbacks observe the temporarily detached list just as in Python.
 Factories preserve capture order, alias identity and closure ownership. Empty
 or single-item inputs do not invoke the comparator. Recursive comparator
 functions use the existing compiled future ABI, with no Python operation
-interpreter. Exposed KeyWrapper object construction/attributes/comparisons,
-other ordering consumers and custom rich-comparison results remain explicit
-boundaries. The retained CPython-derived kernel carries its required PSF
+interpreter. The retained CPython-derived kernel carries its required PSF
 notice only when generated output actually contains it.
 
 Typed frame sequences support list, text, bytes and homogeneous runtime-tuple
@@ -2657,13 +3507,18 @@ unwind in reverse order. A truthy cleanup result suppresses body errors, and
 cleanup errors preserve the preceding exception chain and original source
 frames. `as` target binding occurs inside the protected region, after entry.
 
-The initial exception-argument adapter requires each received `__exit__`
-exception parameter to be unobserved. Official binding ownership checks include
-child closures, default expressions and lazy annotation captures. Frame
-introspection is rejected. These arguments are erased compiler values, not
-fabricated Python `None` metadata. Actual exception type/value/traceback objects,
-nonfunction special-method descriptors, finite manager-type alternatives and
-arbitrary builtin context managers remain explicit conversion boundaries.
+Observed source `__exit__` arguments are `None` after normal completion and
+carry actual native exception metadata on an error path. A reached handler can
+inspect exception class identity and names, supported exception payloads, and
+logical traceback `tb_lineno` and `tb_next`. Python frame objects and using
+runtime exception classes as dynamic classinfo retain positioned diagnostics.
+Unobserved arguments can still use the erasure path; the binding check covers
+child closures, default expressions and lazy annotations.
+
+A with item can select among a finite set of source manager classes. The
+selected receiver and its exit method are captured before entry. A shared
+typed body receives the entry result and dispatches cleanup to the selected
+manager. Cleanup and truth-test failures preserve the pending exception.
 
 The richer error context layout and rendering helpers are selected only for a
 reached native `with` region. Programs without such a region retain their
@@ -2829,10 +3684,24 @@ class-frame string-list fast path remain available. Positional/keyword binding
 errors, noniterable inputs and the first invalid element's index/type produce
 Python errors at the original call.
 
+Saved `str` bound `join` methods and the canonical `str.join` descriptor use the
+same text join kernel. A saved method retains its original separator. The
+descriptor validates its receiver and arguments before pulling the iterable.
+Observing the identity or representation of a retained text method remains
+a positioned diagnostic.
+
 Generator body `StopIteration` becomes `RuntimeError` with its complete
 original direct-cause traceback. Canonical builtin exception classes and
 stored exception instances use the shared typed exception protocol. No type
 error or unsupported operation is hidden by a runtime interpreter fallback.
+
+Caught exception bindings support `args` and `__suppress_context__` reads
+inside the handler. Explicitly constructed exceptions retain their typed
+argument tuple and references to mutable arguments. Ordinary message-only
+native errors expose their message argument. Specialized synthesized errors
+that need unavailable typed inputs report the missing metadata at the read.
+An explicit `raise ... from ...` sets the suppression flag, including
+`from None`; an implicit context leaves the flag clear.
 
 
 Captured source class references can be used by typed eager/lazy consumers,
@@ -2891,6 +3760,10 @@ UnboundLocalError behavior; the ordinary static callable/import identity ABI
 does not yet expose generic deletion cells.
 
 Closed scalar loops on typed function frames borrow stable local lists once for the loop. Reads, writes, augmented assignments and `len` share that borrow; mutable regions require a single list binding. The proof includes nested control flow and exhaustion clauses, preserves zero-trip and first-read name errors, and excludes callbacks, rebinding, escaping containers and accesses through other possible aliases. Other loops retain their native identity-preserving accesses.
+
+Native integer bit queries accept saved bound methods and canonical descriptors
+from `int` and `bool`. They share the fixed-width and BigInt arithmetic with
+ordinary calls and validate the original receiver and arguments in Python order.
 
 Proved builtin integer and boolean `bit_count()` and `bit_length()` calls inside
 generator expressions do not require a StopIteration conversion boundary.
@@ -3177,9 +4050,9 @@ non-list receiver kinds use the finite builtin indexed-store adapter where its
 receiver and index protocols are proved.
 
 Indexed assignment through finite builtin receiver alternatives supports actual
-list storage and Python errors for immutable builtin arms. The receiver and
+list, deque and array storage and Python errors for immutable builtin arms. The receiver and
 index are captured once after the assignment RHS; augmented assignment captures
-the old element before its RHS. Each list arm uses its own inferred element
+the old element before its RHS. Each mutable arm uses its own element
 representation, retaining shallow aliases and child identity. Custom item/index
 protocols remain separate capabilities. This adapter does not introduce a VM or
 change list storage globally; ordinary homogeneous arrays keep their selection.
@@ -3442,8 +4315,10 @@ If any solved possible target of a redefined name has an invalid argument
 binding, the existing captured-call binder is selected before emission to
 produce the real call error after argument effects. This binding-error check
 does not change the existing route when every solved target binds.
-Repeated definitions in lexical scopes or module control-flow blocks still
-require their separate per-execution binding/default-instance implementation.
+Distinct nested definitions of one lexical name retain their original default
+storage and saved aliases. The live binding changes only after successful
+default evaluation. Module declarations in repeating control flow still need
+a separate per-execution binding path.
 
 Private owned objects can store proved initialized scalar and vector fields as
 their concrete Rust types. Ordered constructor and method summaries check every
@@ -3539,9 +4414,15 @@ keep shared object identity.
 
 Literal `str.format` templates lower through Python's official field parser to
 direct typed Rust string construction. Positional, named and automatic root
-fields, escaped braces, `!s`/`!r`/`!a`, and nested specifications preserve argument
-and formatting-stage error order. Attribute/subscript field traversal, dynamic
-templates and expanded argument calls retain precise unsupported diagnostics.
+fields, escaped braces, `!s`/`!r`/`!a`, and nested specifications preserve
+argument and formatting-stage error order. Literal field paths can use fixed
+tuple indexes, including nested fixed tuples. Runtime `str.format` templates
+parse positional, automatic and named roots over closed builtin scalar types.
+They use the existing typed formatting helpers, including nested specifications
+and conversions. Attribute or subscript traversal reached in a runtime
+template raises a positioned `NotImplementedError`. Expanded arguments,
+nonliteral `str.format_map`, and literal field paths beyond fixed tuple
+indexes retain conversion diagnostics.
 
 Immediate canonical `map(int, input().split())` unpack/list consumers can borrow
 the input reader's reused line buffer until integer collection finishes. Stored
@@ -3655,15 +4536,17 @@ unused, dead, default-value and lazy-annotation contributors.
 Module comparisons use fresh source compilation with bytecode-cache writes
 disabled; external `.pyc` constant serialization/history is not bundled.
 
-The set table/compiler-history target is the default GIL build of CPython.
-Frozen direct-string constants additionally require an unchanged-string or
-closed order-erasure certificate: CodeType interning can rebuild their table
-depending on the preexisting string intern pool. Unproved histories receive a
-positioned diagnostic. Numeric/bytes/None keys and ordinary tuple keys do not
-set that direct-string replacement flag; nested tuple-string interning keeps
-the tuple identity. Dynamic string-set construction keeps its ordinary typed
-path. Full source-owned string interning/reconstruction remains open alongside
-mixed constant-origin reconstruction; the compiler host is never its oracle.
+The set table/compiler-history target is CPython 3.14.4 with the default GIL.
+A unique entry-module string-set literal can use metadata from a fresh
+isolated compiler to establish whether CodeType interning replaces any of
+its original string objects. The Rust output reconstructs the set in its
+original table order when needed, using the executable's hash seed.
+Compiler-host slot positions and hash values are never embedded.
+Missing metadata, imported-module intern history, ambiguous literal origins
+and custom interpreter startup state retain compatibility boundaries.
+Unchanged strings and closed order-insensitive uses need no process probe.
+Nested tuple strings keep their outer tuple identity, and dynamic set
+construction continues to use the existing typed path.
 
 Finite alternatives of existing registered native cursor handles can pass through
 branches, source-function arguments and returns, and their typed consumers. The
@@ -3693,7 +4576,8 @@ builtin bound methods, zero/one positional source and named keyword entries.
 Actual builtin mapping sources preserve the dedicated merge/preallocation policy;
 self-update is a no-op before keyword processing. Pair iterables use their actual
 outer cursor without an outer length-hint callback, and mutate incrementally.
-Exact tuple/list rows use builtin storage; dynamic homogeneous tuples and proved
+Fixed tuple/list rows, including canonical `NamedTuple` records, use builtin
+storage; dynamic homogeneous tuples and proved
 builtin iterator rows are checked after full row materialization. Wrong row lengths
 retain the original pair index, and builtin unhashable keys raise the dictionary
 key error after earlier writes. Receiver identity precedes all argument effects;
@@ -3702,11 +4586,14 @@ cross source iteration, hint callbacks or mutable-value observations. Original k
 representatives and shared value handles remain intact. Counter.update keeps its
 existing additive operation and is not treated as inherited dict.update.
 
-Custom mapping keys/attribute protocols remain explicit E006. Noniterable and
-custom inner rows whose TypeError needs Python 3.14 exception notes retain a
-specific conversion-protocol diagnostic; this increment does not implement notes.
-Mixed mapping/pair source protocols, stored Counter.update and keyword mapping
-expansion retain their separate boundaries.
+A noniterable row raises `TypeError` when reached. Its zero-based row note
+appears separately in the traceback, leaving the exception message and earlier
+writes intact. Custom mapping keys/attribute protocols, custom inner-row
+materialization, and reading `__notes__` remain positioned boundaries.
+Finite mapping/pair source alternatives select their acquisition protocol
+before updating the destination. A stored `Counter.update` retains its
+original Counter and uses the same additive mutations as a direct call.
+Keyword mapping expansion retains its separate boundary.
 
 Canonical dict.pop accepts one query key and an optional positional default on
 typed dict, Counter and defaultdict owners. Stored builtin method references
@@ -3787,3 +4674,9 @@ Captured math callbacks keep their own result cells at the actual pull demand,
 so stored `map` and class-frame collectors do not alias their result container
 with the callback's numeric/bool result. Immediate math operations retain their
 existing cell factory when no callback factory is supplied.
+
+Native `decimal.Decimal` accepts text and builtin integers and supports
+addition, subtraction, multiplication and comparisons with Decimal or
+integer operands. Arithmetic uses the default 28-digit half-even context
+and retains scale and signed zero. Other decimal arithmetic, custom
+contexts, and direct decimal exception-class imports remain diagnostics.

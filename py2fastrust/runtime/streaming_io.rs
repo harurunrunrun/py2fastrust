@@ -98,8 +98,7 @@ impl StandardInput {
             if (line&&newline) || count==Some(length){return Ok(());}
         }
     }
-    // One read of at most count bytes, as os.read performs: buffered bytes
-    // first, otherwise a single read of the descriptor.
+    // The native descriptor-reader path binds this to one raw read.
     fn read_once(&mut self,count:usize)->Result<Vec<u8>,StandardInputError> {
         use std::io::Read;
         let mut out=Vec::new();

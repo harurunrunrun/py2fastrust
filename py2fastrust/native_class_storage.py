@@ -54,6 +54,18 @@ def validate(cell,node,integer,*,field_value=False,seen=frozenset(),model=None):
         return
     if isinstance(cell.tag,EmptyType):return
     if cell.tag in Model.INTRINSICS:return
+    if getattr(cell.tag,'_native_slice_object',False):return
+    if getattr(cell.tag,'_native_caught_exception',False):return
+    from .native_chain_map import ChainMapType
+    if isinstance(cell.tag,ChainMapType):
+        for layer in cell.tag.layers:model.mappings.validate(layer,node,seen)
+        return
+    from .native_contextlib import ManagerType
+    if isinstance(cell.tag,ManagerType):
+        marker=('contextlib',cell.tag.index)
+        if marker in seen:raise ClassUnsupported(node,'recursive contextlib manager payload requires cycle-aware storage',proof='finite contextlib payload')
+        validate(cell.tag.record.entry,node,integer,seen=seen|{marker},model=model)
+        return
     if getattr(cell.tag,'_native_class_deque',False):
         model.deques.validate(cell.tag,node,seen)
         return
@@ -135,6 +147,12 @@ def validate_instance_graph(model):
     for name in graph:visit(name,())
 
 
+def mismatched_list_tuple(left,right):
+    tuples=(TupleType,TupleSequenceType)
+    return (isinstance(left,ListType)and isinstance(right,tuples)
+            or isinstance(right,ListType)and isinstance(left,tuples))
+
+
 def comparison(emitter,operator,left,right,node):
     """Built-in shared-container protocols; user object equality stays identity."""
     from .native_classes import ClassUnsupported,has_float_payload
@@ -158,16 +176,27 @@ def comparison(emitter,operator,left,right,node):
         else:code="false"
         return f"!({code})"if isinstance(operator,ast.NotEq)else code
     if isinstance(operator,(ast.Lt,ast.LtE,ast.Gt,ast.GtE)):
-        order=ordering(emitter,left,right,node)
+        order=ordering(emitter,left,right,node,operator=operator)
         variants={ast.Lt:"Less",ast.LtE:"Less|std::cmp::Ordering::Equal",ast.Gt:"Greater",ast.GtE:"Greater|std::cmp::Ordering::Equal"}
         return f"matches!({order},std::cmp::Ordering::{variants[type(operator)]})"
     return None
 
 
-def ordering(emitter,left,right,node):
-    """Lexicographic ordering only where all leaf operations are non-fallible."""
-    from .native_classes import ClassUnsupported
+def ordering(emitter,left,right,node,*,operator=None):
+    """Order typed leaves, reporting reached incompatibilities in rich comparisons."""
+    from .native_classes import ClassUnsupported,domain
     a,b=left.kind,right.kind
+    if operator is not None:
+        from .native_unions import project,union_kind
+        if union_kind(a):
+            return project(a,left.code,lambda kind,code:
+                ordering(emitter,_Expression(code,kind,owned=False),right,node,operator=operator))
+        if union_kind(b):
+            return project(b,right.code,lambda kind,code:
+                ordering(emitter,left,_Expression(code,kind,owned=False),node,operator=operator))
+        from .native_types import EmptyType
+        empty=next((value for value in (left,right)if isinstance(value.kind,EmptyType)),None)
+        if empty is not None:return f"native_empty::<std::cmp::Ordering>({empty.code})"
     numeric={"int","bool","int_bool"}
     if a in numeric and b in numeric:
         return f"({emitter.number(left)}).cmp(&({emitter.number(right)}))"
@@ -175,7 +204,7 @@ def ordering(emitter,left,right,node):
     if a==b=="none":return "std::cmp::Ordering::Equal"
     if isinstance(a,ListType)and isinstance(b,ListType):
         first,second,read_a,read_b,x,y,result,step=(emitter.fresh()for _ in range(8))
-        nested=ordering(emitter,_Expression(f"{x}.clone()",a.element),_Expression(f"{y}.clone()",b.element),node)
+        nested=ordering(emitter,_Expression(f"{x}.clone()",a.element),_Expression(f"{y}.clone()",b.element),node,operator=operator)
         return (f"{{let {first}=({left.code}).clone();let {second}=({right.code}).clone();"
                 f"let {read_a}={first}.borrow();let {read_b}={second}.borrow();let mut {result}=std::cmp::Ordering::Equal;"
                 f"for ({x},{y})in {read_a}.iter().zip({read_b}.iter()){{let {step}={nested};"
@@ -185,7 +214,13 @@ def ordering(emitter,left,right,node):
         result=f"{len(a.fields)}_usize.cmp(&{len(b.fields)}_usize)"
         for i in reversed(range(min(len(a.fields),len(b.fields)))):
             step=emitter.fresh()
-            nested=ordering(emitter,_Expression(f"({left.code}).{i}.clone()",a.fields[i]),_Expression(f"({right.code}).{i}.clone()",b.fields[i]),node)
+            nested=ordering(emitter,_Expression(f"({left.code}).{i}.clone()",a.fields[i]),_Expression(f"({right.code}).{i}.clone()",b.fields[i]),node,operator=operator)
             result=f"{{let {step}={nested};if {step}!=std::cmp::Ordering::Equal{{{step}}}else{{{result}}}}}"
         return result
+    # These different builtin families also compare unequal, so reaching
+    # this pair always tries the original ordering relation.
+    if operator is not None and domain(a)!=domain(b):
+        from .native_union_sequences import ordering_error
+        error=ordering_error(emitter,operator,left,right,node,result='std::cmp::Ordering')
+        if error is not None:return error
     raise ClassUnsupported(node,"lexicographic shared-container ordering needs a non-fallible Python comparator for these leaf types; custom object ordering, mixed unorderable alternatives and floating identity/NaN ordering are not implemented here",types=(("left",a),("right",b)),proof="non-fallible built-in element ordering")

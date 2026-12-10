@@ -87,16 +87,26 @@ class LambdaCells:
         scope=self.model.unit.scope_for(plan.node)
         return parent if any(symbol.has('free')for symbol in scope.symbols)else 0
 
+    def comprehension_parent(self,scope):
+        # An implicit comprehension frame skips ordinary class-local names.
+        # Implicit __class__ cells retain their original class owner separately.
+        scopes=self.model.unit.scopes
+        parent=scopes[scope].parent
+        while scopes[parent].kind=='class':
+            parent=scopes[parent].parent
+        return parent
+
     def register_scope(self,lexical,scope):
         if scope in lexical.scope_plans:return True
         metadata=self.model.unit.scopes[scope]
         if metadata.kind!='comprehension'and scope not in self.generator_scopes:return False
-        if not self.register_scope(lexical,metadata.parent):return False
+        parent=self.comprehension_parent(scope)
+        if not self.register_scope(lexical,parent):return False
         # Immediate generators have official function scopes, while their
         # original body/target cells use this shared logical environment.
         # Neither syntax introduces a synthesized callable plan.
-        lexical.scope_plans[scope]=lexical.scope_plans[metadata.parent]
-        lexical.parents[scope]=metadata.parent
+        lexical.scope_plans[scope]=lexical.scope_plans[parent]
+        lexical.parents[scope]=parent
         return True
 
     def register(self,lexical,definition,node,owner):

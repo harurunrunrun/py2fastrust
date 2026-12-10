@@ -112,10 +112,14 @@ class SourceHint:
         return prefix + self.source(emitter, node, kind, state + '.source', state + '.index') + '}'
 
     def source(self, emitter, node, kind, source, index):
+        from .native_class_iterators import default_noniterable
         from .native_classes import domain, ClassUnsupported
         from .native_set_cursors import accepts, hint
         if accepts(emitter.model, kind):
             return hint(emitter, node, kind, source)
+        if not self.reverse and default_noniterable(emitter.model, kind):
+            # Forward cursor construction raises before storing this variant.
+            return 'unreachable!("noniterable source cannot own a cursor")'
         tag = domain(kind)
         if getattr(kind, '_native_class_deque', False):
             return '(' + source + ').remaining'
@@ -179,6 +183,32 @@ class IndexedOwnerHint:
         remaining = ('if ' + count + '<=(' + length + '){' + count + '}else{0_usize}'
                      if self.reverse else '(' + length + ').saturating_sub(' + count + ')')
         return '{let ' + retained + '=&(' + value.code + ');let ' + state + '=' + retained + '.borrow();' + state + '.source.as_ref().map_or(0,|' + owner + '|' + remaining + ')}'
+
+
+def analyze_source_hint(model, plan, node, value, environment, consumer):
+    """Bind a cursor provider's source callbacks only at a reached LengthHint."""
+    from .native_classes import Environment, shape
+    from .native_types import alternatives
+
+    kinds = alternatives(shape(value))
+    providers = [
+        getattr(getattr(getattr(kind, 'record', None), 'hint_protocol', None), 'analyze_hint', None)
+        for kind in kinds
+    ]
+    if not any(providers):
+        return False
+    continuation = None
+    for kind, provider in zip(kinds, providers):
+        branch = Environment(environment)
+        if provider is not None:
+            provider(model, plan, node, kind.record, branch)
+        else:
+            from .native_source_lengths import analyze_length
+            analyze_length(model, plan, node, model.cell_for_kind(kind), branch,
+                           identity=('length_hint', consumer))
+        continuation = model.join(continuation, branch, node, 'cursor_length_hint')
+    model.replace_environment(environment, continuation)
+    return True
 
 
 def emit(emitter, node, value):

@@ -7,6 +7,19 @@ def emit(emitter,value,node):
     from .native_classes import ClassUnsupported
     from .native_class_builtins import SUPPORTED
     from .native_type_checks import TYPE_NAMES
+    if getattr(value.kind,'_native_int_bit_method',False):
+        if value.kind.receiver is not None:
+            raise ClassUnsupported(node,'displaying a saved int bit method needs the actual receiver object address',
+                                   proof='builtin bound method representation')
+        return '{let _=&('+value.code+');'+_string(f"<method '{value.kind.name}' of 'int' objects>")+'.to_owned()}'
+    if getattr(value.kind,'_native_round_method',False):
+        if value.kind.receiver is not None:
+            raise ClassUnsupported(node,'displaying a bound __round__ method needs its receiver object address',
+                                   proof='numeric bound-method representation')
+        return '{let _=&('+value.code+');'+_string(f"<method '__round__' of '{value.kind.owner}' objects>")+'.to_owned()}'
+    if getattr(value.kind,'_native_text_method',False):
+        raise ClassUnsupported(node,'displaying a retained text method needs its builtin method object representation',
+                               types=(('value',value.kind),),proof='builtin text method representation')
     if value.kind.definitions or value.kind.methods:
         raise ClassUnsupported(node,"this stored source function needs Python's function-object repr/name/address protocol; typed callable capture and direct dispatch are supported, but function-object display metadata is not implemented",types=(("value",value.kind),),proof="function-object display protocol")
     texts={}

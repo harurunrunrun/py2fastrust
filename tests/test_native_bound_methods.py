@@ -280,15 +280,14 @@ class BoundMethodMetadataTests(unittest.TestCase):
             self.assertFalse(immutable(kind))
             self.assertEqual(kind._native_owned_kinds,(InstanceType(target.owner),))
 
-    def test_bound_method_metadata_has_a_precise_required_boundary(self):
-        for expression in ('callback.__self__','callback.__func__','callback.__call__(2)'):
-            source='class Counter:\n def add(self,value):return value+1\nitem=Counter()\ncallback=item.add\nprint('+expression+')\n'
-            for mode in ('i64','i128','bigint'):
-                result=transpile(source,TranspileOptions(integer=mode,filename='metadata.py'))
-                self.assertFalse(result.success)
-                self.assertEqual(result.diagnostics[0].line,5)
-                self.assertRegex(str(result.diagnostics),'bound-method attribute.*metadata lookup')
-                self.assertNotIn('bound-method carrier',str(result.diagnostics))
+    def test_bound_method_explicit_call_attribute_keeps_its_boundary(self):
+        source=('class Counter:\n def add(self,value):return value+1\nitem=Counter()\n'
+                'callback=item.add\nprint(callback.__call__(2))\n')
+        for mode in ('i64','i128','bigint'):
+            result=transpile(source,TranspileOptions(integer=mode,filename='metadata.py'))
+            self.assertFalse(result.success)
+            self.assertEqual(result.diagnostics[0].line,5)
+            self.assertRegex(str(result.diagnostics),'bound-method attribute.*metadata lookup')
 
     def test_real_receiver_ownership_cycles_remain_a_collector_boundary(self):
         for name in CYCLES:

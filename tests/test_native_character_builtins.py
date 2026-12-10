@@ -8,6 +8,17 @@ import test_native_class_iterators as execution
 import test_native_union_ordering as scalar_execution
 
 CASES = {'ascii_unicode_literal_ordinal': 'print(ord("猫"),ord("😀"))\n',
+ 'unicode_ascii_chr': 'for point in [0,9,10,13,34,39,92,126,127,128,255,256,0xd7ff,0xd800,0xdfff,0xe000,0x10ffff]:\n'
+                      ' print(ascii(chr(point)))\n'
+                      'print(ascii(chr(True)))\n',
+ 'ascii_chr_aliases': 'from builtins import ascii as escape, chr as point\n'
+                      'def mark(value):print("evaluated",value);return value\n'
+                      'print(escape(point(mark(0xd800))))\n'
+                      'print(ascii(point(0xdfff)),escape(chr(65)))\n'
+                      'def custom(value):return "custom"\n'
+                      'chr=custom\n'
+                      'print(escape(chr(0xd800)))\n',
+ 'unicode_ascii_chr_range': 'print(ascii(chr(0x110000)))\n',
  'callee_before_effects': 'def replacement(value):return 99\n'
                           'def change():\n'
                           ' global ord\n'
@@ -120,6 +131,12 @@ class CharacterBuiltinCapabilityTests(unittest.TestCase):
             self.assertTrue(result.success,result.diagnostics)
             self.assertNotIn('UNICODE LICENSE V3',result.rust_source)
 
+    def test_ascii_chr_needs_no_unicode_tables(self):
+        for string_mode in ('ascii','unicode'):
+            result=transpile("print(ascii(chr(0xd800)))\n",TranspileOptions(string_mode=string_mode,license='none'))
+            self.assertTrue(result.success,result.diagnostics)
+            self.assertNotIn('UNICODE LICENSE V3',result.rust_source)
+
 
 class CharacterBuiltinExecutionTests(unittest.TestCase):
     cases=CASES
@@ -127,6 +144,11 @@ class CharacterBuiltinExecutionTests(unittest.TestCase):
 
     def test_ascii_unicode_literal_ordinal(self):
         self.check('ascii_unicode_literal_ordinal')
+
+    def test_ascii_chr_codepoint_boundaries_and_signatures(self):
+        for name in ('unicode_ascii_chr','ascii_chr_aliases','unicode_ascii_chr_range'):
+            with self.subTest(name=name):
+                self.check(name)
 
     def test_callee_before_effects(self):
         self.check('callee_before_effects')

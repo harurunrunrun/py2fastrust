@@ -65,7 +65,11 @@ class LinkedCallableCells(CallableCells):
 
     def reference_code(self,emitter,plan):
         from .native_callable_carriers import construct
-        return construct(self,self.definition(plan),self.model.module_linker.capture_context(emitter))
+        from .native_function_instances import emit_module_instance,module_instanced
+        context=self.model.module_linker.capture_context(emitter)
+        if module_instanced(self.model,plan.node):
+            return construct(self,self.definition(plan),emit_module_instance(emitter,plan),context)
+        return construct(self,self.definition(plan),context)
 
     def lambda_reference_code(self,emitter,plan,instance):
         from .native_callable_carriers import construct
@@ -112,10 +116,30 @@ class LinkedModel(Model):
         from .native_linked_members import MathAdapter,SysAdapter
         provider.register_member_adapter('math',MathAdapter)
         provider.register_member_adapter('sys',SysAdapter)
+        from .native_mapping_proxy import TypesAdapter
+        provider.register_member_adapter('types',TypesAdapter)
+        from .native_stdlib_string import StringAdapter
+        provider.register_member_adapter('string',StringAdapter)
         from .native_atexit import AtexitAdapter
         provider.register_member_adapter('atexit',AtexitAdapter)
+        from .native_statistics import StatisticsAdapter
+        provider.register_member_adapter('statistics',StatisticsAdapter)
+        from .native_decimal import DecimalAdapter
+        provider.register_member_adapter('decimal',DecimalAdapter)
+        from .native_int_enum import EnumAdapter
+        provider.register_member_adapter('enum',EnumAdapter)
+        from .native_struct import StructAdapter
+        provider.register_member_adapter('struct',StructAdapter)
         from .native_random import RandomAdapter
         provider.register_member_adapter('random',RandomAdapter)
+        from .native_graphlib import GraphlibAdapter
+        provider.register_member_adapter('graphlib',GraphlibAdapter)
+        from .native_contextlib import ContextlibAdapter
+        provider.register_member_adapter('contextlib',ContextlibAdapter)
+        from .native_abc import AbcAdapter
+        provider.register_member_adapter('abc',AbcAdapter)
+        from .native_fractions import FractionsAdapter
+        provider.register_member_adapter('fractions',FractionsAdapter)
         from .native_arrays import ArrayAdapter
         provider.register_member_adapter('array',ArrayAdapter)
         from .native_typing_aliases import TypingAdapter
@@ -138,6 +162,8 @@ class LinkedModel(Model):
         provider.register_member_adapter('time',TimeAdapter)
         from .native_cmath_module import CmathAdapter
         provider.register_member_adapter('cmath',CmathAdapter)
+        from .native_regex import RegexAdapter
+        provider.register_member_adapter('re',RegexAdapter)
         from .native_os_module import OsAdapter
         provider.register_member_adapter('os',OsAdapter)
         from .native_class_counters import CollectionsAdapter
@@ -184,6 +210,8 @@ class LinkedModel(Model):
     def discover(self):
         linker=self.module_linker
         self.exec_plans={}
+        self.conditional_module_functions = set()
+        self.repeated_module_definitions = set()
         for unit in self.unit.executable_source_units:
             if unit is self.unit.main:plan=self.module
             else:
@@ -196,26 +224,97 @@ class LinkedModel(Model):
                 self.exec_plans[unit.name]=plan
                 continue
             linker.modules[unit.name].initializer=plan
+        from .native_class_inheritance import imported_base,inherit_multiple,static_base,static_bases
+        from .native_user_exceptions import discover as discover_exception
+        from .native_int_enum import discover as discover_enum
+        from .native_abc import root as abc_root
+        pending,discovered=set(),set()
+
+        def discover_class(unit,node):
+            key=self.definition_name(node)
+            if node in discovered:return self.classes.get(key)
+            if node in pending:
+                raise ClassUnsupported(node,'this imported class hierarchy is cyclic; dynamic generation-dependent class bases are not implemented',
+                                       proof='acyclic source-class inheritance')
+            if discover_exception(self,unit,node) or discover_enum(self,unit,node):
+                discovered.add(node)
+                return None
+            if key in self.classes or key in self.functions:raise ClassUnsupported(node)
+            pending.add(node)
+            secondary=()
+            order=()
+            if len(node.bases)>1:
+                (base,*secondary),order=static_bases(self,unit,node,discover_class)
+                self.multiple_class_bases=True
+            else:
+                base=static_base(self,unit,node,discover_class)
+            if base is None:
+                imported=imported_base(self,unit,node)
+                if imported is not None:
+                    base=discover_class(*imported)
+                    if base is None or base.node.bases and base.base is None and not(base.abc_root or base.typed_dict):
+                        raise ClassUnsupported(node.bases[0],'this imported base uses a class factory or exception hierarchy that cannot supply an ordinary source instance layout',
+                                               proof='ordinary source-class inheritance')
+                    if base.module_name != unit.name:self.class_ancestry_required=True
+            from .native_typed_dict import root as typed_dict_root
+            owner=self.discover_class(node,key,base=base,abc_root=abc_root(self,unit,node),
+                                      typed_dict_root=typed_dict_root(self,unit,node),secondary_bases=tuple(secondary),
+                                      source_mro=order or inherit_multiple(self,node,base))
+            self.namespace.incoming.setdefault(key,{})[("class_definition",self.unit.ordinal(node))]=Cell(ClassReferenceType(owner.index))
+            self.namespace.active.add(key)
+            pending.remove(node)
+            discovered.add(node)
+            return owner
+
         for unit in self.unit.executable_source_units:
             for node in unit.tree.body:
                 if isinstance(node,ast.ClassDef):
-                    from .native_user_exceptions import discover as discover_exception
-                    if discover_exception(self,unit,node):continue
-                    key=self.definition_name(node)
-                    if key in self.classes or key in self.functions:raise ClassUnsupported(node)
-                    from .native_class_inheritance import static_base
-                    owner=self.discover_class(node,key,base=static_base(self,unit,node))
-                    self.namespace.incoming.setdefault(key,{})[("class_definition",self.unit.ordinal(node))]=Cell(ClassReferenceType(owner.index))
-                    self.namespace.active.add(key)
+                    discover_class(unit,node)
                 elif isinstance(node,ast.FunctionDef):
                     key=self.definition_name(node)
                     if key in self.classes:raise ClassUnsupported(node)
                     self.register_function(node,key)
+                elif isinstance(node, ast.Try):
+                    self.discover_protected_functions(node)
+                else:
+                    self.discover_loop_functions(node)
+        self.class_namespaces.discover_local_definitions()
         from .native_source_class_cells import validate as validate_class_cells
         validate_class_cells(self)
         linker.seed_namespaces()
 
+    def discover_protected_functions(self, node):
+        """Register module-owned definitions in the original branches of a protected region."""
+        branches = [node.body, node.orelse, node.finalbody, *(handler.body for handler in node.handlers)]
+        for branch in branches:
+            for statement in branch:
+                if isinstance(statement, ast.FunctionDef):
+                    key = self.definition_name(statement)
+                    if key in self.classes:raise ClassUnsupported(statement)
+                    self.register_function(statement, key)
+                    self.conditional_module_functions.add(key)
+                elif isinstance(statement, ast.Try):
+                    self.discover_protected_functions(statement)
+                else:
+                    self.discover_loop_functions(statement)
+
+    def discover_loop_functions(self,node):
+        from .native_function_instances import module_loop_definitions
+        for function in module_loop_definitions(node):
+            if function.decorator_list:
+                raise ClassUnsupported(function.decorator_list[0],'decorating a repeatedly published module function needs a per-execution decorator binding',
+                                       proof='repeated module function decoration')
+            key=self.definition_name(function)
+            if key in self.classes:raise ClassUnsupported(function)
+            self.repeated_module_definitions.add(self.unit.ordinal(function))
+            self.conditional_module_functions.add(key)
+            self.register_function(function,key)
+
     def expression(self,plan,node,environment):
+        if isinstance(node,ast.Attribute):
+            from .native_class_inheritance import analyze_super_read
+            inherited=analyze_super_read(self,plan,node,environment)
+            if inherited is not None:return inherited
         plan_of_exec=self.exec_plan(node)
         if plan_of_exec is not None:
             # exec(<literal>) runs its code object in these module globals.
@@ -236,13 +335,21 @@ class LinkedModel(Model):
                     and binding.name not in self.global_written_names
                     and binding.name not in self.namespace.incoming):
                 raise ClassUnsupported(node,'this implicit lazy module annotation binding needs its deferred annotation object and defining-namespace evaluation protocol; explicit ordinary user bindings with this name remain supported',proof='implicit module annotation namespace')
-        if isinstance(node,ast.Name)and node.id in UNIMPLEMENTED_IMPORT_METADATA:
+        if isinstance(node,ast.Name)and node.id in UNIMPLEMENTED_IMPORT_METADATA-{'__spec__'}:
             binding=self.unit.binding_for(node)
             if binding is not None and self.module_owner(binding.owner):
                 raise ClassUnsupported(node,f"module metadata binding {node.id!r} needs its Python import-spec/namespace object representation; that protocol is not implemented on the linked native path")
         return super().expression(plan,node,environment)
 
     def attribute_value(self,plan,node,receiver,environment):
+        from .native_function_defaults import analyze_read
+        default=analyze_read(self,plan,node,receiver)
+        if default is not None:return default
+        from .native_typed_dict import guard_attribute
+        guard_attribute(self,node,shape(receiver))
+        from .native_source_attribute_hooks import analyze as analyze_attribute_hook
+        hooked=analyze_attribute_hook(self,plan,node,receiver,environment)
+        if hooked is not None:return hooked
         self.class_namespaces.defer_member(plan,node,receiver)
         from .native_classes import InstanceType
         from .native_types import alternatives
@@ -258,6 +365,9 @@ class LinkedModel(Model):
         if hasattr(self,'properties'):
             value=self.properties.access(plan,node,receiver,environment)
             if value is not None:return value
+        from .native_cached_property import analyze as cached_property
+        value=cached_property(self,plan,node,receiver,environment)
+        if value is not None:return value
         from .native_source_function_descriptors import analyze as function_descriptor
         value=function_descriptor(self.class_namespaces,plan,node,receiver,environment)
         if value is not None:return value
@@ -281,6 +391,10 @@ class LinkedModel(Model):
         return self.remember(plan,node,result)
 
     def attribute_target(self,plan,node,receiver,value,environment):
+        from .native_function_defaults import analyze_write
+        if analyze_write(self,plan,node,receiver,value):return True
+        from .native_typed_dict import guard_attribute
+        guard_attribute(self,node,shape(receiver))
         if getattr(shape(receiver),'_native_property',False):
             raise ClassUnsupported(node,'assigning property descriptor metadata '+repr(node.attr)+' requires its mutable metadata/update-object protocol; that property metadata mutation is not implemented',proof='mutable property object metadata')
         self.class_namespaces.defer_member(plan,node,receiver)
@@ -320,6 +434,11 @@ class LinkedModel(Model):
 
     def import_statement(self,plan,node,environment):
         linker=self.module_linker
+        if self.unit.missing_import(node) is not None:
+            from .native_abrupt_values import mark
+            mark(self)
+            self.exceptions.require(node)
+            return None
         from .native_star_imports import analyze as analyze_star
         if analyze_star(self,plan,node,environment):return True
         bindings=self.unit.import_bindings(node)
@@ -329,23 +448,38 @@ class LinkedModel(Model):
             parts=binding.module.split('.')
             for i in range(1,len(parts)+1):
                 target=linker.modules['.'.join(parts[:i])]
-                if target.initializer is not None:self.activate_frame(plan,node,target.initializer,environment)
+                if target.number != 0 and target.initializer is not None:self.activate_frame(plan,node,target.initializer,environment)
             if binding.exported_name is None:value=linker.alias_value(binding)
             else:
-                for child in binding.children:
-                    if child.rpartition('.')[2]==binding.exported_name:
-                        target=linker.modules[child]
-                        if target.initializer is not None:self.activate_frame(plan,node,target.initializer,environment)
+                point=linker.completed_reexport(plan,requested,binding.exported_name)
+                if point is None:
+                    for child in binding.children:
+                        if child.rpartition('.')[2]==binding.exported_name:
+                            target=linker.modules[child]
+                            if target.initializer is not None:self.activate_frame(plan,node,target.initializer,environment)
                 value=linker.export_cell(requested.kind,binding.exported_name,node,context=(plan,environment))
+                if point is not None:
+                    linker.export_points[plan.index,id(node),requested.number,binding.exported_name]=point
+                    value=point
             self.bind_name(plan,binding.node,value,environment)
             self.namespace.import_event(plan,binding.node,environment)
         return True
 
     def call(self,plan,node,environment):
-        from .call_semantics import normalize_call,CallBindingError
         from .native_class_inheritance import analyze_super_call
         inherited=analyze_super_call(self,plan,node,environment)
         if inherited is not None:return inherited
+        from .native_literal_keyword_calls import applies
+        if applies(node):return super().call(plan,node,environment)
+        from .native_module_attributes import analyze_argv_getattr,analyze_hasattr
+        argv=analyze_argv_getattr(self,plan,node,environment)
+        if argv is not None:return argv
+        module_presence=analyze_hasattr(self,plan,node,environment)
+        if module_presence is not None:return module_presence
+        from .call_semantics import normalize_call,CallBindingError
+        from .native_named_tuple_descriptors import analyze_call as analyze_field_get
+        field_get=analyze_field_get(self,plan,node,environment)
+        if field_get is not None:return field_get
         # The callable can widen during the fixed-point analysis. A direct
         # constructor certificate belongs to the current visit, not an earlier
         # iteration that had fewer possible bindings.
@@ -353,21 +487,31 @@ class LinkedModel(Model):
         known=self.module_linker.pure_cell(plan,node.func,environment)
         if known is not None and known.root().tag is None and not self.final:
             self.expression(plan,node.func,environment)
-            for argument in node.args:self.expression(plan,argument,environment)
+            for argument in node.args:
+                self.expression(plan,argument.value if isinstance(argument,ast.Starred) else argument,environment)
             for argument in node.keywords:self.expression(plan,argument.value,environment)
             return self.cell(plan,node)
         if known is not None and isinstance(known.root().tag,ClassReferenceType):
+            if any(isinstance(argument,ast.Starred)for argument in node.args):
+                return self.expanded_calls.analyze(plan,node,environment)
             reference=self.expression(plan,node.func,environment)
+            # Evaluating the callee can resolve or widen the prior pure guess.
+            # Capture the actual class before analyzing any argument effects.
+            selected=reference.root().tag
+            if not isinstance(selected,ClassReferenceType):
+                return super().call(plan,node,environment)
             try:normalized=normalize_call(node)
             except CallBindingError as error:raise ClassUnsupported(node,str(error))from None
             arguments=[self.expression(plan,arg.expression,environment)for arg in normalized.positional]
             keywords=[(arg.name,self.expression(plan,arg.expression,environment))for arg in normalized.keywords]
-            owner=next(owner for owner in self.classes.values()if owner.index==known.root().tag.definition)
-            result=self.class_namespaces.named_tuples.analyze_call(plan,node,owner,arguments,keywords,environment)
+            owner=self.class_namespaces.owners[selected.definition]
+            result=self.class_namespaces.named_tuples.analyze_call(plan,node,owner,normalized,arguments,keywords)
             if result is not None:return result
             from .native_class_constructor_calls import analyze_invalid_direct
             invalid=analyze_invalid_direct(self,plan,node,owner,reference,normalized,arguments,keywords,environment)
             if invalid is not None:return invalid
+            from .native_class_layout_specialization import select as select_layout
+            owner=select_layout(self,plan,node,owner)
             owner.used=True
             owner.allocates=True
             result=self.cell(plan,node,"object",(self.class_key(owner),))
@@ -387,7 +531,9 @@ class LinkedEmitter(Emitter):
         self.numeric.scope_code=self.location_code
 
     def rust_leaf(self,value,recurse):
+        from .native_named_tuple_descriptors import FieldDescriptor
         from .native_typing_aliases import AnnotationAlias
+        if isinstance(value, FieldDescriptor):return '()'
         if isinstance(value,AnnotationAlias)or getattr(value,'_native_typing_metadata',False):return 'NativeTypingSymbol'
         if isinstance(value,ModuleType):return "ClassModuleRef"
         if isinstance(value,ClassReferenceType):return "ClassClassRef"
@@ -407,7 +553,10 @@ class LinkedEmitter(Emitter):
         if defining_module is not None:return f"let class_scope=class_scope.with_module({defining_module});"
         if receiver is not None and isinstance(receiver.kind,InstanceType):
             if constructor is None and self.own_module_method(callee):return ""
-            return f"let class_scope=class_scope.with_module({receiver.code}.borrow().class_definition.module.clone());"
+            from .native_class_inheritance import method_module
+            owner=self.model.classes[receiver.kind.name]
+            module=method_module(owner,callee,receiver.code+'.borrow().class_definition')
+            return f"let class_scope=class_scope.with_module({module}.clone());"
         return ""
 
     def own_module_method(self,callee):
@@ -442,6 +591,12 @@ class LinkedEmitter(Emitter):
         from .native_unions import union_kind
         from .native import _Expression
         if union_kind(left.kind)or union_kind(right.kind):return super().comparison(operator,left,right,node)
+        from .native_named_tuple_descriptors import FieldDescriptor
+        if isinstance(left.kind, FieldDescriptor) and isinstance(right.kind, FieldDescriptor):
+            if isinstance(operator, (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)):
+                equal = left.kind == right.kind
+                test = not equal if isinstance(operator, (ast.NotEq, ast.IsNot)) else equal
+                return '{let _=' + left.code + ';let _=' + right.code + ';' + str(test).lower() + '}'
         refs=(ModuleType,ClassReferenceType)
         if isinstance(left.kind,refs)or isinstance(right.kind,refs):
             if isinstance(operator,(ast.Eq,ast.NotEq,ast.Is,ast.IsNot)):
@@ -454,8 +609,16 @@ class LinkedEmitter(Emitter):
         from .native_typing_metadata import reject_observation
         reject_observation(value.kind,node)
         from .native import _string
+        from .native_named_tuple_descriptors import FieldDescriptor
+        if isinstance(value.kind, FieldDescriptor):
+            text = f'_tuplegetter({value.kind.index}, {value.kind.doc!r})'
+            return _string(text) + '.to_owned()'
         if isinstance(value.kind,ModuleType):
             module=self.model.module_linker.by_number[value.kind.number]
+            from .native_module_linking import names_rebound
+            if module.origin=='main' and module.name in names_rebound(self.model):
+                raise ClassUnsupported(node,'displaying the entry module requires its current __name__ when the binding changes',
+                                       proof='entry module display metadata')
             if module.origin=='namespace':text=f"<module {module.name!r} (namespace) from {list(map(str,module.search_paths))!r}>"
             elif module.native_adapter:
                 if module.name not in {'sys','builtins'}:
@@ -465,10 +628,30 @@ class LinkedEmitter(Emitter):
             return _string(text)+'.to_owned()'
         if isinstance(value.kind,ClassReferenceType):
             owner=next(owner for owner in self.model.classes.values()if owner.index==value.kind.definition)
+            from .native_module_linking import names_rebound
+            if owner.module_name in names_rebound(self.model):
+                raise ClassUnsupported(node,'displaying the class requires its definition-time __module__ snapshot',
+                                       proof='class display metadata')
             return _string(f"<class '{owner.module_name}.{self.model.class_namespaces.qualname(owner)}'>")+'.to_owned()'
         return super().show(value,node,quoted)
 
     def expression(self,node):
+        if isinstance(node,ast.Attribute):
+            from .native_function_defaults import emit_read
+            default=emit_read(self,node)
+            if default is not None:return default
+            from .native_class_inheritance import emit_super_read
+            inherited=emit_super_read(self,node)
+            if inherited is not None:return inherited
+            from .native_source_attribute_hooks import emit as emit_attribute_hook
+            if (self.plan.index,id(node)) in getattr(self.model,'source_attribute_hooks',{}):
+                return emit_attribute_hook(self,node,self.kind(node))
+            cached=getattr(self.model,'cached_property_reads',{}).get((self.plan.index,id(node)))
+            if cached is not None:
+                from .native_cached_property import emit as cached_read
+                before,owner=self.capture(self.expression(node.value))
+                value=cached_read(self,node,owner,self.kind(node),cached)
+                return Expression('{'+before+value.code+'}',value.kind)
         if isinstance(node,ast.Attribute)and hasattr(self.model,'properties')and(self.plan.index,id(node),'fget')in self.model.properties.accesses:
             before,owner=self.capture(self.expression(node.value))
             value=self.model.properties.emit_access(self,node,owner)
@@ -520,6 +703,9 @@ class LinkedEmitter(Emitter):
         return super().expression(node)
 
     def reference(self,target):
+        from .native_function_defaults import write_reference
+        default=write_reference(self,target)
+        if default is not None:return default
         if isinstance(target,ast.Attribute)and hasattr(self.model,'properties')and any((self.plan.index,id(target),slot)in self.model.properties.accesses for slot in('fget','fset')):
             before,owner=self.capture(self.expression(target.value))
             return before,('property',owner)
@@ -535,6 +721,11 @@ class LinkedEmitter(Emitter):
         return super().reference(target)
 
     def load_reference(self,reference,node,kind=None):
+        if reference[0]=='field':
+            cached=getattr(self.model,'cached_property_reads',{}).get((self.plan.index,id(node)))
+            if cached is not None:
+                from .native_cached_property import emit as cached_read
+                return cached_read(self,node,reference[1],kind or self.kind(node),cached)
         if reference[0]=='property':return self.model.properties.emit_access(self,node,reference[1],wanted=kind)
         if reference[0]=='name':
             value=self.model.class_namespaces.emit_name(self,reference[1],kind)
@@ -553,6 +744,9 @@ class LinkedEmitter(Emitter):
         return Expression(code,wanted)
 
     def store_reference(self,reference,value,node):
+        if reference[0]=='positional_defaults':
+            from .native_function_defaults import emit_write
+            return emit_write(self,node,reference,value)
         if reference[0]=='property':return self.model.properties.emit_access(self,node,reference[1],'fset',value).code+';'
         if reference[0]=='class_namespace':
             from .native_unions import project,union_kind
@@ -611,10 +805,17 @@ class LinkedEmitter(Emitter):
         return Expression(loaded,wanted)
 
     def import_module(self,module,node):
+        if module.number == 0:
+            return 'class_scope.modules.borrow()[0].as_ref().unwrap().clone()'
         from .native_class_calls import call
         return call(self,f"class_import_{module.number}(class_scope.clone())",module.initializer,node)
 
     def emit_import(self,node):
+        missing = self.model.unit.missing_import(node)
+        if missing is not None:
+            from .native import _string
+            message = _string(f'ModuleNotFoundError: No module named {missing!r}')
+            return self.at(f'Err::<(),String>({message}.to_owned())', node) + ';'
         from .native_star_imports import emit as emit_star
         star=emit_star(self,node)
         if star is not None:return star
@@ -633,7 +834,8 @@ class LinkedEmitter(Emitter):
             for binding in bindings:
                 if binding.exported_name is None:continue
                 children=[linker.modules[child]for child in binding.children if child.rpartition('.')[2]==binding.exported_name]
-                if not children:continue
+                point=(self.plan.index,id(node),package.kind.number,binding.exported_name)
+                if not children or point in linker.export_points:continue
                 key=self.model.unit.global_name(binding.module,binding.exported_name)
                 field=self.model.namespace.index(key)
                 lines.append(f"if {package.code}.borrow().value_{field}.is_none(){{let _={self.import_module(children[0],node)};}}")
@@ -656,7 +858,8 @@ class LinkedEmitter(Emitter):
                     target=self.import_alias_step(owner,name,binding.node,shape(result))
             if binding.exported_name is not None:
                 children=[linker.modules[child]for child in binding.children if child.rpartition('.')[2]==binding.exported_name]
-                if children:
+                point=(self.plan.index,id(node),loaded.kind.number,binding.exported_name)
+                if children and point not in linker.export_points:
                     child=children[0]
                     key=self.model.unit.global_name(binding.module,binding.exported_name)
                     field=self.model.namespace.index(key)
@@ -702,14 +905,28 @@ class LinkedEmitter(Emitter):
         exec_plan=self.model.exec_plan(node)
         if exec_plan is not None:
             from .native_class_calls import call as plan_call
-            return Expression('{let _='+plan_call(self,f"class_function_{exec_plan.index}(class_scope.clone())",exec_plan,node)+';}','none')
+            from .native_module_annotations import emit_exec
+            return Expression('{'+emit_exec(self,exec_plan)+'let _='+plan_call(self,f"class_function_{exec_plan.index}(class_scope.clone())",exec_plan,node)+';}','none')
         return self.linked_call(node)
 
     def linked_call(self,node):
+        from .native_module_attributes import emit_argv_getattr,emit_hasattr
+        argv=emit_argv_getattr(self,node)
+        if argv is not None:return argv
+        module_presence=emit_hasattr(self,node)
+        if module_presence is not None:return module_presence
         from .native_class_inheritance import emit_super_call
         inherited=emit_super_call(self,node)
         if inherited is not None:return inherited
+        from .native_named_tuple_descriptors import emit_call as emit_field_get
+        field_get=emit_field_get(self,node)
+        if field_get is not None:return field_get
+        from .native_named_tuple_helpers import emit as emit_record_helper
+        helper=emit_record_helper(self,node)
+        if helper is not None:return helper
         record=self.model.class_namespaces.named_tuples.emit_call(self,node)
+        if record is not None:return record
+        record=self.model.class_namespaces.named_tuples.emit_method_call(self,node)
         if record is not None:return record
         owner=self.model.module_linker.class_calls.get((self.plan.index,id(node)))
         if owner is not None:
@@ -718,33 +935,65 @@ class LinkedEmitter(Emitter):
             if same_context:
                 before='';reference=Expression('class_defining_class',ClassReferenceType(owner.index))
             else:before,reference=self.capture(self.expression(node.func))
-            result=self.call_user(node,owner.methods.get('__init__'),constructor=owner,
-                defining_module=None if same_context else f"{reference.code}.module.clone()",defining_class=reference.code)
+            from .native_class_inheritance import method_module
+            constructor=owner.methods.get('__init__')
+            module=method_module(owner,constructor,reference.code)
+            result=self.call_user(node,constructor,constructor=owner,
+                defining_module=None if same_context else module+'.clone()',defining_class=reference.code)
             from .native_tail_constructor_result import wrap
             wrap(self,node,before)
             return Expression("{"+before+result.code+"}",result.kind)
         return super().call(node)
 
     def statement(self,node):
+        from .native_int_enum import publish as publish_enum
+        enum=publish_enum(self,node)
+        if enum is not None:return enum
         from .native_user_exceptions import is_definition
         if is_definition(self.model,node):return ""
-        result=self.model.class_namespaces.emit_prepare_definition(self,node)+super().statement(node)
+        from .native_source_class_decorators import emit_application, site
+        from .native_source_decorators import capture
+        decorators=site(self,node) if isinstance(node,ast.ClassDef) else None
+        prefix, captured=capture(self,decorators) if decorators is not None else ('', ())
+        if decorators is not None and decorators.abrupt and not decorators.applications:
+            from .native_abrupt_values import empty
+            if empty(decorators.expressions[-1][1]):return prefix
+        local=self.model.class_namespaces.local_definitions.get(node)
+        if local is not None:
+            from .native_class_inheritance import publication_fields
+            base=publication_fields(self.model,local)
+            value=f"Rc::new(ClassClassReference{{definition:{local.index},module:class_scope.globals.clone(){base}}})"
+            return self.assign_name(node,Expression(value,ClassReferenceType(local.index)))
+        result=prefix+self.model.class_namespaces.emit_prepare_definition(self,node)+super().statement(node)
         result+=self.model.class_namespaces.emit_definition(self,node)
         if isinstance(node,ast.ClassDef):
             key=self.model.definition_name(node)
             owner=self.model.classes[key]
             index=self.model.namespace.index(key)
             created=self.fresh()
-            base=''
-            if getattr(self.model,'class_ancestry_required',False):
-                base=',base:None' if owner.base is None else f',base:Some(class_publication_base_{owner.index})'
+            from .native_class_inheritance import publication_fields
+            base=publication_fields(self.model,owner)
             value=f"Rc::new(ClassClassReference{{definition:{owner.index},module:class_scope.globals.clone(){base}}})"
             wanted=dict(self.model.namespace.fields())[key]
-            stored=self.coerce(Expression(created+'.clone()',ClassReferenceType(owner.index)),wanted,node)
             from .native_published_metadata import publication
             from .native_source_class_cells import publication as publish_class_cell
-            property_names=self.model.properties.emit_publication(self,owner)if hasattr(self.model,'properties')else''
-            return result+f"let {created}={value};"+property_names+publish_class_cell(self.model,owner,created)+publication(self,owner,created)+f"class_scope.globals.borrow_mut().value_{index}=Some({stored});"+self.model.class_namespaces.named_tuples.emit_retain_definition(self,node,owner,created)
+            from .native_source_set_name import emit as set_names, store as store_class
+            from .native_globals_view import store as mark_global
+            names = set_names(self, node, owner, created)
+            if names is None:names = self.model.properties.emit_publication(self, owner) if hasattr(self.model, 'properties') else ''
+            parent = self.plan.class_body
+            binding = self.model.class_namespaces.lookup(parent, self.model.resolved_name(self.plan, node)) if parent is not None else None
+            value_ref=Expression(created+'.clone()',ClassReferenceType(owner.index))
+            if decorators is not None:
+                applied,value_ref=emit_application(self,node,owner,decorators,captured,created)
+                names+=applied
+            setup=(result + f'let {created}={value};' + publish_class_cell(self.model, owner, created)
+                   + publication(self, owner, created) + names)
+            if decorators is not None and decorators.abrupt:return setup
+            stored=self.coerce(value_ref,wanted,node)
+            publish = store_class(self, binding, 'class_scope.globals', index, stored)
+            return (setup + publish + mark_global(self, node)
+                    + self.model.class_namespaces.named_tuples.emit_retain_definition(self, node, owner, created))
         return result
 
     def assign_name(self,target,value):
@@ -768,8 +1017,11 @@ def render_linked_runtime(model,source):
     from .native_source_class_cells import layout as class_cell_layout
     cell_fields,cell_initial=class_cell_layout(model)
     from .native_sys_argv import layout as argv_layout
+    from .native_source_set_name import layout as set_name_layout
     argv_fields,argv_initial=argv_layout(model)
     cell_fields+=argv_fields;cell_initial+=argv_initial
+    name_fields,name_initial=set_name_layout(model)
+    cell_fields+=name_fields;cell_initial+=name_initial
     source=source.replace('struct ClassGlobals{',"struct ClassGlobals{class_module_id:usize,class_module_status:u8,class_pending_children:Vec<&'static str>,"+cell_fields,1)
     old='globals:Rc::new(RefCell::new(ClassGlobals{'+initialized+'}))'
     assert source.count(old)==1
@@ -802,10 +1054,18 @@ def render_linked_runtime(model,source):
         for module in linker.modules.values():
             for key in sorted(linker.namespace_initial_names(module)):
                 implicit[module.number].append(f'globals.borrow_mut().present[{namespace_names.index(key)}]=true;')
+    from .native_module_spec import ModuleSpec,SPEC
     for name,(number,value)in linker.implicit_values.items():
         index=model.namespace.index(name)
         kind=dict(fields)[name]
-        raw=Expression('()','none')if value is None else Expression(f'NativeText::from({_string(value)})','str')
+        if value is None:
+            raw = Expression('()', 'none')
+        elif isinstance(value,ModuleSpec):
+            raw = Expression(f'{value.number}usize',SPEC)
+        elif type(value) is bool:
+            raw = Expression(str(value).lower(), 'bool')
+        else:
+            raw = Expression(f'NativeText::from({_string(value)})', 'str')
         code=emitter.coerce(raw,kind,model.tree)
         implicit[number].append(f'globals.borrow_mut().value_{index}=Some({code});')
     for name,(number,identity)in linker.implicit_members.items():
@@ -822,6 +1082,8 @@ def render_linked_runtime(model,source):
     names=','.join(f'{module.number}=>({_string(module.name)},{_string(repr(module.name))},{_string(module.filename or "unknown location")},{_string(repr(module.filename or "unknown location"))},{str(module.possibly_shadowing).lower()},{str(module.shadowing_stdlib).lower()})'
                    for module in sorted(linker.modules.values(),key=lambda value:value.number))
     base_field=',base:Option<ClassClassRef>' if getattr(model,'class_ancestry_required',False) else ''
+    if base_field and getattr(model,'multiple_class_bases',False):
+        base_field+=',other_bases:Box<[ClassClassRef]>'
     support=(["#[derive(Clone,Copy)] struct NativeTypingSymbol{case:usize}"]if linker.annotation_aliases or getattr(model,'typing_metadata',None)and model.typing_metadata.records else[])+['type ClassLocation=(&\'static str,&\'static str);',
              'type ClassModuleRef=Rc<RefCell<ClassGlobals>>;',
              'struct ClassClassReference{definition:usize,module:ClassModuleRef'+base_field+'}',
@@ -891,14 +1153,16 @@ def generate_linked(program,integer,*,prune_output=True,diagnostic_out=None,stri
     from .native_classes import try_generate_classes
     from .frontend import native_namespace_diagnostic
     from .diagnostics import Diagnostic
+    from .native_module_linking import has_relative_imports
     for unit in program.units:
-        namespace_error=native_namespace_diagnostic(unit)
+        namespace_error=native_namespace_diagnostic(unit,mutable_module_name=True)
         if namespace_error is not None:
             if diagnostic_out is not None:diagnostic_out.append(namespace_error)
             return None
         for binding in unit.bindings:
             if (unit.is_module_scope(binding.owner)and binding.role not in {'load','parameter'}
-                    and binding.name in UNIMPLEMENTED_IMPORT_METADATA|{'__package__'}):
+                    and (binding.name in UNIMPLEMENTED_IMPORT_METADATA
+                         or binding.name=='__package__' and has_relative_imports(unit))):
                 node=unit.nodes[binding.node]
                 if diagnostic_out is not None:diagnostic_out.append(Diagnostic(
                     f"changing import metadata binding {binding.name!r} needs dynamic module-spec/relative-import resolution, which is not implemented on the linked native path",unit.filename,node.line,node.column,'E006'))

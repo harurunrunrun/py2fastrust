@@ -1,4 +1,4 @@
-"""Captured predicates and class descriptors use CPython's call protocol."""
+"""Captured text methods and class descriptors use CPython's call protocol."""
 
 import shutil
 import unittest
@@ -52,6 +52,33 @@ try:
 except TypeError as error:
     print(str(error))
 ''',
+        'captured_search': '''text = 'LRR'
+find = text.find
+text = 'L'
+binary = b'LRL'.rfind
+print(find('R', 2), binary(76), str.rfind('LRR', 'R'))
+print(list(map(find, ['R', 'X'])))
+lookup = bytes.index
+print(lookup(b'LRR', 82, -2))
+''',
+        'invalid_search': '''search = str.index
+try:
+    search(b'LR', 'R')
+except TypeError as error:
+    print(str(error))
+try:
+    search()
+except TypeError as error:
+    print(str(error))
+try:
+    search('LR', sub='R')
+except TypeError as error:
+    print(str(error))
+try:
+    'LR'.index('X')
+except ValueError as error:
+    print(str(error))
+''',
     }
 
     def test_bound_receiver_is_retained(self):
@@ -65,3 +92,9 @@ except TypeError as error:
 
     def test_bad_arguments_are_evaluated_and_raise_type_error(self):
         self.check('invalid')
+
+    def test_bound_search_and_descriptor_share_the_direct_kernel(self):
+        self.check('captured_search')
+
+    def test_descriptor_receiver_check_and_search_error_order(self):
+        self.check('invalid_search')

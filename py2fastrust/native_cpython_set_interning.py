@@ -1,9 +1,9 @@
 """Default-GIL CP3.14 constant interning boundary for typed set literals.
 
 CodeType string interning can rebuild a frozenset from its physical traversal.
-The compiler host's intern pool is not a target-state oracle. Source-owned
-interning/reconstruction remains open; closed unchanged or unobserved cases
-retain their existing native lowering.
+Closed unchanged/unobserved cases need no additional metadata. A fresh
+compiler supplies the reconstruction decision for a proved unique literal
+origin in the entry module.
 """
 import ast
 
@@ -55,12 +55,16 @@ def unobserved(model,plan,node,parents):
 
 def certify(emitter,node,record,registry,order_irrelevant):
     from .native_classes import shape,ClassUnsupported
-    if shape(record.key)!='str':return
+    if shape(record.key)!='str':return False
     origins=registry.constant_origins
     values=origins.values(node.elts)if origins is not None else None
     if values is not None and all(type(value)is str for value in values):
         # With at most one distinct entry, any number of reconstructions has
         # exactly the same table order, independently of prior intern state.
-        if len(set(values))<=1 or all(unchanged_string(value)for value in values):return
-    if order_irrelevant():return
-    raise ClassUnsupported(node,'this frozen string-set constant can be reconstructed by CPython CodeType string interning; its source-owned intern-pool and reconstruction history are not implemented yet, and no closed proof erases the resulting order',proof='unchanged or unobserved default-GIL frozen-string constant history')
+        if len(set(values))<=1 or all(unchanged_string(value)for value in values):return False
+        if order_irrelevant():return False
+        from .native_cpython_set_intern_probe import reconstruction
+        rebuilt=reconstruction(emitter,node,registry,values)
+        if rebuilt is not None:return rebuilt
+    elif order_irrelevant():return False
+    raise ClassUnsupported(node,'this frozen string-set constant can be reconstructed by CPython CodeType string interning; a unique original entry-module literal needs fresh CPython metadata, and no closed proof erases the unproved order',proof='unchanged or unobserved default-GIL frozen-string constant history')

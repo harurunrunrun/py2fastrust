@@ -493,6 +493,10 @@ class Builder:
             self.current=after;return
         if isinstance(node,ast.For):
             source_name=self.expression(node.iter);source=self.read(source_name);kind=source.kind;index=None;iterator=None
+            from .native_types import EmptyType,ListType
+            if isinstance(kind,ListType)and isinstance(kind.element,EmptyType):
+                self.statements(node.orelse)
+                return
             if domain(kind)!='range':
                 index='index_'+str(len(self.extra));self.extra[index]=('usize','0');self.emit('frame.'+index+'=0;')
             if domain(kind)=='range':
@@ -523,16 +527,14 @@ class Builder:
             # The subject is evaluated once into the frame. Each case tests its
             # pattern, binds its captures and evaluates its guard in one branch
             # condition, as native_match.emit does without suspension points.
-            from .native_match import _match
+            from .native_match import case_tests
             from .native_classes import Expression
             subject=self.expression(node.subject)
             join=self.new()
             for case in node.cases:
                 value=self.read(subject)
                 holder=self.emitter.fresh()
-                binds=[]
-                test=_match(self.emitter,case.pattern,Expression(holder,value.kind),binds)
-                guard='true'if case.guard is None else self.emitter.condition(case.guard).code
+                test,binds,guard=case_tests(self.emitter,case,Expression(holder,value.kind))
                 condition='{let '+holder+'='+value.code+';if '+test+'{'+''.join(binds)+guard+'}else{false}}'
                 body,following=self.new(),self.new()
                 self.end(('branch',condition,body,following))

@@ -1,6 +1,6 @@
 """Single-pass extrema over captured candidates and canonical key callbacks."""
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 
 from .call_semantics import Argument,CallArguments
 from .references import BuiltinIdentity
@@ -15,6 +15,7 @@ class ExtremaSite:
     callback:object=None
     error:str|None=None
     rich:object=None
+    comparators:dict=field(default_factory=dict)
 
 
 def _sites(model):
@@ -65,6 +66,7 @@ def _mixed_numeric(kinds):
 
 def binding_error(name,count,keywords):
     if not count:return f'TypeError: {name} expected at least 1 argument, got 0'
+    if len(keywords)>2:return f'TypeError: {name}() takes at most 2 keyword arguments ({len(keywords)} given)'
     for key in keywords:
         if key not in {'key','default'}:return f'TypeError: {name}() got an unexpected keyword argument {key!r}'
     if count>1 and 'default'in keywords:return f'TypeError: Cannot specify a default for {name}() with multiple positional arguments'
@@ -94,16 +96,24 @@ def analyze(model,plan,node,name,arguments,keywords,environment,*,factory):
     _contribute(model,result,element,node)
     if 'default'in values:_contribute(model,result,values['default'],node)
     key_kinds=[kind for kind in alternatives(shape(site.key))if kind!='none']if shape(site.key)is not None else[]
+    from .native_cmp_wrappers import factory as cmp_factory,may_compare
+    ordinary=[kind for kind in key_kinds if cmp_factory(kind) is None]
     if key_kinds and not isinstance(shape(element),EmptyType):
         from .native_aot_callables import analyze_values
+        from .native_cmp_keys import analyze_comparison
         inside=Environment(environment)
-        callback=model.cell_for_kind(union_type(*key_kinds))
-        site.callback=analyze_values(model.callable_cells,plan,node,callback,
-            CallArguments((Argument(node),),()),[element],[],inside,identity=('extrema_key',name))
+        for kind in key_kinds:
+            factory_kind=cmp_factory(kind)
+            if factory_kind is not None:
+                site.comparators[kind]=analyze_comparison(model,plan,node,factory_kind,element,inside,identity=('extrema_cmp',name,kind))
+        if ordinary:
+            callback=model.cell_for_kind(union_type(*ordinary))
+            site.callback=analyze_values(model.callable_cells,plan,node,callback,
+                CallArguments((Argument(node),),()),[element],[],inside,identity=('extrema_key',name))
         model.replace_environment(environment,model.join(environment,inside,node,('extrema_key',name)))
     # min_max: PyObject_RichCompareBool(item, best, Py_LT/Py_GT) may call source rich comparisons.
-    score=element if not key_kinds else(site.callback.result if site.callback is not None else None)
-    if score is not None and shape(score)is not None and any(isinstance(kind,InstanceType)for kind in alternatives(shape(score))):
+    score=element if 'none'in alternatives(shape(site.key)) else(site.callback.result if site.callback is not None else None)
+    if score is not None and shape(score)is not None and (may_compare(shape(score))or any(isinstance(kind,InstanceType)for kind in alternatives(shape(score)))):
         inside=Environment(environment)
         index=('extrema_less',name);truth=('extrema_truth',name)
         compared=model.operators.comparison(plan,node,index,ast.Lt()if name=='min'else ast.Gt(),score,score,inside)
@@ -114,8 +124,8 @@ def analyze(model,plan,node,name,arguments,keywords,environment,*,factory):
             site.rich=(index,truth)
     # Tuple candidates compare items by identity, then equality, as sorting does.
     from .native_float_identity import require
-    for branch in key_kinds or['none']:
-        value=element if branch=='none'else(site.callback.result if site.callback is not None else None)
+    for branch in alternatives(shape(site.key)):
+        value=element if branch=='none'else(site.callback.result if branch in ordinary and site.callback is not None else None)
         if value is not None:require(model,plan,node,('extrema',name,branch),value)
     return result
 
@@ -153,14 +163,15 @@ def _select(emitter,node,name,site,arguments,keywords,key,wanted):
     from .native import _string
     element=shape(site.element)
     if element is None:raise ClassUnsupported(node,'the min/max iterable element representation remains unresolved',proof='solved extrema candidate representation')
-    callback_kind=element if key.kind=='none'else shape(site.callback.result)if site.callback is not None else'none'
+    comparator=site.comparators.get(key.kind)
+    callback_kind=element if key.kind=='none'or comparator is not None else shape(site.callback.result)if site.callback is not None else'none'
     if callback_kind is None:raise ClassUnsupported(node,'the min/max key callback result representation remains unresolved',proof='solved extrema key result')
     best=emitter.fresh();saved=emitter.fresh();key_saved=emitter.fresh()
     setup=f'let mut {best}:Option<({emitter.rust_type(element)},{emitter.rust_type(callback_kind)})>=None;'
     def append_item(e,item):
         if isinstance(item.kind,EmptyType):return 'match '+item.code+'{};'
         before,candidate=e.capture(Expression(e.coerce(item,element,node),element))
-        if key.kind=='none':computed=Expression(candidate.code+'.clone()',element)
+        if key.kind=='none'or comparator is not None:computed=Expression(candidate.code+'.clone()',element)
         else:
             from .native_aot_callables import emit_values
             computed=emit_values(e,node,site.callback,Expression('('+key.code+').clone()',key.kind),[Expression(candidate.code+'.clone()',element)],[],callback_kind)
@@ -168,7 +179,11 @@ def _select(emitter,node,name,site,arguments,keywords,key,wanted):
         operator=ast.Lt()if name=='min'else ast.Gt()
         candidate_score,saved_score=Expression(score.code+'.clone()',callback_kind),Expression(key_saved+'.clone()',callback_kind)
         rich=getattr(site,'rich',None)
-        if rich is not None:
+        if comparator is not None:
+            from .native_cmp_keys import compare
+            from .native_cmp_wrappers import factory_value
+            decision=compare(e,node,comparator,factory_value(key),operator,candidate_score,saved_score)
+        elif rich is not None:
             compared=e.model.operators.emit_comparison(e,node,rich[0],operator,candidate_score,saved_score)
             prefix,compared=e.capture(compared)
             decision='{'+prefix+e.truth(compared,node,identity=rich[1])+'}'

@@ -225,7 +225,7 @@ for _name in tuple(vars(iterator_tests.IteratorExecutionTests)):
 
 class SourceGeneratorGuards(unittest.TestCase):
  def test_unsupported_suspension_protocols_are_diagnosed(self):
-  cases=(('yield from [1]','delegat'),('x=yield 1','send'),('yield 1\nreturn 3','StopIteration.value'),('try:\n yield 1\nfinally:\n print(2)','cleanup'))
+  cases=(('yield from (1,)','delegat'),('x=yield 1','send'),('try:\n yield 1\nfinally:\n yield 2','cleanup'))
   for body,fragment in cases:
    src='def values():\n '+body.replace('\n','\n ')+'\nprint(list(values()))\n'
    with self.subTest(src=src):
@@ -233,8 +233,8 @@ class SourceGeneratorGuards(unittest.TestCase):
     self.assertFalse(result.success)
     self.assertIn(fragment,result.diagnostics[0].message)
 
- def test_send_throw_close_and_recursive_resume_are_explicit(self):
-  for operation in ('send(None)','throw(ValueError())','close()'):
+ def test_unimplemented_injection_and_recursive_resume_are_explicit(self):
+  for operation in ('send(7)','throw(StopIteration())'):
    result=transpile('def values():\n yield 1\nstream=values()\nstream.'+operation+'\n',TranspileOptions(license='none'))
    self.assertFalse(result.success)
    self.assertIn('source generator '+operation.split('(')[0],result.diagnostics[0].message)
@@ -243,7 +243,7 @@ class SourceGeneratorGuards(unittest.TestCase):
   self.assertIn('resumable recursive call continuation',result.diagnostics[0].message)
 
  def test_unsupported_statement_diagnostics_name_the_construct(self):
-  cases=(('with manager:\n yield 1','with statement'),('raise ValueError()\nyield 1','raise statement'),('x=1\ndel x\nyield 1','del statement'),('def child():return 1\nyield 1',"nested function definition 'child'"),('class Child:pass\nyield 1',"nested class definition 'Child'"))
+  cases=(('with manager:\n yield 1','with statement'),('x=1\ndel x\nyield 1','del statement'),('class Child:pass\nyield 1',"nested class definition 'Child'"))
   for body,name in cases:
    result=transpile('def values():\n '+body.replace('\n','\n ')+'\nprint(list(values()))\n',TranspileOptions(license='none'))
    self.assertFalse(result.success)

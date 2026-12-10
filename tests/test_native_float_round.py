@@ -12,3 +12,18 @@ CASES = {
 class NativeFloatRoundTests(unittest.TestCase):
     def test_float_round(self):
         compare(self, *CASES['float_round'])
+
+    def test_decimal_rounding_overflow(self):
+        compare(self, """
+try:
+    print(round(1.79e308, -308))
+except OverflowError as exc:
+    print(str(exc))
+for value in (1.49e308, 1.5e308, -1.79e308, 1.7976931348623157e308,
+              float("inf"), float("-inf"), float("nan"), -0.0):
+    for digits in (-309, -308, -307, -290, 2, 324):
+        try:
+            print(round(value, ndigits=digits))
+        except OverflowError as exc:
+            print(str(exc))
+""", '')

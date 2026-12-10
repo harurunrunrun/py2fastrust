@@ -30,6 +30,17 @@ def _is_range(kind):
     return domain(kind) == 'range'
 
 
+def requires_index_frames(unit, analysis):
+    from .native_range_slices import has_range_value
+    from .native_types import alternatives
+
+    owners = {unit.ordinal(node.value) for node in ast.walk(unit.tree)
+              if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load) and not isinstance(node.slice, ast.Slice)}
+    return any('range' in alternatives(facts.expressions.get(owner))
+               or has_range_value(facts.values.get(owner), analysis.heap)
+               for facts in analysis.scopes.values() for owner in owners)
+
+
 def length(emitter, node, value):
     require(emitter.model)
     return emitter.at('class_range_len(&(' + value.code + '))', node)
@@ -165,6 +176,27 @@ fn class_range_text(source:&ClassRange)->String{
  else{format!("range({}, {}, {})",source.start.to_string(),source.stop.to_string(),source.step.to_string())}
 }
 '''
+
+
+def emit_item_at(emitter, node, owner, index):
+    """Read a range by its full integer index, independently of len(range)."""
+    from .native_classes import Expression
+
+    emitter.model.native_range_slices_required = True
+    emitter.model.native_frame_slices_required = True
+    length, position = emitter.fresh(), emitter.fresh()
+    missing = emitter.at('Err::<NativeInt,String>("IndexError: range object index out of range".to_owned())', node)
+    setup = f'let {length}=class_range_structural_length(&({owner.code}));let {position}={index.code};'
+    if emitter.model.integer == 'bigint':
+        normalized = f'let {position}=if {position}.is_negative(){{{position}.add(&{length})}}else{{{position}}};'
+        check = f'{position}.is_negative()||{position}>={length}'
+        value = f'{owner.code}.start.add(&{position}.mul(&{owner.code}.step))'
+        code = setup + normalized + f'if {check}{{{missing}}}else{{{value}}}'
+    else:
+        normalized = f'let {position}=if {position}<0{{{length}.checked_sub({position}.unsigned_abs() as u128)}}else{{Some({position} as u128)}};'
+        value = f'{owner.code}.start.wrapping_add(({position} as NativeInt).wrapping_mul({owner.code}.step))'
+        code = setup + normalized + f'match {position}{{Some({position}) if {position}<{length}=>{value},_=>{missing}}}'
+    return Expression('{' + code + '}', 'int')
 
 
 def runtime(model):

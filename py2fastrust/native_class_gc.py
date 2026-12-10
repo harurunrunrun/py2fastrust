@@ -62,6 +62,17 @@ def admit(model,graph):
                 cycle=' ('+owner.node.name+' -> '+owner.node.name+')'if name in graph.get(name,())else''
                 raise ClassUnsupported(owner.node,'this class field participates in a reference cycle'+cycle+' and needs an unimplemented collection adapter; the class collector supports callback-free builtin scalars, None, direct source-class references, builtin lists and fixed tuples of these values or their finite alternatives; other shared containers and callable payloads need their own collection adapters',operation='cyclic class field '+owner.node.name+'.'+getattr(field,'name',field_key),types=(('field',kind),),proof='callback-free class/container cycle edges')
     model.gc_classes=frozenset(cyclic)
+    parents={}
+    for owner,children in graph.items():
+        for child in children:parents.setdefault(child,set()).add(owner)
+    reachable=set(cyclic)
+    pending=list(cyclic)
+    while pending:
+        for parent in parents.get(pending.pop(),()):
+            if parent not in reachable:
+                reachable.add(parent)
+                pending.append(parent)
+    model.gc_reaching_classes=frozenset(reachable)
     model.gc_list_kinds=frozenset(kind for name in cyclic
         for field in model.classes[name].fields.values()for kind in _lists(shape(field.cell)))
     return model.gc_classes

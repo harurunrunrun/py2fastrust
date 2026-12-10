@@ -18,9 +18,12 @@ def _sites(model):
     return model.text_translate_sites
 
 
-def _str_type(model, plan, node, environment):
+def _builtin_type(model, plan, node, environment):
     from .references import BuiltinIdentity
-    return isinstance(node, ast.Name) and model.builtin_identity(plan, node, environment) == BuiltinIdentity('str')
+    if isinstance(node, ast.Name):
+        identity = model.builtin_identity(plan, node, environment)
+        if isinstance(identity, BuiltinIdentity):return identity.name
+    return None
 
 
 def analyze_call(model, plan, node, environment):
@@ -30,11 +33,15 @@ def analyze_call(model, plan, node, environment):
     function = node.func
     if not isinstance(function, ast.Attribute) or function.attr not in ('maketrans', 'translate'):return None
     receiver = None
-    if function.attr == 'maketrans' and _str_type(model, plan, function.value, environment):pass
-    else:
+    builtin = _builtin_type(model, plan, function.value, environment)
+    if function.attr == 'maketrans' and builtin in {'bytes', 'bytearray'}:
+        return _analyze_bytes_maketrans(model, plan, node, environment, builtin, False)
+    if function.attr != 'maketrans' or builtin != 'str':
         receiver = model.expression(plan, function.value, environment)
         tag = domain(shape(receiver))
         if tag is None and not model.final:return model.cell(plan, node)
+        if tag in {'bytes', 'bytearray'} and function.attr == 'maketrans':
+            return _analyze_bytes_maketrans(model, plan, node, environment, tag, True)
         if tag == 'bytes' and function.attr == 'translate':return _analyze_bytes(model, plan, node, environment)
         if tag != 'str':return None
     if node.keywords or any(isinstance(argument, ast.Starred) for argument in node.args):
@@ -91,12 +98,15 @@ def emit_call(emitter, node):
         # A str instance receiver is evaluated; the builtin str type name is not.
         before, receiver = emitter.capture(emitter.expression(node.func.value))
         setup += before
-        if method == 'maketrans':setup += 'let _=' + receiver.code + ';'
+        if method in {'maketrans', 'bytes_maketrans'}:setup += 'let _=' + receiver.code + ';'
     arguments = []
     for argument in list(node.args) + [keyword.value for keyword in node.keywords]:
         before, value = emitter.capture(emitter.expression(argument))
         setup += before
         arguments.append(value)
+    if method == 'bytes_maketrans':
+        result = _emit_bytes_maketrans(emitter, node, arguments, record)
+        return Expression('{' + setup + result.code + '}', result.kind)
     if method == 'bytes_translate':return Expression('{' + setup + _translate_bytes(emitter, node, receiver, arguments, record) + '}', 'bytes')
     if method == 'translate':return Expression('{' + setup + _translate(emitter, node, receiver, arguments[0]) + '}', 'str')
     wanted = emitter.kind(node)
@@ -192,3 +202,63 @@ def _translate_bytes(emitter, node, receiver, arguments, kinds):
     mapped = (table + '[*' + byte + ' as usize]') if kinds[0] == 'bytes' else '*' + byte
     code += ('let ' + out + ':Vec<u8>=' + data + '.iter().filter(|' + byte + '|!' + delete + '[**' + byte + ' as usize]).map(|' + byte + '|' + mapped + ').collect();' + out)
     return code
+
+
+def _analyze_bytes_maketrans(model, plan, node, environment, owner, evaluated):
+    from .native_classes import ClassUnsupported, domain, shape
+    from .native_types import EMPTY
+    if any(isinstance(argument, ast.Starred) for argument in node.args) or any(
+            keyword.arg is None for keyword in node.keywords):
+        raise ClassUnsupported(node, owner + '.maketrans needs a typed expansion of *args or **kwargs',
+                               proof='bytes maketrans expanded arguments')
+    kinds = [shape(model.expression(plan, argument, environment))
+             for argument in [*node.args, *(keyword.value for keyword in node.keywords)]]
+    if any(kind is None for kind in kinds) and not model.final:return model.cell(plan, node)
+    failure = None
+    if node.keywords:
+        failure = f'TypeError: {owner}.maketrans() takes no keyword arguments'
+    elif len(kinds) != 2:
+        failure = f'TypeError: maketrans expected 2 arguments, got {len(kinds)}'
+    else:
+        for index, kind in enumerate(kinds):
+            if domain(kind) in {'bytes', 'bytearray'}:continue
+            if domain(kind) in {'none', 'bool', 'int', 'int_bool', 'float', 'complex', 'str',
+                                'list', 'tuple', 'tuple_sequence'}:
+                failure = index
+                break
+            raise ClassUnsupported(node, owner + '.maketrans supports bytes and bytearray inputs; '
+                                   'this argument needs its buffer-export protocol',
+                                   types=((f'argument {index + 1}', kind),), proof='bytes maketrans buffer')
+    _sites(model)[plan.index, id(node)] = ('bytes_maketrans', failure, evaluated)
+    return model.cell(plan, node, 'bytes' if failure is None else EMPTY)
+
+
+def _emit_bytes_maketrans(emitter, node, arguments, failure):
+    from .native import _string
+    from .native_class_builtins import _error, _type_name
+    from .native_classes import Expression
+    wanted = emitter.kind(node)
+    if failure is not None:
+        if isinstance(failure, int):
+            name = _type_name(emitter, arguments[failure], node)
+            message = f"""format!("TypeError: a bytes-like object is required, not '{{}}'",{name})"""
+        else:
+            message = _string(failure) + '.to_owned()'
+        return _error(emitter, node, wanted, message)
+    captures = []
+    raw = []
+    for value in arguments:
+        if value.kind == 'bytes':
+            raw.append(value.code)
+        else:
+            borrowed = emitter.fresh()
+            captures.append(f'let {borrowed}={value.code}.0.borrow();')
+            raw.append(borrowed)
+    left, right, table, source, target = (emitter.fresh() for _ in range(5))
+    unequal = _error(emitter, node, wanted, _string('ValueError: maketrans arguments must have same length') + '.to_owned()')
+    code = (f'let {left}=({raw[0]}).as_slice();let {right}=({raw[1]}).as_slice();'
+            f'if {left}.len()!={right}.len(){{{unequal.code};}}'
+            f'let mut {table}:Vec<u8>=(0..=255).collect();'
+            f'for (&{source},&{target}) in {left}.iter().zip({right}){{'
+            f'{table}[{source} as usize]={target};}}{table}')
+    return Expression(''.join(captures) + code, 'bytes')

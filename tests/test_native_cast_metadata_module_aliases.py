@@ -34,11 +34,13 @@ class ModuleAliasMetadata(unittest.TestCase):
     def test_module_receiver_captured_before_index(self):self.check('module_receiver_captured_before_index')
 
 class ExistingModuleDeletionBoundaries(unittest.TestCase):
-    def test_metadata_does_not_erase_unimplemented_module_deletion(self):
+    def test_metadata_does_not_erase_the_builtin_module_deletion_boundary(self):
         for name in ('constructed_alias_survives_deleted_export','module_alias_deleted'):
             for mode in ('i64','i128','bigint'):
                 with self.subTest(name=name,mode=mode):
                     result=transpile(CASES[name],TranspileOptions(integer=mode,filename="metadata_module_deletion.py",license="none"))
                     self.assertFalse(result.success)
-                    self.assertIn('attribute-deletion protocol',result.diagnostics[0].message)
-                    self.assertIn('typing.Tuple',result.diagnostics[0].message)
+                    diagnostic=result.diagnostics[0]
+                    self.assertEqual((diagnostic.code,diagnostic.line),('E006',3))
+                    self.assertIn('linked source-module namespace identity',diagnostic.message)
+                    self.assertIn('typing.Tuple',diagnostic.message)

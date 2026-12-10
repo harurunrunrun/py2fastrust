@@ -41,8 +41,9 @@ def requires_frames(unit,analysis):
     from .native_functools_reduce import FunctoolsAdapter
     from .native_frame_heapq import HeapAdapter
     from .native_class_counters import CollectionsAdapter
+    from .native_statistics import StatisticsAdapter
     adapters={'itertools':ItertoolsAdapter,'functools':FunctoolsAdapter,
-              'heapq':HeapAdapter,'collections':CollectionsAdapter}
+              'heapq':HeapAdapter,'collections':CollectionsAdapter,'statistics':StatisticsAdapter}
     from .native_constraints import MethodValue
     def eager(identity,position,keyword):
         if isinstance(identity,MethodValue):
@@ -107,12 +108,6 @@ class Registry:
         from .native_types import EMPTY
         if any(clause.is_async for clause in node.generators):
             raise ClassUnsupported(node,'async generator-expression iteration requires asynchronous Python iterator protocols; native retained expressions currently use synchronous for clauses',proof='retained generator-expression async iteration')
-        if len(node.generators)>1:
-            assignment=next((child for child in ast.walk(node)if isinstance(child,ast.NamedExpr)),None)
-            if assignment is not None:
-                raise ClassUnsupported(assignment,'assignment expressions inside multi-clause retained generators need a suspension-aware enclosing-binding effect proof; that additional walrus adapter is not implemented',proof='retained nested-generator assignment-expression effects')
-        if parent.class_body is not None:
-            raise ClassUnsupported(node,'a retained generator expression created in a class namespace requires class-body closure and global lookup separation; that capture context is not implemented',proof='retained generator-expression class namespace capture')
         key=parent.index,id(node)
         record=self.sites.get(key)
         if record is None:
@@ -131,10 +126,11 @@ class Registry:
             self.sites[key]=record;self.records.append(record)
             lexical=self.model.lexical
             known_scopes=set(lexical.scope_plans)
-            if not self.model.lambda_cells.register_scope(lexical,metadata.parent):
+            lexical_parent=self.model.lambda_cells.comprehension_parent(scope)
+            if not self.model.lambda_cells.register_scope(lexical,lexical_parent):
                 raise ClassUnsupported(node,'the retained generator expression has no compiled official enclosing scope for its lexical cells',proof='retained generator-expression lexical ancestry')
             lexical.scope_plans[scope]=frame
-            lexical.parents[scope]=metadata.parent
+            lexical.parents[scope]=lexical_parent
             if scope in lexical.environments:lexical.environments[scope].plan=frame
             fresh_scopes=(set(lexical.scope_plans)-known_scopes)|{scope}
             for binding in self.model.iter_bindings():
@@ -208,23 +204,28 @@ class Registry:
 
     def capture(self,emitter,expression):
         lexical=self.model.lexical;scope=expression.scope;fields=[];setup=''
-        own=lexical.environments.get(scope)if expression.body is not None else None
-        if own is not None:
+        environment=self.owned_environment(expression)
+        if environment==scope:
             before,context=self.model.lambda_cells.comprehension_initialize(emitter,expression.node)
             setup+=before;fields.append('environment:'+context[1])
             lexical.active.add(scope)
-        else:
-            parent=lexical.parent_scope(expression.frame)
-            if parent is not None and parent in lexical.environments:
-                fields.append('parent:('+lexical.expression_environment(emitter,parent)+').clone()')
+        elif environment is not None:
+            fields.append('parent:('+lexical.expression_environment(emitter,environment)+').clone()')
         return setup,fields
+
+    def owned_environment(self,expression):
+        lexical=self.model.lexical
+        if expression.body is not None and expression.scope in lexical.environments:return expression.scope
+        parent=lexical.parent_scope(expression.frame)
+        return parent if parent in lexical.environments else None
 
     def bindings(self,expression):
         from .native_classes import shape
+        from .frontend import lexical_targets
         result=[]
         for clause in expression.node.generators:
-            for target in ast.walk(clause.target):
-                if not isinstance(target,ast.Name)or self.model.lexical.field_for(target)is not None:continue
+            for target in lexical_targets(clause.target):
+                if self.model.lexical.field_for(target)is not None:continue
                 name=self.model.resolved_name(expression.frame,target)
                 cell=self.model.records[expression.frame.index,id(target)]
                 entry=name,shape(cell)
@@ -240,16 +241,15 @@ class Registry:
         emitter.primitive_parameters={};emitter.readonly_owned_parameters={}
         emitter.owned_local_lists={};emitter.owned_matrices={};emitter.record_places={}
         fields=['scope:ClassScope','outer:'+emitter.rust_type(expression.outer)]
-        lexical=self.model.lexical;own=lexical.environments.get(scope)if expression.body is not None else None
-        if own is not None:
+        lexical=self.model.lexical
+        environment=self.owned_environment(expression)
+        if environment==scope:
             fields.append('environment:Rc<'+lexical.environment_type(scope)+'>')
             emitter.comprehension_environments={scope:'frame.environment'}
-            if own.parent:emitter.lexical_environment_override='frame.environment.parent.clone()'
-        else:
-            parent=lexical.parent_scope(frame)
-            if parent is not None and parent in lexical.environments:
-                fields.append('parent:Rc<'+lexical.environment_type(parent)+'>')
-                emitter.lexical_environment_override='frame.parent.clone()'
+            if lexical.environments[scope].parent:emitter.lexical_environment_override='frame.environment.parent.clone()'
+        elif environment is not None:
+            fields.append('parent:Rc<'+lexical.environment_type(environment)+'>')
+            emitter.lexical_environment_override='frame.parent.clone()'
         body=''
         if expression.body is not None:
             self.synchronous(expression)
@@ -359,21 +359,18 @@ class Adapter:
     def owned(self,record):
         from .native_classes import shape
         expression=record.expression
-        values=(expression.outer,shape(record.element))
-        if len(expression.node.generators)>1:
-            values+=expression.inners
-            if expression.body is not None:values+=tuple(kind for _,kind in record.expression_registry.bindings(expression))
+        values=(expression.outer,shape(record.element),*expression.inners)
+        if expression.body is not None:values+=tuple(kind for _,kind in record.expression_registry.bindings(expression))
         return tuple(value for value in values if value is not None)
     def demand(self,iterators,plan,node,record,environment,active):return registry(iterators.model).demand(plan,node,record,environment,active)
     def may_call(self,iterators,record,seen):return True
     def fields(self,emitter,record):return 'frame:Option<ClassRetainedExpressionFrame_'+str(record.index)+'>,running:bool'
     def lifetime_edges(self,model,record,edges,targets):
-        expression=record.expression;lexical=model.lexical;scope=expression.scope
-        parent=scope if expression.body is not None and scope in lexical.environments else lexical.parent_scope(expression.frame)
-        if parent is not None and parent in lexical.environments:edges['iterator',record.index].add(('environment',parent))
+        environment=record.expression_registry.owned_environment(record.expression)
+        if environment is not None:edges['iterator',record.index].add(('environment',environment))
     def pull(self,iterators,emitter,node,value,active):
         from .native_classes import Expression,shape
-        from .native_iterator_stop_policy import callback_call
+        from .native_iterator_stop_policy import callback_call,generator_exit
         record=value.kind.record;expression=record.expression
         registry(iterators.model).synchronous(expression)
         handle,state,frame,outcome=(emitter.fresh()for _ in range(4))
@@ -383,7 +380,7 @@ class Adapter:
         code=('{let '+handle+'=('+value.code+').clone();let mut '+frame+'={let mut '+state+'='+handle+'.borrow_mut();if '+state+'.running{'+error+';}'+state+'.running=true;'+state+'.frame.take()};'
               'let '+outcome+'=match '+frame+'.as_mut(){Some(frame)=>'+called+',None=>Ok(None)};'
               '{let mut '+state+'='+handle+'.borrow_mut();'+state+'.running=false;if matches!(&'+outcome+',Ok(Some(_)))||(matches!(&'+outcome+',Err(_))&&!'+emitter.iterator_callback_context+'){'+state+'.frame='+frame+';}}'
-              +outcome+'.map_err(|error|{if class_exception_is_stop(&error){'+emitter.iterator_callback_context+'=false;class_exception_generator_stop(error,'+str(node.lineno)+','+emitter.location_code()+')}else{error}})?}')
+              +generator_exit(emitter,node,outcome)+'?}')
         return Expression(code,shape(record.element))
 
 

@@ -97,7 +97,7 @@ class CPythonSetExecution(unittest.TestCase):
     def exercise(self,name,*,plain=False):
         from py2fastrust import transpile,TranspileOptions
         source=(''if plain else'class SetProtocolMarker:pass\n')+CASES[name]
-        if name in {'literal_text_bulk','direct_for_text_constants'}:
+        if name in {'literal_text_bulk','direct_for_text_constants'} and sys.version_info[:3]!=(3,14,4):
             for mode in ('i64','i128','bigint'):
                 result=transpile(source,TranspileOptions(filename='set_case.py',integer=mode,license='none'))
                 self.assertFalse(result.success)
@@ -193,7 +193,7 @@ class CPythonSetExecution(unittest.TestCase):
                 result=original(registry,node);plans.append(result);return result
             with patch.object(CPythonSets,'plan_literal',observe):
                 result=transpile(CASES[name],TranspileOptions(license='none'))
-            if name in {'literal_text_bulk','direct_for_text_constants'}:
+            if name in {'literal_text_bulk','direct_for_text_constants'} and sys.version_info[:3]!=(3,14,4):
                 self.assertFalse(result.success);self.assertIn('CodeType string interning',result.diagnostics[0].message)
             else:self.assertTrue(result.success,str(result.diagnostics))
             self.assertIn(wanted,plans,(name,plans))

@@ -13,7 +13,7 @@ BINARY={
  ast.BitAnd:('and','&'),ast.BitOr:('or','|'),ast.BitXor:('xor','^')}
 UNARY={ast.UAdd:('__pos__','+'),ast.USub:('__neg__','-'),ast.Invert:('__invert__','~')}
 UNARY_SLOTS=frozenset(name for name,_ in UNARY.values())
-SUPPORTED_SLOTS=UNARY_SLOTS|{'__contains__','__getitem__','__iter__','__repr__','__setitem__','__delitem__','__str__','__len__','__bool__','__reversed__'}
+SUPPORTED_SLOTS=UNARY_SLOTS|{'__contains__','__getitem__','__iter__','__repr__','__setitem__','__delitem__','__str__','__len__','__length_hint__','__bool__','__reversed__','__index__','__format__'}
 
 BINARY_SLOTS=frozenset('__'+prefix+name+'__'for name,_ in BINARY.values()for prefix in ('','r','i'))
 COMPARISON={ast.Eq:('__eq__','__eq__','=='),ast.NotEq:('__ne__','__ne__','!='),ast.Lt:('__lt__','__gt__','<'),ast.LtE:('__le__','__ge__','<='),ast.Gt:('__gt__','__lt__','>'),ast.GtE:('__ge__','__le__','>=')}
@@ -27,6 +27,7 @@ class Phase:
     reverse:bool
     site:object
     negate:bool=False
+    derived:tuple|None=None
 
 
 @dataclass
@@ -43,6 +44,7 @@ class BinarySite:
     result:object
     operator:object
     branches:dict=field(default_factory=dict)
+    inplace:bool=False
 
 
 class Operators:
@@ -51,6 +53,7 @@ class Operators:
         self.sites={}
         self.unary_sites={}
         self.comparison_sites={}
+        self.cmp_wrappers={}
         from .native_callback_effects import register
         register(model,self.may_call)
 
@@ -58,7 +61,8 @@ class Operators:
         prefix=(plan.index,id(node))
         return (any(key[:2]==prefix and any(branch.phases for branch in site.branches.values())for key,site in self.sites.items())
                 or any(key[:2]==prefix and any(branch.phases for branch in site.branches.values())for key,site in self.unary_sites.items())
-                or any(key[:2]==prefix and any(branch.phases for branch in site.branches.values())for key,site in self.comparison_sites.items()))
+                or any(key[:2]==prefix and any(branch.phases for branch in site.branches.values())for key,site in self.comparison_sites.items())
+                or any(key[:2]==prefix and callbacks for key,callbacks in self.cmp_wrappers.items()))
 
     def _slot(self,kind,name,node):
         from .native_classes import InstanceType,ClassUnsupported
@@ -79,11 +83,8 @@ class Operators:
         """Whether instance kind ``derived`` is a proper subclass of instance kind ``base``."""
         from .native_classes import InstanceType
         if not(isinstance(derived,InstanceType)and isinstance(base,InstanceType))or derived==base:return False
-        target=self.model.classes[base.name];owner=getattr(self.model.classes[derived.name],'base',None)
-        while owner is not None:
-            if owner is target:return True
-            owner=getattr(owner,'base',None)
-        return False
+        from .native_class_inheritance import _ancestors
+        return self.model.classes[base.name] in _ancestors(self.model.classes[derived.name])
 
     def _overloaded(self,left,right,name):
         """typeobject.c method_is_overloaded: right defines ``name`` differently from left."""
@@ -102,30 +103,33 @@ class Operators:
             if kind is None or kind==NOT_IMPLEMENTED:continue
             if not self.model.namespace.contribute(result,child,node,force=True):self.model.contribute(result,child,node)
 
-    def binary(self,plan,node,operator,left,right,environment,*,identity=None):
+    def binary(self,plan,node,operator,left,right,environment,*,identity=None,inplace=False):
         from .native_classes import Cell,shape,InstanceType,ClassUnsupported,merge
         from .native_types import alternatives
         from .native_union_sequences import branches
         from .native_aot_callables import analyze_values
-        if not any(isinstance(kind,InstanceType)or kind==NOT_IMPLEMENTED for value in (left,right)for kind in alternatives(shape(value))):return None
-        spec=BINARY.get(type(operator))
+        operation=operator if isinstance(operator,type)else type(operator)
+        matrix=operation is ast.MatMult
+        if not matrix and not any(isinstance(kind,InstanceType)or kind==NOT_IMPLEMENTED for value in (left,right)for kind in alternatives(shape(value))):return None
+        spec=BINARY.get(operation)
         if spec is None:raise ClassUnsupported(node,"this source numeric operation has no registered original-operator slot plan",proof="registered numeric operator slots")
         if environment is None:
             raise ClassUnsupported(node,"source numeric special methods may mutate bindings; this implicit arithmetic caller does not yet supply its original typed environment",proof="source operator callback effects and argument environment")
         key=(plan.index,id(node),identity)
-        site=self.sites.setdefault(key,BinarySite(self.model.cell(plan,node,identity=identity),operator))
+        inplace=inplace or isinstance(node,ast.AugAssign)
+        site=self.sites.setdefault(key,BinarySite(self.model.cell(plan,node,identity=identity),operator,inplace=inplace))
         site.branches={}
         name,_=spec
         for first in branches(left):
             for second in branches(right):
                 a,b=shape(first),shape(second)
                 from .native_vendored_guards import check_slot
-                if isinstance(a,InstanceType)and not(isinstance(node,ast.AugAssign)and'__i'+name+'__'in self.model.classes[a.name].methods):
+                if isinstance(a,InstanceType)and not(inplace and'__i'+name+'__'in self.model.classes[a.name].methods):
                     check_slot(self.model,plan,node,self.model.classes[a.name],'__'+name+'__')
                 if isinstance(b,InstanceType)and a!=b:check_slot(self.model,plan,node,self.model.classes[b.name],'__r'+name+'__')
                 branch=Branch(first,second);site.branches[(a,b)]=branch
                 candidates=[]
-                if isinstance(node,ast.AugAssign):candidates.append((a,'__i'+name+'__',False))
+                if inplace:candidates.append((a,'__i'+name+'__',False))
                 # slot_nb_*: a right operand of a proper subclass whose reflected
                 # method overrides the left type's goes first (method_is_overloaded).
                 reflected_first=self._subclass(b,a)and self._overloaded(a,b,'__r'+name+'__')
@@ -147,9 +151,20 @@ class Operators:
                     if NOT_IMPLEMENTED not in alternatives(returned):
                         branch.complete=True;stopped=True;break
                 if not stopped:
+                    if operation is ast.Mult:
+                        from .native_classes import domain
+                        from .native_index_protocol import guard_unimplemented_source_index
+                        sequences={'list','tuple','tuple_sequence','str','bytes','bytearray','array'}
+                        if domain(a)in sequences:
+                            guard_unimplemented_source_index(self.model,node,second,'sequence repetition')
+                        if domain(b)in sequences:
+                            guard_unimplemented_source_index(self.model,node,first,'sequence repetition')
+                    if operation is ast.Mod and a in {'str','bytes'}:
+                        from .native_percent_format import guard_source_index
+                        guard_source_index(self.model,node,second)
                     from .native_list_inplace_iterables import applies as list_inplace
                     builtin_list = list_inplace(node, operator, a)
-                    if not builtin_list and (isinstance(a,InstanceType)or isinstance(b,InstanceType)or a==NOT_IMPLEMENTED or b==NOT_IMPLEMENTED):
+                    if matrix or not builtin_list and (isinstance(a,InstanceType)or isinstance(b,InstanceType)or a==NOT_IMPLEMENTED or b==NOT_IMPLEMENTED):
                         branch.fallback='error'
                     else:
                         branch.fallback=self.model.binary_builtin(plan,node,operator,first,second,identity=('numeric_builtin',identity,a,b),environment=environment)
@@ -176,7 +191,7 @@ class Operators:
                 raise ClassUnsupported(node,"numeric callback return alternatives remain unresolved before native emission",proof="complete numeric method result alternatives")
             def step(index):
                 if index==len(branch.phases):
-                    if branch.fallback=='error':return self._error(emitter,operator,first,second,node,wanted)
+                    if branch.fallback=='error':return self._error(emitter,operator,first,second,node,wanted,inplace=site.inplace)
                     if branch.fallback is None:raise ClassUnsupported(node,"numeric dispatch has no proved terminal result or fallback",proof="complete numeric dispatch chain")
                     return emitter.binary_builtin(operator,first,second,node,wanted,identity=('numeric_builtin',identity,first.kind,second.kind)).code
                 phase=branch.phases[index]
@@ -272,6 +287,10 @@ class Operators:
         return Expression(code,wanted)
 
     def _has_comparison(self,kind):
+        from .native_cmp_wrappers import may_compare
+        return may_compare(kind)or self._has_source_comparison(kind)
+
+    def _has_source_comparison(self,kind):
         from .native_classes import InstanceType
         from .native_types import alternatives
         return any(isinstance(child,InstanceType)and COMPARISON_SLOTS.intersection(self.model.classes[child.name].methods)for child in alternatives(kind))
@@ -286,21 +305,35 @@ class Operators:
         return False
 
     def comparison(self,plan,node,index,operator,left,right,environment,*,canonical_slots=False):
+        from .native_cmp_wrappers import analyze_comparison as compare_wrappers
+        wrapped=compare_wrappers(self,plan,node,index,operator,left,right,environment)
+        if wrapped is not None:return wrapped
         from .native_source_contains import analyze as analyze_contains
         contained=analyze_contains(self,plan,node,index,operator,left,right,environment)
         if contained is not None:return contained
         from .native_list_rich_search import analyze_compare as list_rich
         searched=list_rich(self,plan,node,index,operator,left,right,environment)
         if searched is not None:return searched
-        from .native_classes import Cell,shape,ClassUnsupported,InstanceType,merge
-        from .native_union_sequences import branches
+        from .native_classes import shape,ClassUnsupported
         from .native_types import alternatives
-        from .native_aot_callables import analyze_values
         if isinstance(operator,(ast.Is,ast.IsNot)):return None
         a,b=shape(left),shape(right)
+        from .native_comparisons import ORDERING
+        from .native_class_storage import mismatched_list_tuple
+        if type(operator)in ORDERING and all(mismatched_list_tuple(x,y)
+                for x in alternatives(a)for y in alternatives(b)):return None
         if self._nested_comparison(a)or self._nested_comparison(b):
             raise ClassUnsupported(node,"this container comparison can invoke user special-method callbacks (__eq__, __ne__, __lt__, __le__, __gt__, __ge__); fallible live-element iteration and identity shortcuts are not implemented by the current container comparator",proof="implicit container rich-comparison callback demand")
         if type(operator)not in COMPARISON:return None
+        return self._rich_comparison(plan,node,index,type(operator),left,right,environment,canonical_slots=canonical_slots)
+
+    def _rich_comparison(self,plan,node,index,operation,left,right,environment,*,canonical_slots=False):
+        from .native_aot_callables import analyze_values
+        from .native_classes import Cell, Environment, shape, ClassUnsupported, InstanceType, merge
+        from .native_source_class_decorators import ORDER_RECIPES
+        from .native_types import alternatives
+        from .native_union_sequences import branches
+        a,b=shape(left),shape(right)
         if not(self._has_comparison(a)or self._has_comparison(b)
                or canonical_slots and any(isinstance(kind,InstanceType)for kind in(*alternatives(a),*alternatives(b)))):return None
         def lookup(kind,slot):
@@ -310,8 +343,8 @@ class Operators:
             if selected is not None:self.model.class_namespaces.observe_method(selected,node)
             return selected
         key=plan.index,id(node),index
-        site=self.comparison_sites.setdefault(key,BinarySite(self.model.cell(plan,node,identity=('rich_comparison',index)),operator));site.branches={}
-        slots=COMPARISON[type(operator)]
+        site=self.comparison_sites.setdefault(key,BinarySite(self.model.cell(plan,node,identity=('rich_comparison',index)),operation));site.branches={}
+        slots=COMPARISON[operation]
         for first in branches(left):
             for second in branches(right):
                 a,b=shape(first),shape(second);branch=Branch(first,second);site.branches[(a,b)]=branch
@@ -319,46 +352,91 @@ class Operators:
                 # do_richcompare tries the reflected method of a right operand of a proper subclass first.
                 order=((b,slots[1],True),(a,slots[0],False))if self._subclass(b,a)else((a,slots[0],False),(b,slots[1],True))
                 for rank,(kind,slot,reverse)in enumerate(order):
-                    member=lookup(kind,slot);negate=False
-                    if member is None and isinstance(operator,ast.NotEq):member=lookup(kind,'__eq__');negate=member is not None
+                    member=lookup(kind,slot);negate=False;recipe=None
+                    if member is None and operation is ast.NotEq:member=lookup(kind,'__eq__');negate=member is not None
+                    if member is None and isinstance(kind,InstanceType):
+                        owner=self.model.classes[kind.name]
+                        root=getattr(owner,'total_ordering_root',None)
+                        recipe=ORDER_RECIPES.get(root,{}).get(slot)
+                        if recipe is not None:
+                            member=lookup(kind,root)
                     if member is None:continue
                     args=[second,first]if reverse else[first,second]
                     metadata=CallArguments((Argument(node),Argument(node)),())
                     callback=analyze_values(self.model.callable_cells,plan,node,member.function_cell,metadata,args,[],environment,identity=('rich_phase',index,a,b,rank))
-                    branch.phases.append(Phase(member,reverse,callback,negate))
+                    phase=Phase(member,reverse,callback,negate)
+                    branch.phases.append(phase)
                     returned=shape(callback.result)
                     if returned is None:stopped=True;break
-                    if negate:
+                    if recipe is not None:
+                        expression,secondary=recipe
+                        secondary_index=('total_ordering',index,a,b,rank)
+                        if any(kind not in {'bool',NOT_IMPLEMENTED} for kind in alternatives(returned)):
+                            raise ClassUnsupported(node,'functools.total_ordering needs a bool or NotImplemented from its root comparison',
+                                                   types=(('ordering result',returned),),proof='generated ordering return representation')
+                        if 'bool' in alternatives(returned):
+                            self.model.contribute(site.result,Cell('bool'),node)
+                            if secondary is not None:
+                                condition=Environment(environment)
+                                result=self._rich_comparison(plan,node,secondary_index,secondary,*args,condition)
+                                self.model.replace_environment(environment,self.model.join(environment,condition,node,'total_ordering_comparison'))
+                                if shape(result) not in {None,'bool'}:
+                                    raise ClassUnsupported(node,'functools.total_ordering needs a boolean equality comparison result',
+                                                           proof='generated ordering equality result')
+                        phase.derived=(expression,secondary,secondary_index)
+                    elif negate:
                         if any(kind!=NOT_IMPLEMENTED for kind in alternatives(returned)):self.model.contribute(site.result,Cell('bool'),node)
                     else:self._include(site.result,callback.result,node)
                     if NOT_IMPLEMENTED not in alternatives(returned):branch.complete=True;stopped=True;break
                 if not stopped:
+                    if isinstance(index,tuple) and index[0]=='total_ordering' and a==b and isinstance(a,InstanceType):
+                        from .native_class_identity_demand import observe_implicit
+                        observe_implicit(self.model,plan,node,index,(a,),'total_ordering default equality')
                     branch.fallback='builtin';branch.complete=True
                     self.model.contribute(site.result,Cell('bool'),node)
         if self.model.final and shape(site.result)is None:merge(site.result,Cell('none'),node)
         return site.result
 
     def emit_comparison(self,emitter,node,index,operator,left,right,*,repeat_left_not_implemented_if=None):
+        if isinstance(node,ast.Compare):
+            from .native_call_identity import comparison as identity_comparison
+            code=identity_comparison(emitter,node,index,operator,left,right)
+            if code is not None:
+                from .native_classes import Expression
+                return Expression(code,'bool')
+        from .native_cmp_wrappers import emit_comparison as compare_wrappers
+        wrapped=compare_wrappers(self,emitter,node,index,operator,left,right)
+        if wrapped is not None:return wrapped
         from .native_source_contains import emit as emit_contains
         contained=emit_contains(self,emitter,node,index,operator,left,right)
         if contained is not None:return contained
         from .native_list_rich_search import emit_compare as list_rich
         searched=list_rich(self,emitter,node,index,operator,left,right)
         if searched is not None:return searched
+        return self._emit_rich_comparison(emitter,node,index,operator,left,right,
+                                          repeat_left_not_implemented_if=repeat_left_not_implemented_if)
+
+    def _emit_rich_comparison(self,emitter,node,index,operator,left,right,*,repeat_left_not_implemented_if=None):
         from .native_classes import Expression,shape,InstanceType,ClassUnsupported
         from .native_unions import project,union_kind
         from .native_aot_callables import emit_values
         from .native_module_linking import ClassReferenceType
         site=self.comparison_sites.get((emitter.plan.index,id(node),index))
         if site is None:return None
+        operation=operator if isinstance(operator,type)else type(operator)
         wanted=shape(site.result)
         def pair(first,second):
             branch=site.branches[(first.kind,second.kind)]
             if not branch.complete:raise ClassUnsupported(node,"rich-comparison callback result remains unresolved",proof="complete rich-comparison return alternatives")
             def step(rank,repeated=False):
                 if rank==len(branch.phases):
-                    if isinstance(operator,(ast.Eq,ast.NotEq))and(any(isinstance(value.kind,InstanceType)or value.kind==NOT_IMPLEMENTED for value in (first,second))):
-                        identity=emitter.comparison_builtin(ast.Is()if isinstance(operator,ast.Eq)else ast.IsNot(),first,second,node)
+                    if operation in {ast.Eq,ast.NotEq} and any(isinstance(value.kind,InstanceType)or value.kind==NOT_IMPLEMENTED for value in (first,second)):
+                        if isinstance(operator,type):
+                            from .native_value_classes import identity_equal
+                            identity=(identity_equal(self.model,first.kind,first.code,second.code)
+                                      if first.kind==second.kind else 'false')
+                            if operation is ast.NotEq:identity='!('+identity+')'
+                        else:identity=emitter.comparison_builtin(ast.Is()if operation is ast.Eq else ast.IsNot(),first,second,node)
                         return emitter.coerce(Expression(identity,'bool'),wanted,node)
                     value=emitter.comparison_builtin(operator,first,second,node)
                     return emitter.coerce(Expression(value,'bool'),wanted,node)
@@ -376,7 +454,16 @@ class Operators:
                             return 'if '+repeat_left_not_implemented_if+'{'+step(0,True)+'}else{'+step(1,True)+'}'
                         return step(rank+1,repeated)
                     value=Expression('('+code+').clone()',kind)
-                    if phase.negate:value=Expression('!('+emitter.truth(value,node)+')','bool')
+                    if phase.derived is not None:
+                        recipe,secondary,secondary_index=phase.derived
+                        derived=emitter.truth(value,node)
+                        if recipe.startswith('not'):derived='!('+derived+')'
+                        if secondary is not None:
+                            relation=self._emit_rich_comparison(emitter,node,secondary_index,secondary,*args)
+                            logical='&&' if recipe.endswith('and') else '||'
+                            derived='('+derived+')'+logical+'('+emitter.truth(relation,node)+')'
+                        value=Expression(derived,'bool')
+                    elif phase.negate:value=Expression('!('+emitter.truth(value,node)+')','bool')
                     return emitter.coerce(value,wanted,node)
                 value=project(outcome.kind,outcome.code,select)if union_kind(outcome.kind)else select(outcome.kind,outcome.code)
                 return '{'+setup+value+'}'
@@ -385,9 +472,13 @@ class Operators:
         code=project(left.kind,left.code,lambda kind,code:right_for(Expression('('+code+').clone()',kind)))if union_kind(left.kind)else right_for(left)
         return Expression(code,wanted)
 
+    def _emits_comparison(self,emitter,node):
+        prefix=emitter.plan.index,id(node)
+        return any(key[:2]==prefix for sites in (self.comparison_sites,self.cmp_wrappers)for key in sites)
+
     def emit_compare_expression(self,emitter,node,wanted):
         from .native_classes import Expression
-        if not any(key[:2]==(emitter.plan.index,id(node))for key in self.comparison_sites):return None
+        if not self._emits_comparison(emitter,node):return None
         before,left=emitter.capture(emitter.expression(node.left))
         def tail(index,left):
             setup,right=emitter.capture(emitter.expression(node.comparators[index]))
@@ -401,7 +492,7 @@ class Operators:
 
     def emit_compare_condition(self,emitter,node):
         """A chained comparison consumed only for truth tests each link result once."""
-        if len(node.ops)<2 or not any(key[:2]==(emitter.plan.index,id(node))for key in self.comparison_sites):return None
+        if len(node.ops)<2 or not self._emits_comparison(emitter,node):return None
         before,left=emitter.capture(emitter.expression(node.left))
         def tail(index,left):
             setup,right=emitter.capture(emitter.expression(node.comparators[index]))
@@ -418,7 +509,7 @@ class Operators:
         if type(operator)in COMPARISON and(self._has_comparison(left.kind)or self._has_comparison(right.kind)):
             raise ClassUnsupported(node,"this implicit comparator can call a user rich-comparison method, but its typed callback demand is not registered; direct comparison expressions are supported",proof="implicit rich-comparison callback demand and safe borrowing")
 
-    def _error(self,emitter,operator,left,right,node,wanted):
+    def _error(self,emitter,operator,left,right,node,wanted,*,inplace=False):
         from .native import _string
         from .native_classes import domain
         from .native_class_builtins import _type_name,_error
@@ -435,6 +526,8 @@ class Operators:
             other=right if a in seq else left
             template="can't multiply sequence by non-int of type '{}'";values=[_type_name(emitter,other,node)]
         else:
-            template="unsupported operand type(s) for "+BINARY[type(operator)][1]+": '{}' and '{}'"
+            operation=operator if isinstance(operator,type)else type(operator)
+            symbol=BINARY[operation][1]+('='if operation is ast.MatMult and inplace else'')
+            template="unsupported operand type(s) for "+symbol+": '{}' and '{}'"
             values=[_type_name(emitter,left,node),_type_name(emitter,right,node)]
         return _error(emitter,node,wanted,'format!('+_string('TypeError: '+template)+','+','.join(values)+')').code

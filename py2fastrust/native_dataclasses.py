@@ -387,7 +387,7 @@ def _reaches(model, kind, owner, seen):
 
 def unhashable(model, kind):
     record = record_of_kind(model, kind)
-    return record.owner.node.name if record is not None else None
+    return record.owner.node.name if record is not None and not record.frozen else None
 
 
 def display(model, emitter, owner, receiver):

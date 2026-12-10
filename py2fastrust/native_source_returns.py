@@ -9,7 +9,8 @@ class ReturnSummary:
 
 
 def summary(model,callee):
-    if model.unit is None:return None
+    # A generator call creates a cursor; a body return is its exhaustion payload.
+    if model.unit is None or getattr(callee, 'source_generator', None) is not None:return None
     cache=getattr(model,'source_return_summaries',None)
     if cache is None:
         from .native_constraints import SemanticGraph

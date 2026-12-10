@@ -2,12 +2,15 @@
 from .native_types import alternatives
 
 
-def analyze(model,plan,node,identity,positional,keywords,environment,*,factory):
+def analyze(model,plan,node,identity,positional,keywords,environment,*,factory,expanded=False):
     from .native_classes import Cell,Environment,shape
-    from .native_types import EMPTY
+    from .native_types import EMPTY, EmptyType
     from .native_itertools import ToolCall
-    if any(name!='repeat'for name,value in keywords):
-        invalid=next(name for name,value in keywords if name!='repeat')
+    # CPython checks the keyword count before names and before converting repeat.
+    if len(keywords)>1:
+        return ToolCall(factory('none'),error=f'TypeError: product() takes at most 1 keyword argument ({len(keywords)} given)')
+    if keywords and keywords[0][0]!='repeat':
+        invalid=keywords[0][0]
         return ToolCall(factory('none'),error=f"TypeError: product() got an unexpected keyword argument '{invalid}'")
     fixed_repeat=_fixed_repeat(model,node,keywords)
     if fixed_repeat is not None and fixed_repeat<0:
@@ -19,16 +22,17 @@ def analyze(model,plan,node,identity,positional,keywords,environment,*,factory):
     if not hasattr(record,'pool_element'):record.pool_element=Cell()
     record.input_values=tuple(positional)
     inside=Environment(environment);sources=[]
-    for index,value in enumerate(positional if fixed_repeat!=0 else()):
+    inputs=tuple(value for value in positional if not (expanded and isinstance(shape(value),EmptyType)))
+    for index,value in enumerate(inputs if fixed_repeat!=0 else()):
         if getattr(shape(value),'_native_class_generator',False):
             sources.append(shape(value));item=model.generators.demand(plan,node,value,inside)
         else:
             source=registry.source(plan,node,value,('product',index),environment=environment);sources.append(source)
             item=registry.demand(plan,node,Cell(source),inside)
         registry._contribute(record.pool_element,item,node)
-    if not positional or fixed_repeat==0:registry._contribute(record.pool_element,Cell(EMPTY),node)
+    if not inputs or fixed_repeat==0:registry._contribute(record.pool_element,Cell(EMPTY),node)
     record.input_types=tuple(sources)
-    fixed_rank=None if fixed_repeat is None else len(positional)*fixed_repeat
+    fixed_rank=None if fixed_repeat is None or expanded and fixed_repeat!=0 else len(positional)*fixed_repeat
     record.fixed_fields=(tuple(registry.item(source)for source in sources)*fixed_repeat
                          if fixed_rank is not None and fixed_rank<=64 else None)
     result=(Cell('tuple',record.fixed_fields)if record.fixed_fields is not None
@@ -70,22 +74,40 @@ def repeat_count(emitter,node,value):
 
 
 def emit(emitter,node,identity,call,positional,keywords):
+    return _emit(emitter,node,call,dict(keywords),positional=positional)
+
+
+def emit_expanded(emitter,node,call,vector,kind,keywords):
+    from .native import _string
+    from .native_classes import Expression,shape
+    if call.error:
+        result=shape(call.result)
+        return Expression(emitter.at(f'Err::<{emitter.rust_type(result)},String>({_string(call.error)}.to_owned())',node),result)
+    return _emit(emitter,node,call,dict(keywords),vector=vector,source_kind=kind)
+
+
+def _emit(emitter,node,call,keywords,*,positional=(),vector=None,source_kind=None):
     from .native_classes import Expression,shape
     record=call.iterator;record.emitted=True
-    repeat=dict(keywords).get('repeat')
+    repeat=keywords.get('repeat')
     count=emitter.fresh();dimensions=emitter.fresh();pools=emitter.fresh();indices=emitter.fresh()
+    arity=f'{vector}.len()' if vector is not None else f'{len(positional)}_usize'
     element=shape(record.pool_element);rendered=emitter.rust_type(element)
     code='let '+count+'='+('1_usize'if repeat is None else repeat_count(emitter,node,repeat))+';'
-    checked=emitter.at(f'{len(positional)}_usize.checked_mul({count}).filter(|value|*value<=isize::MAX as usize).ok_or_else(||"OverflowError: repeat argument too large".to_owned())',node)
+    checked=emitter.at(f'{arity}.checked_mul({count}).filter(|value|*value<=isize::MAX as usize).ok_or_else(||"OverflowError: repeat argument too large".to_owned())',node)
     code+='let '+dimensions+'='+checked+';let mut '+pools+':Vec<Rc<Vec<'+rendered+'>>>=Vec::new();let mut '+indices+':Vec<usize>=Vec::new();'
     for target in (pools,indices):code+=emitter.at(target+'.try_reserve_exact('+dimensions+').map_err(|_|"MemoryError".to_owned())',node)+';'
     code+=indices+'.resize('+dimensions+',0);if '+count+'>0{'
     for value,source_kind in zip(positional,record.input_types):
         pool=emitter.fresh();code+=collect_pool(emitter,node,value,source_kind,element,pool)
         code+=pools+'.push(Rc::new('+pool+'));'
-    if positional:
+    if vector is not None and record.input_types:
+        value,pool=emitter.fresh(),emitter.fresh()
+        code+=f'for {value} in {vector}.iter().cloned(){{'+collect_pool(emitter,node,Expression(value,source_kind),record.input_types[0],element,pool)
+        code+=pools+'.push(Rc::new('+pool+'));}'
+    if positional or vector is not None and record.input_types:
         cursor=emitter.fresh()
-        code+='for '+cursor+' in '+str(len(positional))+'..'+dimensions+'{let next='+pools+'['+cursor+'%'+str(len(positional))+'].clone();'+pools+'.push(next);}'
+        code+='for '+cursor+' in '+arity+'..'+dimensions+'{let next='+pools+'['+cursor+'%'+arity+'].clone();'+pools+'.push(next);}'
     code+='}'
     code+=f'Rc::new(RefCell::new(ClassIteratorState_{record.index}{{pools:{pools},indices:{indices},started:false,done:false}}))'
     return Expression('{'+code+'}',record.kind)

@@ -10,13 +10,6 @@ NONINDEXABLE=frozenset({'int','bool','int_bool','float','none','function'})
 INVALID_BOUNDS=frozenset({'float','str','bytes','list','tuple','tuple_sequence','function','range'})
 
 
-def slice_object_index(model,plan,node,environment):
-    """Whether a subscript's index is a slice object (not slice syntax)."""
-    from .native_classes import shape,domain
-    if isinstance(node.slice,ast.Slice):return False
-    return domain(shape(model.expression(plan,node.slice,environment)))=='slice'
-
-
 def literal_bounds(node):
     """Whether every slice bound is a literal integer, a negated one or None."""
     if not isinstance(node.slice,ast.Slice):return False
@@ -89,17 +82,18 @@ def requires_frames(unit,analysis):
     return False
 
 
-def analyze(model,plan,node,environment):
+def analyze(model,plan,node,environment,*,owner=None,key=None):
     from .native_classes import Cell,ClassUnsupported,domain,shape,tuple_cell
     from .native_union_sequences import branches
-    owner=model.expression(plan,node.value,environment)
-    from .native_source_items import source_owner,check_key
-    if source_owner(model,owner)is not None:check_key(node)
+    if owner is None:owner=model.expression(plan,node.value,environment)
+    from .native_source_items import source_owner,analyze as analyze_source_item
+    if source_owner(model,owner) is not None:
+        if key is None:key=model.expression(plan,node.slice,environment)
+        return analyze_source_item(model,plan,node,owner,key,environment)
     captured_bounds=[]
     if not isinstance(node.slice,ast.Slice):
         # A slice object index: its three optional integer bounds.
         from .native_slice_objects import _bound_kind
-        model.expression(plan,node.slice,environment)
         captured_bounds=[model.cell_for_kind(_bound_kind())for _ in range(3)]
     for bound in ((node.slice.lower,node.slice.upper,node.slice.step)if isinstance(node.slice,ast.Slice)else()):
         if bound is None:captured_bounds.append(None);continue
@@ -164,10 +158,18 @@ def _bound(emitter,node,value):
 def convert_bounds(emitter,node,bounds):
     """Convert the already captured slice: step and zero check precede bounds."""
     names=[emitter.fresh()for _ in bounds]
-    setup='let '+names[2]+'='+_bound(emitter,node,bounds[2])+';'
+    setup='let '+names[2]+':Option<i128>='+_bound(emitter,node,bounds[2])+';'
     setup+='if '+names[2]+'==Some(0){'+emitter.at('Err::<(),String>("ValueError: slice step cannot be zero".to_owned())',node)+';}'
-    setup+=''.join('let '+names[i]+'='+_bound(emitter,node,bounds[i])+';'for i in(0,1))
+    setup+=''.join('let '+names[i]+':Option<i128>='+_bound(emitter,node,bounds[i])+';'for i in(0,1))
     return setup,names
+
+
+def load_reference(emitter,reference,node,wanted):
+    """Read the slice through the target owner and bounds already evaluated."""
+    from .native_classes import Expression
+    emitter.model.native_frame_slices_required=True
+    _,owner,bounds=reference
+    return _owner(emitter,node,Expression('('+owner.code+').clone()',owner.kind),bounds,wanted)
 
 
 def _owner(emitter,node,owner,bounds,wanted):
@@ -238,7 +240,9 @@ def _owner(emitter,node,owner,bounds,wanted):
         if tag in {'array','bytearray'}:
             read=emitter.fresh()
             setup+=f'{{let {read}={owner.code}.0.borrow();for {position} in {indices}{{{values}.push({read}[{position}]);}}}}'
-            value=Expression(f'{owner.kind.rust}(Rc::new(RefCell::new({values})))',owner.kind)
+            constructor='class_bytearray_new' if tag=='bytearray' else f'{owner.kind.rust}'
+            storage=values if tag=='bytearray' else f'Rc::new(RefCell::new({values}))'
+            value=Expression(f'{constructor}({storage})',owner.kind)
         elif tag=='list':
             read=emitter.fresh()
             setup+=f'{{let {read}={owner.code}.borrow();for {position} in {indices}{{{values}.push({read}[{position}].clone());}}}}'
@@ -252,9 +256,9 @@ def _owner(emitter,node,owner,bounds,wanted):
     return Expression('{'+setup+emitter.coerce(value,wanted,node)+'}',wanted)
 
 
-def emit(emitter,node,wanted):
-    setup,owner=emitter.capture(emitter.expression(node.value))
-    bounds=[]
+def capture_bounds(emitter,node):
+    """Evaluate the original key or bound expressions in source order."""
+    setup,bounds='',[]
     if not isinstance(node.slice,ast.Slice):
         from .native_slice_objects import bounds as object_bounds
         before,value=emitter.capture(emitter.expression(node.slice));setup+=before
@@ -263,9 +267,21 @@ def emit(emitter,node,wanted):
         if bound is None:bounds.append(None)
         else:
             before,value=emitter.capture(emitter.expression(bound));setup+=before;bounds.append(value)
+    return setup,bounds
+
+
+def emit(emitter,node,wanted):
+    setup,owner=emitter.capture(emitter.expression(node.value))
+    from .native_classes import Expression,InstanceType
+    if isinstance(owner.kind,InstanceType):
+        from .native_source_items import emit as emit_source_item
+        before,key=emitter.capture(emitter.expression(node.slice))
+        result=emit_source_item(emitter,node,owner,key,wanted)
+        return Expression('{'+setup+before+result.code+'}',wanted)
+    before,bounds=capture_bounds(emitter,node)
+    setup+=before
     emitter.model.native_frame_slices_required=True
     value=_owner(emitter,node,owner,bounds,wanted)
-    from .native_classes import Expression
     return Expression('{'+setup+value.code+'}',wanted)
 
 

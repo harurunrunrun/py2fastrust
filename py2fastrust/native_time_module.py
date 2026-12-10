@@ -23,7 +23,26 @@ import sys
 
 CLOCKS = {'time': 'class_time_realtime_ns()', 'monotonic': 'class_time_monotonic_ns()', 'perf_counter': 'class_time_monotonic_ns()',
           'process_time': 'class_time_process_ns()'}
-NAMES = frozenset(CLOCKS) | frozenset(name + '_ns' for name in CLOCKS) | {'sleep'}
+NAMES = frozenset(CLOCKS) | frozenset(name + '_ns' for name in CLOCKS) | {'sleep', 'gmtime', 'get_clock_info'}
+UTC_FIELDS = ('tm_year', 'tm_mon', 'tm_mday', 'tm_hour', 'tm_min', 'tm_sec', 'tm_wday', 'tm_yday', 'tm_isdst')
+
+
+@dataclass(frozen=True)
+class TimeMetadata:
+    _native_time_metadata = True
+    _native_reference_cloneable = True
+    _native_stored_reference = True
+    _native_kind_tag: str
+    _native_python_type_name: str
+    rust: str
+
+    @property
+    def _native_python_name(self):
+        return self._native_python_type_name
+
+
+CLOCK_INFO = TimeMetadata('clock_info', 'types.SimpleNamespace', 'ClassClockInfo')
+UTC_TIME = TimeMetadata('utc_time', 'time.struct_time', 'ClassUtcTime')
 
 
 @dataclass
@@ -33,6 +52,15 @@ class TimeCall:
 
 
 def _binding(name, positional, keywords):
+    count = len(positional)
+    if name in {'gmtime', 'get_clock_info'}:
+        if keywords:
+            return f'TypeError: {name}() takes no keyword arguments'
+        if name == 'gmtime' and count > 1:
+            return f'TypeError: gmtime() takes at most 1 argument ({count} given)'
+        if name == 'get_clock_info' and count != 1:
+            return f'TypeError: get_clock_info() takes exactly 1 argument ({count} given)'
+        return None
     if keywords:
         return 'TypeError: time.' + name + '() takes no keyword arguments'
     if name == 'sleep':
@@ -59,6 +87,16 @@ class TimeAdapter:
         failure = _binding(name, positional, keywords)
         if failure:
             return TimeCall(factory(EMPTY), failure)
+        if name == 'get_clock_info':
+            model.native_clock_info_required = True
+            return TimeCall(factory(CLOCK_INFO))
+        if name == 'gmtime':
+            for kind in alternatives(shape(positional[0])) if positional else ():
+                if domain(kind) == 'object':
+                    raise ClassUnsupported(node, 'time.gmtime() with a source instance needs its __index__ conversion protocol; builtin integers and floats are implemented',
+                                           types=(('seconds', kind),), proof='time.gmtime timestamp conversion')
+            model.native_utc_time_required = True
+            return TimeCall(factory(UTC_TIME))
         model.native_time_required = True
         if name == 'sleep':
             for kind in alternatives(shape(positional[0])):
@@ -80,6 +118,10 @@ class TimeAdapter:
         name = identity.name
         if name == 'sleep':
             return Expression(_sleep(emitter, node, positional[0]), wanted)
+        if name == 'get_clock_info':
+            return Expression(_clock_info(emitter, node, positional[0]), wanted)
+        if name == 'gmtime':
+            return Expression(_gmtime(emitter, node, positional[0] if positional else None), wanted)
         reading = CLOCKS[name.removesuffix('_ns')]
         if name.endswith('_ns'):
             if emitter.model.integer == 'bigint':
@@ -107,6 +149,94 @@ def _sleep(emitter, node, value):
         return emitter.at('Err::<i64,String>(' + message + ')', node)
     nanoseconds = project(value.kind, value.code, duration) if union_kind(value.kind) else duration(value.kind, value.code)
     return emitter.at('class_time_sleep(' + nanoseconds + ')', node)
+
+
+def _clock_info(emitter, node, value):
+    from .native_classes import Expression
+    from .native_class_builtins import _type_name
+    from .native_types import EmptyType
+    from .native_unions import project, union_kind
+
+    def clock(kind, code):
+        if isinstance(kind, EmptyType):
+            return 'native_empty::<ClassClockInfo>(' + code + ')'
+        if kind == 'str':
+            return emitter.at('class_time_clock_info((' + code + ').as_str())', node)
+        message = 'format!("TypeError: get_clock_info() argument 1 must be str, not {}",' + _type_name(emitter, Expression(code, kind), node) + ')'
+        return emitter.at('Err::<ClassClockInfo,String>(' + message + ')', node)
+
+    return project(value.kind, value.code, clock) if union_kind(value.kind) else clock(value.kind, value.code)
+
+
+def _gmtime(emitter, node, value):
+    from .native_classes import Expression
+    from .native_class_builtins import _type_name
+    from .native_float_identity import raw
+    from .native_types import EmptyType
+    from .native_unions import project, union_kind
+
+    def seconds(kind, code):
+        if isinstance(kind, EmptyType):
+            return 'native_empty::<i64>(' + code + ')'
+        if kind == 'none':
+            return 'class_time_epoch_second()'
+        if kind in {'int', 'bool', 'int_bool', 'wide'}:
+            number = code if kind == 'wide' else emitter.number(Expression(code, kind))
+            exact = kind == 'wide' or emitter.model.integer == 'bigint'
+            whole = '(' + number + ').to_i128()' if exact else 'Some((' + number + ') as i128)'
+            return emitter.at('class_time_timestamp(' + whole + ')', node)
+        if kind == 'float':
+            return emitter.at('class_time_float_timestamp(' + raw(emitter, Expression(code, kind)).code + ')', node)
+        message = 'format!("TypeError: \'{}\' object cannot be interpreted as an integer",' + _type_name(emitter, Expression(code, kind), node) + ')'
+        return emitter.at('Err::<i64,String>(' + message + ')', node)
+
+    if value is None:
+        timestamp = 'class_time_epoch_second()'
+    elif union_kind(value.kind):
+        timestamp = project(value.kind, value.code, seconds)
+    else:
+        timestamp = seconds(value.kind, value.code)
+    return emitter.at('class_time_gmtime(' + timestamp + ')', node)
+
+
+def analyze_attribute(model, plan, node, receiver):
+    from .native_classes import ClassUnsupported, shape
+    kind = shape(receiver)
+    key = plan.index, id(node)
+    if kind == CLOCK_INFO:
+        valid = node.attr in {'monotonic', 'adjustable'}
+        output = 'bool'
+        protocol = 'time.get_clock_info clock metadata'
+    elif kind == UTC_TIME:
+        valid = node.attr in UTC_FIELDS or node.attr in {'tm_gmtoff', 'tm_zone'}
+        output = 'str' if node.attr == 'tm_zone' else 'int'
+        protocol = 'time.gmtime struct_time field'
+    else:
+        sites = getattr(model, 'time_attribute_sites', None)
+        if sites is not None:
+            sites.pop(key, None)
+        return None
+    if not valid:
+        raise ClassUnsupported(node, f'{protocol} {node.attr!r} is not implemented', proof=protocol)
+    model.__dict__.setdefault('time_attribute_sites', {})[key] = kind
+    return model.cell(plan, node, output)
+
+
+def emit_attribute(emitter, node):
+    from .native_classes import Expression
+    kind = getattr(emitter.model, 'time_attribute_sites', {}).get((emitter.plan.index, id(node)))
+    if kind is None:
+        return None
+    before, value = emitter.capture(emitter.expression(node.value))
+    if kind == CLOCK_INFO:
+        code, tag = f'{value.code}.{node.attr}', 'bool'
+    elif node.attr == 'tm_zone':
+        code, tag = 'NativeText::from("GMT")', 'str'
+    else:
+        integer = '0i64' if node.attr == 'tm_gmtoff' else f'{value.code}.0[{UTC_FIELDS.index(node.attr)}]'
+        code = f'Int::exact_small(({integer}) as i128)' if emitter.model.integer == 'bigint' else f'({integer}) as NativeInt'
+        tag = 'int'
+    return Expression('{' + before + code + '}', tag)
 
 
 RUNTIME = r'''
@@ -168,7 +298,69 @@ def overflow_messages(version=None):
 
 
 def runtime(model):
-    if not getattr(model, 'native_time_required', False):
-        return ''
-    integer, real = overflow_messages()
-    return RUNTIME.replace('__INTEGER_OVERFLOW__', integer).replace('__FLOAT_OVERFLOW__', real)
+    pieces = []
+    if getattr(model, 'native_time_required', False):
+        integer, real = overflow_messages()
+        pieces.append(RUNTIME.replace('__INTEGER_OVERFLOW__', integer).replace('__FLOAT_OVERFLOW__', real))
+    if getattr(model, 'native_clock_info_required', False):
+        pieces.append(CLOCK_INFO_RUNTIME)
+    if getattr(model, 'native_utc_time_required', False):
+        pieces.append(UTC_TIME_RUNTIME)
+    return ''.join(pieces)
+
+
+CLOCK_INFO_RUNTIME = r'''
+#[derive(Clone,Debug)]
+struct ClassClockInfo{monotonic:bool,adjustable:bool}
+fn class_time_clock_info(name:&str)->Result<ClassClockInfo,String>{
+    if name.as_bytes().contains(&0){return Err("ValueError: embedded null character".to_owned());}
+    match name{
+        "time"=>Ok(ClassClockInfo{monotonic:false,adjustable:true}),
+        "monotonic"|"perf_counter"|"process_time"|"thread_time"=>Ok(ClassClockInfo{monotonic:true,adjustable:false}),
+        _=>Err("ValueError: unknown clock".to_owned()),
+    }
+}
+'''
+
+
+# March-based Gregorian eras account for the leap day at the end of the year.
+UTC_TIME_RUNTIME = r'''
+#[derive(Clone,Debug)]
+struct ClassUtcTime([i64;9]);
+fn class_time_epoch_second()->i64{
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH){
+        Ok(elapsed)=>elapsed.as_secs() as i64,
+        Err(error)=>-(error.duration().as_secs() as i64)-i64::from(error.duration().subsec_nanos()!=0),
+    }
+}
+fn class_time_timestamp(value:Option<i128>)->Result<i64,String>{
+    value.and_then(|value|i64::try_from(value).ok())
+        .ok_or_else(||"OverflowError: timestamp out of range for platform time_t".to_owned())
+}
+fn class_time_float_timestamp(value:f64)->Result<i64,String>{
+    if value.is_nan(){return Err("ValueError: Invalid value NaN (not a number)".to_owned());}
+    let seconds=value.floor();
+    if seconds>=i64::MIN as f64&&seconds< -(i64::MIN as f64){return Ok(seconds as i64);}
+    Err("OverflowError: timestamp out of range for platform time_t".to_owned())
+}
+fn class_time_gmtime(seconds:i64)->Result<ClassUtcTime,String>{
+    let days=seconds.div_euclid(86400);
+    let clock=seconds.rem_euclid(86400);
+    let shifted=days+719468;
+    let era=shifted.div_euclid(146097);
+    let day_of_era=shifted.rem_euclid(146097);
+    let year_of_era=(day_of_era-day_of_era/1460+day_of_era/36524-day_of_era/146096)/365;
+    let march_day=day_of_era-(365*year_of_era+year_of_era/4-year_of_era/100);
+    let march_month=(5*march_day+2)/153;
+    let day=march_day-(153*march_month+2)/5+1;
+    let month=march_month+if march_month<10{3}else{-9};
+    let year=era*400+year_of_era+i64::from(month<=2);
+    if i32::try_from(year-1900).is_err(){
+        return Err("OSError: [Errno 75] Value too large for defined data type".to_owned());
+    }
+    let starts=[0,31,59,90,120,151,181,212,243,273,304,334];
+    let leap=year%4==0&&(year%100!=0||year%400==0);
+    let year_day=starts[(month-1) as usize]+day+i64::from(month>2&&leap);
+    Ok(ClassUtcTime([year as i32 as i64,month,day,clock/3600,clock/60%60,clock%60,(days+3).rem_euclid(7),year_day,0]))
+}
+'''

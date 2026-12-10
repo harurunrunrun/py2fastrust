@@ -1,4 +1,5 @@
 """os.read/os.write on standard descriptors and borrowed bytes field reads."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -132,6 +133,23 @@ class OsModuleExecution(unittest.TestCase):
         actual, expected, _ = self.run_both('import os\nprint(os.read(0, -1))\n', 'x')
         self.assertEqual(actual.returncode, expected.returncode)
         self.assertEqual(actual.stderr.strip().splitlines()[-1], expected.stderr.strip().splitlines()[-1])
+
+    @unittest.skipUnless(os.name == 'posix', 'requires a raw stdin descriptor')
+    def test_raw_reads_skip_binary_and_text_read_ahead(self):
+        programs = (
+            'import sys, os\nprint(sys.stdin.buffer.read(1))\nprint(os.read(0, 1))\n'
+            'print(sys.stdin.buffer.read())\n',
+            'import sys, os\nprint(os.read(0, 1))\nprint(sys.stdin.read(1))\n'
+            'print(os.read(0, 1))\nprint(sys.stdin.read())\n',
+            'import sys, os\nprint(sys.stdin.buffer.peek(1))\nprint(os.read(0, 1))\n'
+            'print(sys.stdin.buffer.read1())\n',
+        )
+        for source in programs:
+            for integer in ('i64', 'bigint'):
+                with self.subTest(source=source, integer=integer):
+                    actual, expected, _ = self.run_both(source, 'abc\n', integer)
+                    self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
+                                     (expected.returncode, expected.stdout, expected.stderr))
 
 
 class OsModuleBoundaries(unittest.TestCase):

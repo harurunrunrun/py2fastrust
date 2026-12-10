@@ -39,6 +39,13 @@ impl<K,C:Eq> NativeCPSet<K,C> {
             NativeCPSetSlot::Active{key,canonical,hash}=>Some((key,canonical,*hash)),_=>None,
         })
     }
+    fn rebuild_in_entry_order(&self)->Result<Self,String> where K:Clone,C:Clone {
+        let mut rebuilt=Self::new();
+        for (key,canonical,hash) in self.entries() {
+            rebuilt.add(key.clone(),canonical.clone(),hash)?;
+        }
+        Ok(rebuilt)
+    }
     fn locate(&self,canonical:&C,hash:i64)->(usize,bool,bool) {
         let slots=self.table.as_slice();let mask=slots.len()-1;
         let mut index=hash as u64 as usize&mask;let mut perturb=hash as u64;let mut dummy=None;

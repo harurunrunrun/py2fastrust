@@ -1,5 +1,10 @@
-"""Delete original typed mapping entries without invoking missing factories."""
+"""Delete typed mapping entries and dispatch mixed mapping/sequence deletions."""
 import ast
+
+
+def dictionary(kind):
+    from .native_class_mappings import mapping_kind
+    return mapping_kind(kind) and kind.record.category == 'dict'
 
 
 def requires_frames(unit,analysis):
@@ -20,17 +25,38 @@ def requires_frames(unit,analysis):
 def analyze(model,plan,node,environment):
     if not isinstance(node,ast.Subscript)or isinstance(node.slice,ast.Slice):return False
     from .native_classes import shape,ClassUnsupported
-    from .native_class_mappings import mapping_kind,key_supported,key_pending,unhashable_leaf
-    from .native_types import alternatives,EmptyType
+    from .native_list_deletion import item_storage
+    from .native_types import alternatives
     owner=model.expression(plan,node.value,environment)
     kinds=alternatives(shape(owner))
     if None in kinds and not model.final:
         from .native_guard_flow import AnalysisPending
         raise AnalysisPending()
-    if not any(mapping_kind(kind)and kind.record.category=='dict'for kind in kinds):return False
-    if not all(mapping_kind(kind)and kind.record.category=='dict'for kind in kinds):
+    from .native_mapping_proxy import proxy
+    if kinds and all(proxy(kind)for kind in kinds):
+        model.expression(plan,node.slice,environment)
+        model.exceptions.require(node)
+        model.__dict__.setdefault('mapping_proxy_delete_sites',set()).add((plan.index,id(node)))
+        return True
+    if not any(dictionary(kind)for kind in kinds):return False
+    if not all(dictionary(kind)or item_storage(kind)for kind in kinds):
         raise ClassUnsupported(node,'indexed deletion from mixed mapping/nonmapping receivers needs a native deletion adapter for every alternative',types=(('receiver',shape(owner)),),proof='finite dictionary deletion alternatives')
     index=model.expression(plan,node.slice,environment)
+    analyze_values(model,plan,node,owner,index)
+    return True
+
+
+def analyze_values(model,plan,node,owner,index):
+    from .native_classes import shape,ClassUnsupported
+    from .native_class_mappings import key_supported,key_pending,unhashable_leaf
+    from .native_list_deletion import item_storage,check_item_index,invalidate_positions
+    from .native_types import alternatives,EmptyType
+    kinds=alternatives(shape(owner))
+    from .native_function_defaults import check_removal
+    check_removal(node,kinds)
+    if any(item_storage(kind)for kind in kinds):
+        check_item_index(index,getattr(node,'slice',node))
+        invalidate_positions(model,owner)
     for kind in alternatives(shape(index)):
         if key_pending(kind)or isinstance(kind,EmptyType)or key_supported(kind)or unhashable_leaf(kind)is not None:continue
         raise ClassUnsupported(node,'this dictionary deletion key needs a floating/custom hash and equality protocol that is not implemented',types=(('key',kind),),proof='dictionary deletion query hash/equality')
@@ -41,15 +67,27 @@ def analyze(model,plan,node,environment):
 
 
 def emit(emitter,node):
+    if (emitter.plan.index,id(node))in getattr(emitter.model,'mapping_proxy_delete_sites',()):
+        from .native_mapping_proxy import immutable_error
+        before,owner=emitter.capture(emitter.expression(node.value))
+        more,key=emitter.capture(emitter.expression(node.slice))
+        return before+more+'let _=(&'+owner.code+',&'+key.code+');'+immutable_error(emitter,node,'deletion')+';'
     if (emitter.plan.index,id(node))not in getattr(emitter.model,'mapping_delete_sites',{}):return None
+    before,owner=emitter.capture(emitter.expression(node.value))
+    more,key=emitter.capture(emitter.expression(node.slice))
+    return before+more+emit_values(emitter,node,owner,key)+';'
+
+
+def emit_values(emitter,node,owner,key):
     from .native_classes import Expression,shape,ClassUnsupported
     from .native_class_mappings import key_supported,unhashable_leaf,query_type_name,query_canonical
+    from .native_list_deletion import emit_item
     from .native_unions import project
     from .native_types import EmptyType
     from .native import _string
-    before,owner=emitter.capture(emitter.expression(node.value))
-    more,key=emitter.capture(emitter.expression(node.slice));before+=more
     def owner_branch(kind,code):
+        if not dictionary(kind):
+            return emit_item(emitter,node,Expression(code,kind),key)
         def key_branch(index_kind,index_code):
             current=Expression('('+index_code+').clone()',index_kind)
             if isinstance(index_kind,EmptyType):return 'native_empty::<()>('+index_code+')'
@@ -68,4 +106,4 @@ def emit(emitter,node):
                 body+='if !'+removed+'{'+failure+';}'
             return '{'+body+'()}'
         return project(key.kind,key.code,key_branch)
-    return before+project(owner.kind,owner.code,owner_branch)+';'
+    return project(owner.kind,owner.code,owner_branch)

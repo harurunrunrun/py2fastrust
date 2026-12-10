@@ -23,12 +23,12 @@ class NamedTupleType(TupleType):
 
     @property
     def _native_kind_tag(self):
-        return 'named_tuple_'+str(self.record.owner.index)+'_'+str(len(self.fields))+'_'+'_'.join(kind_tag(value)for value in self.fields)+'_end'
+        return 'named_tuple_'+self.record.nominal_key+'_'+str(len(self.fields))+'_'+'_'.join(kind_tag(value)for value in self.fields)+'_end'
 
     @property
-    def _native_python_type_name(self):return self.record.owner.node.name
+    def _native_python_type_name(self):return self.record.nominal_name
 
-    def __repr__(self):return 'NamedTupleType('+repr(self.record.owner.node.name)+','+repr(self.fields)+')'
+    def __repr__(self):return 'NamedTupleType('+repr(self.record.nominal_name)+','+repr(self.fields)+')'
 
 
 @dataclass(frozen=True)

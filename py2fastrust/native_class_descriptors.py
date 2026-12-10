@@ -26,7 +26,11 @@ class ClassMethodTarget(BoundMethodTarget):
 
 def receiver_kind(registry,owner,node):
     from .native_classes import InstanceType,ClassUnsupported
-    if not node.decorator_list:return InstanceType(registry.model.class_key(owner))
+    if not node.decorator_list or node in owner.abstract_definitions:
+        if node.name=='__new__':
+            registry.member(owner,registry.unit.name_for(node)).descriptor='staticmethod'
+            return DEFERRED_RECEIVER
+        return InstanceType(registry.model.class_key(owner))
     if len(node.decorator_list)!=1:
         raise ClassUnsupported(node,"stacked class method decorators need composed descriptor construction; only one canonical classmethod, staticmethod or property decorator is currently supported",proof="ordered class descriptor composition")
     if node.name=="__init__":
@@ -39,6 +43,10 @@ def receiver_kind(registry,owner,node):
 
 def prepare_definition(registry,caller,node,member,environment):
     if not node.decorator_list:return
+    if node in member.owner.abstract_definitions:
+        from .native_abc import verify
+        verify(registry.model, caller, node.decorator_list[0], environment, 'abstractmethod')
+        return
     from .native_classes import ClassUnsupported,shape
     from .native_aot_callables import function_kind
     from .references import BuiltinIdentity
@@ -46,9 +54,11 @@ def prepare_definition(registry,caller,node,member,environment):
     kind=shape(value)
     if kind is None and not registry.model.final:return
     choices={BuiltinIdentity('classmethod'):'classmethod',BuiltinIdentity('staticmethod'):'staticmethod',BuiltinIdentity('property'):'property'}
+    from .native_module_calls import BuiltinRef
+    choices[BuiltinRef('functools','cached_property')]='cached_property'
     descriptor=choices.get(kind.targets[0])if function_kind(kind)and len(kind.targets)==1 else None
     if descriptor is None:
-        raise ClassUnsupported(node.decorator_list[0],"this method decorator is not proved to be the canonical classmethod, staticmethod or property object; arbitrary decorator calls and replacement descriptors are not implemented",types=(("decorator",kind),),proof="captured canonical class descriptor identity")
+        raise ClassUnsupported(node.decorator_list[0],"this method decorator is not proved to be the canonical classmethod, staticmethod, property or functools.cached_property object; arbitrary decorator calls and replacement descriptors are not implemented",types=(("decorator",kind),),proof="captured canonical class descriptor identity")
     member.descriptor=descriptor
     if descriptor=='classmethod'and member.plan.parameters:
         from .native_classes import Cell
@@ -62,13 +72,15 @@ def analyze_definition(registry,caller,node,member,environment):
         from .native_properties import registry as properties
         member.property_cell=properties(registry.model).construct(caller,node,[member.function_cell,Cell('none'),Cell('none'),Cell('none')],('decorator_property',))
         registry.contribute(member,member.property_cell,node,'property_definition')
-    if node.decorator_list and member.descriptor not in {'classmethod','staticmethod','property','pending'}:
+    if node.decorator_list and node not in member.owner.abstract_definitions and member.descriptor not in {'classmethod','staticmethod','property','cached_property','pending'}:
         from .native_classes import ClassUnsupported
         raise ClassUnsupported(node,"this class method decorator needs its definition-time descriptor construction adapter",proof="registered class descriptor construction")
 
 
 def emit_prepare_definition(registry,emitter,node,member):
-    if member.descriptor not in {'classmethod','staticmethod','property'}:return ""
+    if node in member.owner.abstract_definitions:
+        return "let _="+emitter.expression(node.decorator_list[0]).code+";"
+    if not node.decorator_list or member.descriptor not in {'classmethod','staticmethod','property','cached_property'}:return ""
     # Evaluating a canonical decorator can still involve a user call. Its
     # effects and exceptions precede every default expression's evaluation.
     return "let _="+emitter.expression(node.decorator_list[0]).code+";"
@@ -81,6 +93,10 @@ def analyze_member(registry,plan,node,member,receiver,environment,actual=None):
             raise AnalysisPending()
         from .native_classes import ClassUnsupported
         raise ClassUnsupported(node,'method descriptor identity remains unresolved at its original class definition',proof='resolved definition-time class descriptor')
+    if member.descriptor=='cached_property':
+        from .native_classes import ClassUnsupported
+        raise ClassUnsupported(node,'class-side cached_property access needs the descriptor object and its metadata; instance lookup and caching are implemented',
+                               proof='cached_property descriptor object')
     if member.descriptor=='staticmethod':return member.function_cell
     if member.descriptor=='property':
         if not hasattr(member,'property_cell'):

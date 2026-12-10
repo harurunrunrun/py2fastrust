@@ -26,19 +26,17 @@ class CounterCapabilityTests(unittest.TestCase):
             result=transpile(source)
         self.assertTrue(result.success,result.diagnostics)
 
-    def test_elements_over_float_counts_keep_a_positioned_diagnostic(self):
-        # elements() itself is lowered (test_native_counter_unary_elements);
-        # repeat() over non-integer counts needs its TypeError path.
+    def test_elements_over_float_counts_use_the_native_failure_path(self):
         result=transpile('from collections import Counter\nc=Counter()\nc[1]=0.5\nprint(list(c.elements()))\n')
-        self.assertFalse(result.success)
-        self.assertEqual(result.diagnostics[0].code,'E006')
+        self.assertTrue(result.success,result.diagnostics)
+        self.assertEqual(result.backend,'native')
 
-    def test_nonintegral_counts_keep_a_positioned_protocol_diagnostic(self):
-        result=transpile('from collections import Counter\nc=Counter(a=0.5)\n')
+    def test_nonreal_counts_keep_a_positioned_protocol_diagnostic(self):
+        result=transpile('from collections import Counter\nc=Counter(a=0.5j)\n')
         self.assertFalse(result.success)
         self.assertEqual(result.diagnostics[0].code,'E006')
         self.assertEqual(result.diagnostics[0].line,2)
-        self.assertIn('non-integral count',result.diagnostics[0].message)
+        self.assertIn('custom count protocol',result.diagnostics[0].message)
 
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
@@ -109,6 +107,18 @@ print(c,c.total())
 c=Counter(['b','a','c','a','b','d'])
 print(c.most_common(),c.most_common(2),c.most_common(0),c.most_common(-1),c.most_common(99))
 """})
+
+    def test_most_common_float_limits_follow_heapq_binding_order(self):
+        self.exercise({'main.py': '''from collections import Counter
+ranked = Counter({'b': 2, 'a': 2})
+print(ranked.most_common(1.0))
+print(Counter().most_common(1.0))
+for limit in [1.5, 2.5, -0.0, float('inf'), float('nan')]:
+    try:
+        print(ranked.most_common(limit))
+    except TypeError as error:
+        print(str(error))
+'''})
 
     def test_subtract_counts(self):
         self.exercise({'main.py':"""from collections import Counter

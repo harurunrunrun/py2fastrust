@@ -160,13 +160,15 @@ print(write(''))
 
 BOUNDARIES = {
     'replacement': ('import sys\nsys.stdout = None\nsys.stdout.write("x")\n', 'replacement streams'),
-    'binary_buffer': ('import sys\nsys.stdout.buffer.write(b"x")\n', 'binary'),
     'encoding_reconfiguration': ('import sys\nsys.stdout.reconfigure(encoding="ascii")\n', 'reconfigure'),
 }
 
 
 class StdoutWriteExecutionTests(unittest.TestCase):
-    pass
+    def test_binary_buffer_write(self):
+        support.AnnotationAndAssertionExecutionTests.compare(
+            self, 'import sys\nn = sys.stdout.buffer.write(b"x")\n'
+                  'sys.stdout.buffer.write(bytes([48 + n]))\n', ('',))
 
 
 class StdoutWriteBoundaryTests(unittest.TestCase):

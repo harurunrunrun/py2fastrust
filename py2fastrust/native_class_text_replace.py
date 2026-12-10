@@ -108,7 +108,7 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
                 if kind==BYTEARRAY:
                     replaced=emitter.fresh()
                     before+='let '+replaced+'='+code+';'
-                    code='ClassByteArray(Rc::new(RefCell::new('+replaced+')))'
+                    code='class_bytearray_new('+replaced+')'
                 return '{'+before+emitter.coerce(Expression(code,kind),wanted,node)+'}'
             value=bound['new']
             return project(value.kind,value.code,new_branch)if union_kind(value.kind)else new_branch(value.kind,value.code)
@@ -118,7 +118,7 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
     return Expression(code,wanted)
 
 
-HELPERS=r'''
+TEXT_AND_SIZE_HELPERS=r'''
 fn native_replace_size(length:usize,old:usize,new:usize,count:usize)->Result<usize,String>{
     let overflow=||"OverflowError: replace result is too long".to_owned();
     let removed=old.checked_mul(count).ok_or_else(overflow)?;
@@ -138,6 +138,10 @@ fn native_frame_text_replace(text:&str,old:&str,new:&str,count:isize)->Result<St
     }
     result.push_str(&text[start..]);Ok(result)
 }
+'''
+
+
+BYTE_PATTERN_HELPERS=r'''
 fn native_byte_pattern_prefix(pattern:&[u8])->Result<Vec<usize>,String>{
     if pattern.len()<=1{return Ok(Vec::new());}
     let mut prefix=Vec::new();
@@ -170,6 +174,10 @@ impl<'a> Iterator for NativeBytePatternMatches<'a>{
         None
     }
 }
+'''
+
+
+BYTE_REPLACE_HELPER=r'''
 fn native_frame_bytes_replace(text:&[u8],old:&[u8],new:&[u8],count:isize)->Result<Vec<u8>,String>{
     let limit=if count<0{usize::MAX}else{count as usize};
     let prefix=if limit==0{Vec::new()}else{native_byte_pattern_prefix(old)?};
@@ -185,6 +193,9 @@ fn native_frame_bytes_replace(text:&[u8],old:&[u8],new:&[u8],count:isize)->Resul
     result.extend_from_slice(&text[start..]);Ok(result)
 }
 '''
+
+
+HELPERS=TEXT_AND_SIZE_HELPERS+BYTE_PATTERN_HELPERS+BYTE_REPLACE_HELPER
 
 
 def runtime(model):return HELPERS if getattr(model,'text_replace_sites',None)else''

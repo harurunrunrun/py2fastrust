@@ -145,6 +145,28 @@ class RandomExecutionTests(iterator_tests.IteratorExecutionTests):
 for _name in tuple(vars(iterator_tests.IteratorExecutionTests)):
  if _name.startswith('test_'):setattr(RandomExecutionTests,_name,None)
 
+
+class RandomSeedVersionTests(unittest.TestCase):
+ cases = {'numeric_seeds_with_builtin_containers': '''from random import Random,seed,getrandbits
+from collections import deque
+def version():
+ print("version evaluated")
+ return []
+r = Random(0)
+r.seed(17, version())
+print(r.getrandbits(8))
+r.seed(4.5, version=(1,))
+print(r.getrandbits(8))
+seed(21, version=deque([1, 2]))
+print(getrandbits(8))
+try:r.seed([], version={1, 2})
+except TypeError as err:print(err)
+'''}
+ check = iterator_tests.IteratorExecutionTests.check
+
+ def test_nonmatching_builtin_version_values(self):
+  self.check('numeric_seeds_with_builtin_containers')
+
 class RandomWideErrorTests(unittest.TestCase):
  def compare(self,source,modes,module_paths=()):
   filename='random_wide.py'

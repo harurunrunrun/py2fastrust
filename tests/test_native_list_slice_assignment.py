@@ -77,6 +77,24 @@ print(a)
 a[1:2]=(value*2 for value in [4,5])
 print(a)
 ''',
+'augmented_slice_iterables':'''values=[1,2]
+original=values
+def owner():
+ print("owner")
+ return values
+def end():
+ print("bound")
+ return 1
+def pairs():
+ print("rhs")
+ return (3,4)
+owner()[:end()] += pairs()
+values[:0] += range(5,7)
+print(values,values is original)
+try:values[::2] += (9,)
+except ValueError as error:print(str(error))
+print(values,original)
+''',
 'augmented_target_is_captured_once':'''a=[1,2,3]
 original=a
 def owner():print('owner');return a
@@ -233,14 +251,14 @@ class RetainedSliceGeneratorTests(unittest.TestCase):
  def test_saved_generator_is_exhausted_after_slice_assignment(self):
   self.compare(ESCAPING_GENERATOR_SOURCE+'print(a,list(saved))\n',('',))
 
+ def test_augmented_full_slice_consumes_iterable(self):
+  self.compare('a=[1,2]\na[:]+=iter([3])\nprint(a)\n',('',))
+
 class ListSliceAssignmentGuards(unittest.TestCase):
- def test_custom_index_and_inplace_iterable_boundaries_are_explicit(self):
-  cases=(('class Index:\n def __index__(self):return 1\na=[1,2]\na[Index():]=[3]\n','__index__'),
-   ('a=[1,2]\na[:]+=iter([3])\n','__iadd__'))
-  for source,fragment in cases:
-   with self.subTest(source=source):
-    result=transpile(source,TranspileOptions(license='none'))
-    self.assertFalse(result.success)
-    self.assertIn(fragment,result.diagnostics[0].message)
+ def test_custom_index_boundary_is_explicit(self):
+  source='class Index:\n def __index__(self):return 1\na=[1,2]\na[Index():]=[3]\n'
+  result=transpile(source,TranspileOptions(license='none'))
+  self.assertFalse(result.success)
+  self.assertIn('__index__',result.diagnostics[0].message)
 
 if __name__=='__main__':unittest.main()

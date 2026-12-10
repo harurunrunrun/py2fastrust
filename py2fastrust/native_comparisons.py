@@ -21,15 +21,19 @@ def boolean_identity(left,right,operator):
 
 
 def real_comparison(g,left,right,operator,node):
+    return compare_reals(g,left,right,type(operator))
+
+
+def compare_reals(g,left,right,operator):
     """Compare captured builtin real values without rounding their integers."""
     symbols={ast.Eq:'==',ast.NotEq:'!=',ast.Lt:'<',ast.LtE:'<=',ast.Gt:'>',ast.GtE:'>='}
-    if (type(operator)not in symbols or 'float'not in {left.kind,right.kind}
+    if (operator not in symbols or 'float'not in {left.kind,right.kind}
             or left.kind not in _INTEGERS|{'float'}or right.kind not in _INTEGERS|{'float'}):return None
     frame=getattr(g,'emitter',None)
     if frame is not None:
         from .native_float_identity import raw
         left,right=raw(frame,left),raw(frame,right)
-    if left.kind==right.kind=='float':return '('+left.code+')'+symbols[type(operator)]+'('+right.code+')'
+    if left.kind==right.kind=='float':return '('+left.code+')'+symbols[operator]+'('+right.code+')'
     integer=g.number(right if left.kind=='float'else left)
     floating=left.code if left.kind=='float'else right.code
     if g.bits:
@@ -39,7 +43,7 @@ def real_comparison(g,left,right,operator,node):
     if left.kind=='float':order+='.map(std::cmp::Ordering::reverse)'
     variants={ast.Eq:'Equal',ast.NotEq:'Equal',ast.Lt:'Less',ast.LtE:'Less | std::cmp::Ordering::Equal',
               ast.Gt:'Greater',ast.GtE:'Greater | std::cmp::Ordering::Equal'}
-    return ('!'if isinstance(operator,ast.NotEq)else'')+f'matches!({order},Some(std::cmp::Ordering::{variants[type(operator)]}))'
+    return ('!'if operator is ast.NotEq else '')+f'matches!({order},Some(std::cmp::Ordering::{variants[operator]}))'
 
 
 def _type_name(value):

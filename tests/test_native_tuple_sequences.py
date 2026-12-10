@@ -77,6 +77,17 @@ print(a==(1,2),a!=(1,2),a<(1,2,3),(1,2,3)>a)
 print(2 in a,7 not in a,a==c!=None)
 ''',('1 2\n','1 2 4\n','\n'))
 
+    def test_runtime_tuple_needle_in_fixed_tuple(self):
+        self.compare('''n = int(input())
+needle = tuple(range(n))
+def item():
+    print('candidate')
+    return (0, 1)
+choices = ((), ('other',), item(), (False, True, 2))
+print(needle in choices, needle not in ((0, 1),), needle in ())
+print(needle in (item(), choice := tuple(range(3))), choice)
+''', ('0\n', '2\n', '3\n', '4\n'))
+
     def test_comprehension_and_generator_unpack_errors_keep_producer_frames(self):
         prefix='''def add(a,b):
  print('add',a,b)

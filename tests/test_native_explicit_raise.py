@@ -442,13 +442,11 @@ CASES = [('raise_builtin_class_0',
   'dadea5b670a13382e72b9027b2c273258a4a305b02e7a47224b92aedf3434191')]
 
 UNSUPPORTED = {'bare_raise_without_active_exception_0': 'print("before")\nraise\n',
- 'exception_args_observation_0': 'error=ValueError("x",3)\nprint(error.args)\nraise error\n',
  'custom_exception_subclass_boundary_0': 'class Error(ValueError):\n def code(self):return 1\nraise Error("custom")\n',
  'review_exception_argument_cycle': 'items=[]\n'
                                     'error=ValueError(items)\n'
                                     'items.append(error)\n'
                                     'print(error)\n',
- 'review_exception_args_observation': 'error=ValueError([1])\nprint(error.args)\n',
  'review_traceback_frame_keeps_local_identity': 'class Box:\n'
                                                 ' def '
                                                 '__init__(self):self.field_0=0;self.field_1=1;self.field_2=2;self.field_3=3;self.field_4=4;self.field_5=5;self.field_6=6;self.field_7=7;self.field_8=8;self.field_9=9;self.field_10=10\n'
@@ -512,12 +510,16 @@ class NativeRaiseBoundaryTests(unittest.TestCase):
                     self.assertEqual(result.diagnostics[0].code,'E006')
                     self.assertGreater(result.diagnostics[0].line,0)
                     message=result.diagnostics[0].message
-                    words=('frame-root','traceback frames')if 'local_identity'in name else ('active exception',)if 'bare_raise'in name else ('cause',)if 'cause'in name else ('inheritance','exception subclass')if 'subclass'in name else ('class-object address',)if name=='identity_class_identity_id'else ('builtins',)if name=='identity_builtin_alias'else ('exception','recursive','ownership')
+                    words=('frame-root','traceback frames')if 'local_identity'in name else ('active exception',)if 'bare_raise'in name else ('cause',)if 'cause'in name else ('exception object descriptor dispatch',)if 'subclass'in name else ('class-object address',)if name=='identity_class_identity_id'else ('builtins',)if name=='identity_builtin_alias'else ('exception','recursive','ownership')
                     self.assertTrue(any(word in message for word in words),message)
 
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class NativeRaiseExecutionTests(unittest.TestCase):
+    def test_exception_args_preserve_mixed_and_mutable_values(self):
+        self.exercise('error=ValueError([1])\nprint(error.args)\n'
+                      'error=ValueError("x",3)\nprint(error.args)\nraise error\n', '')
+
     def exercise(self,source,stdin,string_mode='ascii',needs_unicode_repr=None):
         with tempfile.TemporaryDirectory(prefix='pytors-raise-')as directory:
             root=Path(directory);main=root/'main.py';main.write_text(source)

@@ -183,9 +183,9 @@ EXTRA_CASES={'class_field_specification_effects': 'class Box:\n'
  'unicode_ascii_nested': 'from builtins import ascii as present\n'
                          'print(present(["猫", "é", "🐈"]),f"{[\'猫\',\'é\',\'🐈\']!a}")\n',
  'unicode_decimal_widths': 'print(repr(format(17,"٠٨d")),repr(format(1.25,"٨.٢f")),repr(format("猫","🐈^٥s")))\n',
- 'unsupported_source_format_protocol': 'class Box:\n'
-                                       ' def __format__(self,spec):return "custom"+spec\n'
-                                       'print(f"{Box():03}")\n',
+ 'source_format_protocol': 'class Box:\n'
+                           ' def __format__(self,spec):return "custom"+spec\n'
+                           'print(f"{Box():03}")\n',
  'unsupported_source_repr_protocol': 'class Box:\n'
                                      ' def __repr__(self):return "custom"\n'
                                      'print(f"{Box()!r}")\n'}
@@ -230,16 +230,59 @@ class FormattingExtraTests(unittest.TestCase):
 
     def test_format_int_precision_error(self):self.check('format_int_precision_error')
 
-    def test_unsupported_source_format_protocol(self):
-        from py2fastrust import transpile,TranspileOptions
-        from unittest.mock import patch
-        for mode in ('i64','i128','bigint'):
-            with patch('py2fastrust.codegen.generate',side_effect=AssertionError('VM used')):
-                result=transpile(self.cases['unsupported_source_format_protocol'],TranspileOptions(integer=mode,license='none'))
-            self.assertFalse(result.success)
-            detail=' '.join(str(value)for value in result.diagnostics)
-            self.assertIn('protocol dispatch',detail)
-            self.assertIn('__format__',detail)
+    def test_source_format_protocol(self):self.check('source_format_protocol')
+
+    def test_source_format_uses_the_original_receiver_and_specification(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''class Move:
+    def __init__(self, label):
+        self.label = label
+    def __str__(self):
+        return "s"
+    def __repr__(self):
+        return "r"
+    def render(self, specification):
+        print(self.label, repr(specification))
+        return self.label + specification
+    __format__ = render
+
+class Child(Move):
+    def __init__(self, label):
+        self.label = label
+
+def spec():
+    print("specification")
+    return "d"
+
+move = Child("x")
+print(f"{move:{spec()}}", f"{move}", f"{move!r:>2}", f"{move!s:>2}")
+print(format(move), format(move, "z"), move.__format__("direct"))
+print("{0:{1}} / {0:s}".format(move, Move("dynamic")))
+print("{move:{width}}".format_map({"move": move, "width": "w"}))
+''', '')
+
+    def test_source_format_checks_only_implicit_call_results(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''class Move:
+    def __format__(self, specification):
+        print("called", specification)
+        if specification == "valid":
+            return "move"
+        return 17
+
+def render(flag):
+    move = Move() if flag else 17
+    print(format(move, "valid" if flag else "03d"))
+
+render(True)
+render(False)
+for spec in ("bad", 12):
+    try:
+        print(format(Move(), spec))
+    except TypeError as error:
+        print(str(error))
+print(Move().__format__(12))
+''', '')
 
     def test_source_repr_protocol_matches_cpython(self):
         self.check('unsupported_source_repr_protocol')

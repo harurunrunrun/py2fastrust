@@ -13,7 +13,7 @@ from py2fastrust.native_cmp_sorting import kernel
 @unittest.skipUnless(shutil.which('rustc'),'rustc required')
 class NativeComparisonKernel(unittest.TestCase):
     def test_exposed_wrapper_protocol_diagnostics_name_the_missing_operation(self):
-        sources=(('key(3)','construction'),('key.obj','attributes'))
+        sources=(('key(3)','representation'),('key.missing','obj field'))
         for expression,missing in sources:
             source='from functools import cmp_to_key\nkey=cmp_to_key(lambda a,b:a-b)\nprint('+expression+')\n'
             result=transpile(source,TranspileOptions(filename='wrapper_case.py',license='none'))
@@ -21,6 +21,10 @@ class NativeComparisonKernel(unittest.TestCase):
             self.assertIn('functools.KeyWrapper',result.diagnostics[0].message)
             self.assertIn(missing,result.diagnostics[0].message)
             self.assertEqual(result.diagnostics[0].line,3)
+
+    def test_factory_and_constructed_wrapper_expose_obj(self):
+        from test_native_exception_handlers import compare
+        compare(self,'from functools import cmp_to_key\nkey=cmp_to_key(lambda a,b:a-b)\nprint(key.obj,key(3).obj)\n','')
 
     def test_sync_async_schedules_and_partial_permutations(self):
         cases=[]

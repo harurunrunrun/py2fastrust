@@ -24,6 +24,7 @@ fn main() { let text="const TEXT_PRINTABLE fn native_float_divmod"; }
     def test_each_retained_component_keeps_its_license(self):
         for definition, psf, unicode in (
             ("fn native_float_divmod() {}", True, False),
+            ("fn class_float_fromhex() {}", True, False),
             ("const TEXT_PRINTABLE: &[(u32,u32)] = &[];", False, True),
             ("const NATIVE_FIXED_INT_ZEROES: &[u32] = &[];", False, True),
             ("const NATIVE_FIXED_INT_SPACE: &[(u32,u32)] = &[];", False, True),
@@ -73,6 +74,8 @@ fn main() { let text="const TEXT_PRINTABLE fn native_float_divmod"; }
             ("print(3)\n", True, False, False),
             ('s=input()\nprint(s[0],len(s))\n', True, False, False),
             ("print(3.5//2.0)\n", True, True, False),
+            ('print(float.fromhex("1p+3"))\n', True, True, False),
+            ('print((8.0).hex())\n', True, False, False),
             ('print(int("٤٢"))\n', True, False, True),
             ('s=input()\nprint(s[0],len(s))\n', False, True, False),
         )

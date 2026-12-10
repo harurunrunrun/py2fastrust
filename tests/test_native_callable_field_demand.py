@@ -254,10 +254,9 @@ class CallableFieldDemandProofs(unittest.TestCase):
   result,baseline,_=self.checked('foreign_bound_starred')
   self.assertNotEqual(result.rust_source,baseline.rust_source)
   self.assertNotIn('class_selected_method.module',result.rust_source)
- def test_unproved_starred_source_retains_its_original_boundary(self):
-  result,baseline,_=inspect('foreign_pure_nested_starred')
-  self.assertFalse(result.success);self.assertEqual(result.diagnostics,baseline.diagnostics)
-  self.assertTrue(all(item.code=='E006'and item.line>0 for item in result.diagnostics))
+ def test_starred_source_uses_original_call_and_field_proof(self):
+  _,_,model=self.checked('foreign_pure_nested_starred')
+  self.assertTrue(layouts(model,'square'))
  def test_module_field_local_and_parameter_share_one_empty_exact_payload(self):
   _,_,model=self.checked('foreign_parameter_field_callback')
   rows=layouts(model,'score');self.assertTrue(rows)
@@ -292,11 +291,14 @@ class CallableFieldDemandProofs(unittest.TestCase):
   # Statement-scope blocks may differ; the emitted operations must not.
   shape=lambda text:re.sub(r'[{}\s]','',text)
   self.assertEqual(shape(result.rust_source),shape(baseline.rust_source))
- def test_metadata_and_finalizers_keep_original_positioned_boundaries(self):
-  for name in ('function_metadata_defaults_observer','captured_state_finalizer_boundary'):
-   result,baseline,_=inspect(name)
-   self.assertFalse(result.success);self.assertEqual(result.diagnostics,baseline.diagnostics)
-   self.assertTrue(all(item.code=='E006'and item.line>0 for item in result.diagnostics))
+ def test_metadata_keeps_captured_root_barrier_and_finalizers_remain_positioned(self):
+  result,baseline,models=inspect('function_metadata_defaults_observer')
+  self.assertTrue(result.success,result.diagnostics);self.assertTrue(baseline.success,baseline.diagnostics)
+  self.assertEqual(result.rust_source,baseline.rust_source)
+  self.assertIn('captured-root escape',models[0].callable_field_demand.barrier)
+  result,baseline,_=inspect('captured_state_finalizer_boundary')
+  self.assertFalse(result.success);self.assertEqual(result.diagnostics,baseline.diagnostics)
+  self.assertTrue(all(item.code=='E006'and item.line>0 for item in result.diagnostics))
 
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
@@ -317,6 +319,10 @@ class CallableFieldDemandExecution(unittest.TestCase):
  def test_actual_callee_snapshot_before_later_argument_rebinding(self):self.exercise('callee_snapshot_before_global_replacement')
 
  def test_actual_saved_bound_starred_arguments_keep_receiver_and_defaults(self):self.exercise('foreign_bound_starred')
+
+ def test_actual_saved_source_starred_arguments_and_defaults_metadata(self):
+  for name in ('foreign_pure_nested_starred','function_metadata_defaults_observer'):
+   with self.subTest(name=name):self.exercise(name)
 
  def test_actual_direct_observers_keep_capture_lifetime_boundaries(self):
   for name in ("direct_id_observer","direct_str_address_observer"):

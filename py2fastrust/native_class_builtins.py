@@ -6,7 +6,7 @@ and the adapter never traverses/evaluates argument ASTs a second time.
 import ast
 from .references import BuiltinIdentity
 
-SUPPORTED=frozenset({"type","exit","quit","classmethod","staticmethod","property","ord","chr","bin","oct","hex","format","repr","ascii","divmod","input","print","int","str","bytes","bytearray","bool","float","len","abs","id","globals","isinstance","issubclass",
+SUPPORTED=frozenset({"type","exit","quit","classmethod","staticmethod","property","ord","chr","bin","oct","hex","format","repr","ascii","divmod","input","print","int","str","bytes","bytearray","memoryview","bool","float","len","abs","id","globals","locals","isinstance","issubclass",
                      "round","range","list","tuple","sum","min","max","map","zip","enumerate","filter","iter","reversed","next","any","all","pow","sorted","dict","set","frozenset","open"})
 
 
@@ -24,6 +24,9 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
     if name=='bytearray':
         from .native_bytearray import analyze_constructor
         return analyze_constructor(model,plan,node,arguments,keywords,environment,cell)
+    if name=='memoryview':
+        from .native_memoryview import analyze_constructor
+        return analyze_constructor(model,node,arguments,keywords,cell)
     if name=="bytes":
         from .native_bytes_constructor import analyze as analyze_bytes
         return analyze_bytes(model,plan,node,arguments,keywords,cell,environment)
@@ -46,6 +49,9 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
         from .native_exit import analyze as analyze_exit
         return analyze_exit(model,plan,node,identity,arguments,keywords,factory=cell)
     if name=='int':
+        if len(arguments)==1 and not keywords:
+            from .native_index_protocol import guard_unimplemented_source_index
+            guard_unimplemented_source_index(model,node,arguments[0],'int()')
         from .native_integer_base import analyze as analyze_integer_base
         explicit=analyze_integer_base(model,plan,node,arguments,keywords,factory=cell)
         if explicit is not None:return explicit
@@ -54,7 +60,11 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
                          and not any(isinstance(argument,ast.Starred)for argument in node.args)
                          and isinstance(node.args[1],ast.Constant)
                          and isinstance(node.args[1].value,str)and bool(node.args[1].value))
-        if arguments and not nonempty_format:
+        if name=='format' and arguments:
+            from .native_formatting import analyze_format
+            analyze_format(model,plan,node,arguments[0],environment,
+                           specification=arguments[1]if len(arguments)>1 else None,nonempty=nonempty_format)
+        elif arguments:
             from .native_source_display import analyze as analyze_display
             analyze_display(model,plan,node,arguments[0],environment,name in {'repr','ascii'})
         return cell("str")
@@ -85,6 +95,9 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
             raise ClassUnsupported(node,"the live module namespace view requires canonical SourceUnit binding ownership metadata",proof="official lexical module bindings")
         model.namespace.globals_observed=True
         return cell("globals_dict")
+    if name=="locals"and not arguments and not keywords:
+        from .native_function_locals import analyze as analyze_locals
+        return analyze_locals(model,plan,node,environment,cell)
     if name == "print":
         if any(key not in {"sep","end","file","flush"} for key,_ in keywords):
             raise ClassUnsupported(node)
@@ -98,6 +111,8 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
             analyze_writer(model,plan,node,named['file'],'flush' in named,environment)
         return cell("none")
     if name == "input" and not arguments and not keywords:
+        from .native_open_stdin import competing_reader
+        competing_reader(model)
         return cell("str")
     if name in {"int","str","bool","float"} and len(arguments) <= 1 and not keywords:
         if name=='bool'and arguments:
@@ -129,6 +144,7 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
         if name=="abs":
             from .native_classes import shape
             from .native_types import alternatives
+            if getattr(shape(arguments[0]),'_native_fraction',False):return cell(shape(arguments[0]))
             if set(alternatives(shape(arguments[0])))&{'float','complex'}:
                 kinds=[Cell("float")]
                 if any(value in {"int","bool","int_bool"}for value in alternatives(shape(arguments[0]))):kinds.append(Cell("int"))
@@ -152,7 +168,14 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
     if name == "zip" and all(key=="strict"for key,_ in keywords):
         result=model.iterators.zip(plan,node,arguments,environment)
         return cell(result.root().tag)
+    if name=='iter' and len(arguments)==2 and not keywords:
+        from .native_callable_iterator import analyze
+        return analyze(model,plan,node,arguments,factory=cell)
     if name in {"iter","reversed"} and len(arguments)==1 and not keywords:
+        from .native_classes import shape
+        # A late source kind must not acquire a placeholder cursor ABI.
+        if shape(arguments[0]) is None and not model.final:
+            return cell()
         if name=='reversed':
             from .native_source_reversal import analyze as source_reverse
             result=source_reverse(model,plan,node,arguments[0],environment)
@@ -286,6 +309,9 @@ def emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=F
     if identity.name=='property':
         from .native_properties import emit_constructor
         return emit_constructor(emitter,node,arguments,keywords,wanted)
+    if identity.name=='locals':
+        from .native_function_locals import emit as emit_locals
+        return emit_locals(emitter,node,wanted,raw_kind)
     if identity.name=='open':
         return Expression(emitter.coerce(Expression('()','stdin_file'),wanted,node),wanted)
     if identity.name=='round':
@@ -373,6 +399,7 @@ def _type_name(emitter,value,node):
     if isinstance(value.kind,EmptyType):return 'native_empty::<&str>('+value.code+')'
     if isinstance(value.kind,ClassReferenceType):return '"type"'
     if isinstance(value.kind,ModuleType):return '"module"'
+    if getattr(value.kind,'_native_exception_value',False):return f'({value.code}).payload.class_name()'
     if hasattr(value.kind,'_native_python_type_name'):return _string(value.kind._native_python_type_name)
     if getattr(value.kind,'_native_builtin_singleton',False):return _string(value.kind.type_name)
     tag=domain(value.kind)
@@ -382,11 +409,12 @@ def _type_name(emitter,value,node):
     if tag=="object":return _string(emitter.model.classes[value.kind.name].node.name)
     if tag=="globals_dict":return '"dict"'
     if getattr(value.kind,'_native_class_deque',False):return '"collections.deque"'
-    if getattr(value.kind,'_native_class_mapping',False)and value.kind.record.flavor in {'Counter','defaultdict'}:
-        return _string('collections.defaultdict'if value.kind.record.flavor=='defaultdict'else'Counter')
+    if getattr(value.kind,'_native_class_mapping',False)and value.kind.record.flavor in {'Counter','defaultdict','OrderedDict'}:
+        return _string('collections.'+value.kind.record.flavor if value.kind.record.flavor!='Counter'else'Counter')
+    if tag=="iterator"and hasattr(value.kind.record,"tool"):return _string("itertools."+value.kind.record.tool)
     if tag=="iterator"and value.kind.record.operation in {"filter","map","zip","enumerate"}:
         return _string(value.kind.record.operation)
-    if tag=="iterator"and hasattr(value.kind.record,"tool"):return _string("itertools."+value.kind.record.tool)
+    if tag=='iterator' and value.kind.record.operation=='callable_iterator':return '"callable_iterator"'
     if tag=="iterator"and value.kind.record.operation in {'source_generator','retained_generator_expression'}:return '"generator"'
     if tag=="iterator"and value.kind.record.operation in {'bytearray_source','bytearray_reverse'}:
         return _string('bytearray_iterator'if value.kind.record.operation=='bytearray_source'else'reversed')
@@ -395,6 +423,7 @@ def _type_name(emitter,value,node):
         source=domain(shape(value.kind.record.source))
         if source in {'list','tuple','tuple_sequence','bytes'}:
             return _string({'list':'list_iterator','tuple':'tuple_iterator','tuple_sequence':'tuple_iterator','bytes':'bytes_iterator'}[source])
+    if tag=="iterator"and value.kind.record.operation=='source_reverse_sequence':return '"reversed"'
     if tag=="iterator"and value.kind.record.operation=='reverse':
         from .native_classes import shape
         source=domain(shape(value.kind.record.source))
@@ -451,6 +480,9 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
     if name=='bytearray':
         from .native_bytearray import emit_constructor
         return emit_constructor(self,node,arguments,keywords)
+    if name=='memoryview':
+        from .native_memoryview import emit_constructor
+        return emit_constructor(self,node,arguments,keywords,wanted)
     if name=="bytes":
         from .native_bytes_constructor import emit as emit_bytes
         return Expression(emit_bytes(self,node,arguments),wanted)
@@ -461,12 +493,12 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
         else:
             code = self.at(f"class_read_text(&class_scope,{str(name!='read_text').lower()},{str(name=='input').lower()})",node)
     elif name == "print":
-        sep = keywords.get("sep",Expression('" "','str'))
-        end = keywords.get("end",Expression('"\\n"','str'))
+        sep = keywords.get("sep",Expression('" "','str',' '))
+        end = keywords.get("end",Expression('"\\n"','str','\n'))
         if sep.kind == 'none':
-            sep = Expression('" "','str')
+            sep = Expression('" "','str',' ')
         if end.kind == 'none':
-            end = Expression('"\\n"','str')
+            end = Expression('"\\n"','str','\n')
         for key,value in (("sep",sep),("end",end)):
             if value.kind!='str':
                 name=_type_name(emitter,value,node)
@@ -480,11 +512,15 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
             return self.encoded("{"+code+"()}","none",wanted,node)
         if stream not in {"none","stdout","stderr"}:
             raise ClassUnsupported(node,"this print file needs the supplied writer object's write/flush protocol; typed arbitrary output writers are not implemented",proof="print file writer protocol")
+        from .native_stdout import append as write_stdout
+        def append(text, literal=None):
+            return write_stdout(self, node, text, output='class_scope.io.borrow_mut().output', literal=literal, stdout=stream!='stderr')
         pieces=[]
         for i,value in enumerate(arguments):
             if i:
-                pieces.append(f"class_scope.io.borrow_mut().output.push_str(&{sep.code});")
-            if value.kind=='int' and self.model.integer!='bigint':
+                pieces.append(append(f'&{sep.code}', sep.constant))
+            binary_stdout=getattr(self.model,'native_binary_stdout',False) and stream!='stderr'
+            if value.kind=='int' and self.model.integer!='bigint' and not binary_stdout:
                 captured=self.fresh()
                 pieces.append('{'+f'let {captured}={value.code};use std::fmt::Write as _;'
                     f'write!(&mut class_scope.io.borrow_mut().output,"{{}}",{captured}).expect("String formatting failed");'+'}')
@@ -493,11 +529,12 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
                 text=(f'&({captured})' if value.kind=='str' else
                       f'if {captured}{{"True"}}else{{"False"}}' if value.kind=='bool' else '"None"')
                 binding=f'let _={value.code};' if value.kind=='none' else f'let {captured}={value.code};'
-                pieces.append('{'+binding+f'class_scope.io.borrow_mut().output.push_str({text});'+'}')
+                written = append(text, value.constant) if value.kind == 'str' or binary_stdout else f'class_scope.io.borrow_mut().output.push_str({text});'
+                pieces.append('{'+binding+written+'}')
             else:
                 rendered=self.fresh()
-                pieces.append(f"let {rendered}={self.show(value,node)};class_scope.io.borrow_mut().output.push_str(&{rendered});")
-        pieces.append(f"class_scope.io.borrow_mut().output.push_str(&{end.code});")
+                pieces.append(f"let {rendered}={self.show(value,node)};" + append(f'&{rendered}'))
+        pieces.append(append(f'&{end.code}', end.constant))
         if stream=="stderr":
             # Each piece is written to the line-buffered error stream as soon as
             # it is rendered, so output of nested str() calls interleaves as in
@@ -514,11 +551,17 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
             pieces.append(f"if {flush}{{{call};}}")
         code = "{"+"".join(pieces)+"()}"
     elif name == "len":
-        value=arguments[0]
+        from .native_user_containers import data_value
+        value=data_value(arguments[0])
         from .native_source_lengths import emit_length
         source_length=emit_length(self,node,value)
         if source_length is not None:return source_length
-        if domain(value.kind)in {'array','bytearray'}:length=value.code+'.0.borrow().len()'
+        from .native_self_containers import SelfContainer,length as recursive_length
+        if isinstance(value.kind,SelfContainer):length=recursive_length(value)
+        elif domain(value.kind)in {'array','bytearray'}:length=value.code+'.0.borrow().len()'
+        elif domain(value.kind)=='memoryview':
+            from .native_memoryview import length as view_length
+            length=view_length(self,node,value)
         elif domain(value.kind)=='dict_view':length=self.model.mappings.views.length(self,value)
         elif domain(value.kind)in {"list","dict","set","deque"}:length=f"{value.code}.borrow().len()"
         elif domain(value.kind)=="str":
@@ -537,6 +580,10 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
     elif name == "int":
         raw_kind='int'
         if not arguments:code=self.literal(0)
+        elif getattr(arguments[0].kind,'_native_fraction',False):
+            from .native_fractions import trunc
+            code=trunc(self,arguments[0])
+        elif getattr(arguments[0].kind,'_native_int_enum_member',False):code=self.number(arguments[0])
         elif domain(arguments[0].kind) in {"int","bool","int_bool"}:code=self.number(arguments[0])
         elif arguments[0].kind=='str':code=self.at(f"class_parse_text(&{arguments[0].code})",node)
         elif arguments[0].kind=='bytes':code=self.at(f"class_parse_bytes(&{arguments[0].code})",node)
@@ -565,6 +612,8 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
             code=wrap_float_identity(self,code,node)
     elif name == "abs":
         value=arguments[0]
+        if getattr(value.kind,'_native_fraction',False):
+            return self.encoded(f'Rc::new(({value.code}).absolute())',value.kind,wanted,node)
         from .native_complex_literals import absolute as complex_absolute
         complex_value=complex_absolute(self,value,node,wanted)
         if complex_value is not None:return complex_value
@@ -606,6 +655,9 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
         return self.model.iterators.emit_map(self,node,arguments[0],arguments[1:],keywords.get("strict",Expression("false","bool",False)),wanted)
     elif name == "zip":
         return self.model.iterators.emit_multiple(self,node,arguments,keywords.get("strict",Expression("false","bool",False)),wanted)
+    elif name=='iter' and len(arguments)==2:
+        from .native_callable_iterator import emit
+        return emit(emitter,node,arguments,wanted)
     elif name in {"iter","reversed"}:
         if name=='reversed':
             from .native_source_reversal import emit as source_reverse

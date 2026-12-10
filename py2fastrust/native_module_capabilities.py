@@ -1,8 +1,10 @@
 """Admit canonical standard exports to independently scoped native frames."""
 import ast
 
-LINKED_MODULES=frozenset({'itertools','typing','array','random','atexit','copy','string','time','os','dataclasses'})
-LINKED_EXPORTS={'sys':frozenset({'argv','exit','stdout','stderr','maxsize','set_int_max_str_digits','get_int_max_str_digits'}),'collections':frozenset({'Counter','defaultdict'}),'functools':frozenset({'reduce','cmp_to_key'}),'operator':frozenset({'itemgetter','add','sub','mul','and_','or_','xor','lshift','rshift','floordiv','mod','truediv','is_none','is_not_none','index','neg','pos','invert','inv'}),'cmath':frozenset({'phase'})}
+from .native_operator_binary import OperatorAdapter
+
+LINKED_MODULES=frozenset({'itertools','typing','array','random','atexit','copy','string','time','os','dataclasses','statistics','graphlib','fractions','decimal','enum','struct','contextlib','abc','re'})
+LINKED_EXPORTS={'types':frozenset({'MappingProxyType'}),'sys':frozenset({'argv','exit','stdout','stderr','maxsize','set_int_max_str_digits','get_int_max_str_digits'}),'collections':frozenset({'Counter','defaultdict','OrderedDict','ChainMap','namedtuple','UserDict','UserList','UserString'}),'functools':frozenset({'singledispatch','reduce','cmp_to_key','partial','partialmethod'}),'operator':OperatorAdapter.NAMES,'cmath':frozenset({'phase'})}
 LINKED_IMPORTS={'sys':frozenset({'getrecursionlimit','setrecursionlimit'})}
 FRAME_MODULES=frozenset({'heapq','bisect','math'})
 
@@ -39,6 +41,9 @@ def needs_linked_members(program,*,integer="i64",scalar_stdout=False):
                 # The linked binder still proves the actual receiver's canonical
                 # module identity before a native member adapter is invoked.
                 used={node.attr for node in ast.walk(unit.tree)if isinstance(node,ast.Attribute)and node.attr in exports}
+                if imported.module=='sys':
+                    from .native_module_attributes import argv_getattr
+                    if any(argv_getattr(node)for node in ast.walk(unit.tree)):used.add('argv')
                 if scalar_stdout and imported.module=='sys'and used=={'stdout'}and scalar_stdout_writes(unit):continue
                 if used:return True
     return False

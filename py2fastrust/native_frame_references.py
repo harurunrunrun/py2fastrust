@@ -47,7 +47,8 @@ def _static_builtin_call(identity,node):
         return all(isinstance(item.expression,ast.Constant)and
                    ((item.name in {"sep","end"}and type(item.expression.value)is str)
                     or(item.name=="flush"and type(item.expression.value)is bool))for item in keywords)
-    if name in {"list","set","tuple","reversed"}:return count<=1 and not keywords
+    if name in {"list","set","tuple"}:return count<=1 and not keywords
+    if name == "reversed":return count == 1 and not keywords
     if name=="range":return count in {1,2,3}and not keywords
     if name in {"map","filter"}:return count==2 and not keywords
     if name=="enumerate":return count in {1,2}and all(item.name=="start"for item in keywords)and not(count==2 and keywords)

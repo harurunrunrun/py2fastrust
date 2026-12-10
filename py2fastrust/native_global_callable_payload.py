@@ -34,10 +34,10 @@ def linked_layout(provider,definition):
     environment=None
     if isinstance(plan.node,ast.Lambda):
         environment='Rc<'+provider.model.lambda_cells.payload_type(plan)+'>'
-    elif parent:
+    else:
         from .native_function_instances import instanced,reference_type
-        environment=(reference_type(provider.model.lexical,plan)if instanced(provider.model.lexical,plan)
-                     else'Rc<'+provider.model.lexical.environment_type(parent)+'>')
+        if instanced(provider.model.lexical,plan):environment=reference_type(provider.model.lexical,plan)
+        elif parent:environment='Rc<'+provider.model.lexical.environment_type(parent)+'>'
     return Layout(definition,environment)
 
 

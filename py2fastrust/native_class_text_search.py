@@ -1,9 +1,12 @@
 """Native bounded text queries and shared byte-pattern cursors."""
 from dataclasses import dataclass
 from .call_semantics import FunctionSignature
+from .native_bytearray import BYTEARRAY
 from .native_types import alternatives
 
-NAMES=frozenset({'find','rfind','index','rindex','count','startswith','endswith'})
+TAILMATCH=frozenset({'startswith','endswith'})
+NAMES=frozenset({'find','rfind','index','rindex','count'}) | TAILMATCH
+BYTEARRAY_SEARCHES=TAILMATCH | {'count'}
 SIGNATURE=FunctionSignature.declaration(('sub','start','end'),positional_only=('sub','start','end'),default_names=('start','end'))
 
 
@@ -22,11 +25,18 @@ def requires_frames(unit,analysis):
     import ast
     from .native_constraints import MethodValue
     from .native_text_receiver_facts import builtin_text_receiver_kinds
+    from .references import BuiltinIdentity
     nodes={unit.ordinal(node):node for node in ast.walk(unit.tree)}
     for scope in analysis.scopes.values():
         for ordinal,fact in scope.calls.items():
             for identity in fact.identity.alternatives:
                 if not isinstance(identity,MethodValue)or identity.name not in NAMES:continue
+                receiver=identity.receiver
+                if (not receiver.unknown and not receiver.unbound and receiver.alternatives
+                        and all(isinstance(kind,BuiltinIdentity)
+                                and (kind.name in {'str','bytes'} or (kind.name=='bytearray' and identity.name in BYTEARRAY_SEARCHES))
+                                for kind in receiver.alternatives)):
+                    return True
                 node=nodes.get(ordinal)
                 kinds=builtin_text_receiver_kinds(unit,scope,node,identity)
                 if not kinds:continue
@@ -43,11 +53,20 @@ def requires_frames(unit,analysis):
 
 def analyze(model,plan,node,receiver,arguments,keywords):
     from .native_classes import shape
-    if node.func.attr not in NAMES:return None
+    name=node.func.attr
     kinds=alternatives(shape(receiver))
-    if not kinds or not all(kind in {'str','bytes'}for kind in kinds):return None
-    _sites(model)[(plan.index,id(node))]=SearchSite(node.func.attr,tuple(kinds))
-    return model.cell(plan,node,'bool'if node.func.attr in {'startswith','endswith'}else'int')
+    if not kinds or not all(supports(kind,name)for kind in kinds):return None
+    return request(model,plan,node,name,kinds)
+
+
+def supports(kind,name):
+    return (name in NAMES and kind in {'str','bytes'}) or (name in BYTEARRAY_SEARCHES and kind==BYTEARRAY)
+
+
+def request(model, plan, node, name, kinds, *, identity=None):
+    key = (plan.index, id(node)) if identity is None else (plan.index, id(node), identity)
+    _sites(model)[key] = SearchSite(name, tuple(kinds))
+    return model.cell(plan, node, 'bool' if name in TAILMATCH else 'int', identity=identity)
 
 
 def bind(kind,name,arguments,keywords,default):
@@ -86,23 +105,64 @@ def buffer_needle(kind,text):
     return None
 
 
+def emit_membership(emitter,node,needle,receiver):
+    from .native_classes import ClassUnsupported,domain
+    from .native_class_builtins import _error,_type_name
+
+    source='('+receiver.code+').0.borrow().as_slice()'if receiver.kind==BYTEARRAY else'('+receiver.code+').as_slice()'
+    setup=''
+    if needle.kind in {'int','bool','int_bool'}:
+        byte=emitter.fresh()
+        setup='let '+byte+'='+byte_needle(emitter,node,needle)+';'
+        found=source+'.contains(&'+byte+')'
+    else:
+        if needle.kind=='bytes':
+            pattern='('+needle.code+').as_slice()'
+        elif needle.kind==BYTEARRAY or (getattr(needle.kind,'_native_array',False) and needle.kind.raw=='u8'):
+            pattern='('+needle.code+').0.borrow().as_slice()'
+        else:
+            raw=buffer_needle(needle.kind,needle.code)
+            if raw is None:
+                if domain(needle.kind)=='object':
+                    raise ClassUnsupported(node,'bytearray membership for this source object requires its __index__ or buffer protocol',
+                                           types=(('needle',needle.kind),),proof='builtin bytearray membership needle representation')
+                message='format!("TypeError: a bytes-like object is required, not \'{}\'",'+_type_name(emitter,needle,node)+')'
+                return _error(emitter,node,'bool',message).code
+            held=emitter.fresh()
+            setup='let '+held+':Vec<u8>='+raw+';'
+            pattern='&'+held
+        emitter.model.native_byte_membership_required=True
+        found=emitter.at('native_frame_bytes_find('+source+','+pattern+')',node)+'.is_some()'
+    result=emitter.fresh()
+    return '{'+setup+'let '+result+'='+found+';'+result+'}'
+
+
 def emit(emitter,node,receiver,arguments,keywords,wanted):
+    site=_sites(emitter.model).get((emitter.plan.index,id(node)))
+    if site is None:return None
+    return emit_search(emitter,node,site.name,receiver,arguments,list(keywords.items()),wanted)
+
+
+def emit_search(emitter,node,name,receiver,arguments,keywords,wanted):
     from .native_classes import Expression,ClassUnsupported,domain
     from .native_class_builtins import _error,_type_name
     from .native_unions import project,union_kind
-    site=_sites(emitter.model).get((emitter.plan.index,id(node)))
-    if site is None:return None
-    reverse=site.name in {'rfind','rindex'};raising=site.name in {'index','rindex'}
-    tailmatch=site.name in {'startswith','endswith'}
+    reverse=name in {'rfind','rindex'};raising=name in {'index','rindex'}
+    tailmatch=name in TAILMATCH
     def finish(kind,owner,needle,start,stop):
+        view='('+owner+').0.borrow().as_slice()'if kind==BYTEARRAY else'&('+owner+')'
         if tailmatch:
             function='native_frame_text_tailmatch'if kind=='str'else'native_frame_bytes_tailmatch'
-            result=emitter.at(function+'(&('+owner+'),'+needle+','+start+','+stop+','+str(site.name=='endswith').lower()+')',node)
-            return result
-        if site.name=='count':
+            result=emitter.at(function+'('+view+','+needle+','+start+','+stop+','+str(name=='endswith').lower()+')',node)
+            # End the temporary buffer borrow before dropping any captured handle.
+            matched=emitter.fresh()
+            return '{let '+matched+'='+result+';'+matched+'}'
+        if name=='count':
             function='native_text_count'if kind=='str'else'native_frame_bytes_count'
-            result=emitter.at(function+'(&('+owner+'),'+needle+','+start+','+stop+')',node)
-            return emitter.coerce(Expression('class_from_usize('+result+')','int'),wanted,node)
+            result=emitter.at(function+'('+view+','+needle+','+start+','+stop+')',node)
+            counted=emitter.fresh()
+            value=emitter.coerce(Expression('class_from_usize('+counted+')','int'),wanted,node)
+            return '{let '+counted+'='+result+';'+value+'}'
         function='native_frame_text_search'if kind=='str'else'native_frame_bytes_rsearch'if reverse else'native_frame_bytes_search'
         found,index=(emitter.fresh()for _ in range(2))
         result=emitter.at(function+'(&('+owner+'),'+needle+','+start+','+stop+(','+str(reverse).lower()if kind=='str'else'')+')',node)
@@ -111,7 +171,8 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
         code='{let '+found+'='+result+';match '+found+'{Some('+index+')=>class_from_usize('+index+'),None=>'+absent+'}}'
         return emitter.coerce(Expression(code,'int'),wanted,node)
     def owner_branch(kind,text):
-        values,error=bind(kind,site.name,arguments,list(keywords.items()),Expression('()','none'))
+        tag=domain(kind)
+        values,error=bind(tag,name,arguments,keywords,Expression('()','none'))
         if error:return _error(emitter,node,wanted,'"'+error+'".to_owned()').code
         def bounds():
             start,stop=(emitter.fresh()for _ in range(2))
@@ -135,19 +196,22 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
                     item,result=emitter.fresh(),emitter.fresh()
                     predicate=checked_pattern(pattern_kind.element,item+'.clone()',True)
                     return '{let mut '+result+'=false;for '+item+' in ('+pattern_text+').iter(){if '+predicate+'{'+result+'=true;break;}}'+result+'}'
-                if pattern_kind==kind:
+                if pattern_kind==('str'if kind=='str'else'bytes'):
                     return finish(kind,text,'&('+pattern_text+')',start,stop)
-                raw=buffer_needle(pattern_kind,pattern_text)if kind=='bytes'else None
+                if kind!='str'and pattern_kind==BYTEARRAY:
+                    return finish(kind,text,'('+pattern_text+').0.borrow().as_slice()',start,stop)
+                raw=buffer_needle(pattern_kind,pattern_text)if kind!='str'else None
                 if raw is not None:
                     held=emitter.fresh()
                     return '{let '+held+':Vec<u8>='+raw+';'+finish(kind,text,'&'+held,start,stop)+'}'
-                if kind=='bytes'and tag=='object':
+                if kind!='str'and tag=='object':
                     raise ClassUnsupported(node,'this byte prefix/suffix pattern needs a user buffer protocol; the native adapter accepts builtin bytes or tuples of builtin bytes',types=(('pattern',pattern_kind),),proof='prefix/suffix builtin buffer representation')
                 typename=_type_name(emitter,Expression(pattern_text,pattern_kind),node)
                 if inside_tuple:
-                    message=('"TypeError: tuple for '+site.name+' must only contain str, not {}"'if kind=='str'else'"TypeError: a bytes-like object is required, not \'{}\'"')
+                    message=('"TypeError: tuple for '+name+' must only contain str, not {}"'if kind=='str'else'"TypeError: a bytes-like object is required, not \'{}\'"')
                 else:
-                    message='"TypeError: '+site.name+' first arg must be '+kind+' or a tuple of '+kind+', not {}"'
+                    pattern_name='str'if kind=='str'else'bytes'
+                    message='"TypeError: '+name+' first arg must be '+pattern_name+' or a tuple of '+pattern_name+', not {}"'
                 return _error(emitter,node,'bool','format!('+message+','+typename+')').code
             code=checked_pattern(pattern.kind,pattern.code)
             return emitter.coerce(Expression('{'+before+code+'}','bool'),wanted,node)
@@ -155,10 +219,12 @@ def emit(emitter,node,receiver,arguments,keywords,wanted):
             if kind=='str':
                 if pattern_kind!='str':
                     typename='"None"'if pattern_kind=='none'else _type_name(emitter,Expression(pattern_text,pattern_kind),node)
-                    return _error(emitter,node,wanted,'format!("TypeError: '+site.name+'() argument 1 must be str, not {}",'+typename+')').code
+                    return _error(emitter,node,wanted,'format!("TypeError: '+name+'() argument 1 must be str, not {}",'+typename+')').code
                 before,start,stop=bounds()
                 return '{'+before+finish(kind,text,'&('+pattern_text+')',start,stop)+'}'
             if pattern_kind=='bytes':return finish(kind,text,'&('+pattern_text+')',start,stop)
+            if pattern_kind==BYTEARRAY or (getattr(pattern_kind,'_native_array',False) and pattern_kind.raw=='u8'):
+                return finish(kind,text,'('+pattern_text+').0.borrow().as_slice()',start,stop)
             raw=buffer_needle(pattern_kind,pattern_text)
             if raw is not None:
                 held=emitter.fresh()
@@ -205,13 +271,7 @@ fn native_frame_bytes_tailmatch(text:&[u8],pattern:&[u8],start:Option<i128>,stop
 }
 fn native_frame_bytes_search(text:&[u8],pattern:&[u8],start:Option<i128>,stop:Option<i128>)->Result<Option<usize>,String>{
     let Some((start,stop))=native_frame_byte_window(text.len(),start,stop)else{return Ok(None);};
-    if pattern.is_empty(){return Ok(Some(start));}
-    if pattern.len()>stop-start{return Ok(None);}
-    let found=if pattern.len()==1{text[start..stop].iter().position(|byte|*byte==pattern[0])}else{
-        let prefix=native_byte_pattern_prefix(pattern)?;
-        NativeBytePatternMatches{text:&text[start..stop],pattern,prefix:&prefix,cursor:0,matched:0}.next()
-    };
-    match found{
+    match native_frame_bytes_find(&text[start..stop],pattern)?{
         Some(offset)=>start.checked_add(offset).map(Some).ok_or_else(||"OverflowError: search result offset is too large".to_owned()),
         None=>Ok(None),
     }
@@ -260,9 +320,23 @@ fn native_frame_bytes_rsearch(text:&[u8],pattern:&[u8],start:Option<i128>,stop:O
 '''
 
 
+# Short patterns have bounded comparisons per position and need no table.
+BYTE_FIND=r'''
+fn native_frame_bytes_find(text:&[u8],pattern:&[u8])->Result<Option<usize>,String>{
+    if pattern.len()>text.len(){return Ok(None);}
+    if pattern.is_empty(){return Ok(Some(0));}
+    if pattern.len()==1{return Ok(text.iter().position(|byte|*byte==pattern[0]));}
+    if pattern.len()<=16{return Ok(text.windows(pattern.len()).position(|window|window==pattern));}
+    let prefix=native_byte_pattern_prefix(pattern)?;
+    Ok(NativeBytePatternMatches{text,pattern,prefix:&prefix,cursor:0,matched:0}.next())
+}
+'''
+
+
 def runtime(model):
     sites=getattr(model,'text_search_sites',{})
-    if not sites:return ''
+    membership=getattr(model,'native_byte_membership_required',False)
+    if not sites and not membership:return ''
     kinds={kind for site in sites.values()for kind in site.kinds}
     pieces=[]
     text,byte=HELPERS.split('fn native_frame_byte_window',1)
@@ -272,10 +346,16 @@ def runtime(model):
             pieces.append(TEXT_HELPERS)
         if model.string_mode=='unicode':pieces.append(UNICODE_OFFSET)
         pieces.append(text.replace('@OFFSET@','base'if model.string_mode=='ascii'else'native_frame_search_character_offset(text,base)?'))
-    if 'bytes'in kinds:
+    byte_sites=[site for site in sites.values() if set(site.kinds) & {'bytes',BYTEARRAY}]
+    search=any(site.name not in TAILMATCH for site in byte_sites)
+    if membership or search:
         if not getattr(model,'text_replace_sites',None):
-            from .native_class_text_replace import HELPERS as BYTE_HELPERS
-            pieces.append(BYTE_HELPERS)
+            from .native_class_text_replace import BYTE_PATTERN_HELPERS
+            pieces.append(BYTE_PATTERN_HELPERS)
+        pieces.append(BYTE_FIND)
+    if byte_sites:
+        if not search:
+            byte=byte.split('fn native_frame_bytes_search',1)[0]
         pieces.append('fn native_frame_byte_window'+byte)
     return '\n'.join(pieces)
 

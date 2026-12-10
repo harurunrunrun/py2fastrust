@@ -2,6 +2,7 @@
 import ast
 
 from .native import _Binding, _Expression, _Unsupported, _string, _text_expression
+from .native_cached_text import read_binding
 
 
 HELPERS = r'''
@@ -33,6 +34,8 @@ fn native_big_text_item(text:&str,index:&Int)->Result<String,String> {
 
 
 class BigIntText:
+    read_binding = staticmethod(read_binding)
+
     def read_expression(self, node, environment):
         from .native_characters import read_local
         character=read_local(self,node,environment,borrowed=True)
@@ -64,8 +67,7 @@ class BigIntText:
                 first,second=self.temporary(),self.temporary()
                 self.has_big_text=True
                 call=self.at(f"native_big_text_item_ref({first},&{second})",node)
-                owner_code=owner.text_view if owner.text_view is not None else owner.code
-                prefix=f"{{ let {first}:&str={owner_code}; let {second}={self.number(index)}; "
+                prefix=f"{{ {self.read_binding(first,owner)} let {second}={self.number(index)}; "
                 code=prefix+call+" }"
                 projected=prefix+self.at(f"native_big_ascii_codepoint({first},&{second})",node)+" }"
                 return _Expression(code,"str",owned=False,stable_borrow=True,char_code=char_projection(self,node,code,projected))
@@ -159,9 +161,6 @@ class BigIntText:
         operators = {ast.Eq:"==",ast.NotEq:"!=",ast.Lt:"<",ast.LtE:"<=",ast.Gt:">",ast.GtE:">="}
         names = [self.temporary() for _ in values]
         tail = "true"
-        def bind(name,value):
-            code=value.text_view if value.kind=="str"and value.text_view is not None else value.code
-            return f"let {name}" + (":&str" if value.kind == "str" else "") + f"={code};"
         for i in reversed(range(len(node.ops))):
             a,b,op = values[i],values[i+1],node.ops[i]
             x,y = names[i],names[i+1]
@@ -181,5 +180,5 @@ class BigIntText:
                 if result is None:
                     result = f"{self.number(_Expression(x,a.kind))}{operators[type(op)]}{self.number(_Expression(y,b.kind))}"
             else:raise _Unsupported
-            tail=f"{{{bind(y,b)}({result})&&({tail})}}"
-        return _Expression(f"{{{bind(names[0],values[0])}{tail}}}","bool")
+            tail=f"{{{self.read_binding(y,b)}({result})&&({tail})}}"
+        return _Expression(f"{{{self.read_binding(names[0],values[0])}{tail}}}","bool")

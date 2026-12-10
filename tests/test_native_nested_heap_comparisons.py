@@ -6,7 +6,51 @@ import test_native_class_iterators as execution
 from py2fastrust import transpile,TranspileOptions
 from py2fastrust import native_class_identity_demand as identities
 
-CASES={'numeric_tie_float_int': 'import heapq\n'
+CASES={'nested_mutable_list_source_keys': '''import heapq
+class Rank:
+    def __init__(self, rank):
+        self.rank = rank
+    def __lt__(self, other):
+        return self.rank < other.rank
+shared = [Rank(3)]
+heap = [(0, [Rank(2)], 'two'), (0, shared, 'three'),
+        (0, [Rank(1)], 'one'), (0, shared, 'same list')]
+heapq.heapify(heap)
+print([heapq.heappop(heap)[2] for _ in range(4)])
+''',
+ 'nested_mutable_list_length_after_equality': '''import heapq
+class Rank:
+    def __eq__(self, other):
+        right.clear()
+        return False
+    def __lt__(self, other):
+        print('unreachable less')
+        return False
+left = [Rank()]
+right = [Rank()]
+heap = [(0, left, 'left'), (0, right, 'right')]
+heapq.heapify(heap)
+print(heapq.heappop(heap)[2], len(right))
+''',
+ 'nested_mutable_list_comparison_effects': '''import heapq
+class Rank:
+    def __init__(self, rank):
+        self.rank = rank
+    def __eq__(self, other):
+        print('eq', self.rank, other.rank)
+        if self.rank != other.rank and self.rank != 0 and other.rank != 0:
+            right[0] = Rank(0)
+        return False
+    def __lt__(self, other):
+        print('lt', self.rank, other.rank)
+        return self.rank < other.rank
+left = [Rank(1)]
+right = [Rank(2)]
+heap = [(0, left, 'left'), (0, right, 'right')]
+heapq.heapify(heap)
+print(heapq.heappop(heap)[2], left[0].rank, right[0].rank)
+''',
+ 'numeric_tie_float_int': 'import heapq\n'
                           "q=[(1.0,'b'),(1,'a'),(2,'c')]\n"
                           'heapq.heapify(q)\n'
                           'print([heapq.heappop(q)[1]for _ in range(3)])\n',
@@ -347,6 +391,11 @@ class NestedHeapTests(unittest.TestCase):
 
     def test_ordering_error_after_equality(self):
         self.check('ordering_error_after_equality')
+
+    def test_mutable_lists_inside_tuple_keys(self):
+        self.check('nested_mutable_list_source_keys')
+        self.check('nested_mutable_list_comparison_effects')
+        self.check('nested_mutable_list_length_after_equality')
 
     def test_nested_fixed_tuple_source_keys(self):
         self.check('nested_fixed_tuple_source_keys')

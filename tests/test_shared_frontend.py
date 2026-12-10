@@ -139,24 +139,15 @@ print(json.dumps({"success":result.success,"parses":parses,"forbidden":[name for
         self.assertEqual(run.returncode,0,run.stderr)
         self.assertEqual(json.loads(run.stdout),{"success":True,"parses":1,"forbidden":[]})
 
-    def test_reserved_namespace_import_aliases_disable_default_assumptions(self):
-        sources=(
-            "import sys as __name__\ndef f():print(7)\nif __name__=='__main__':f()\n",
-            "import sys as __builtins__\ndef f():print(7)\nf()\n",
-            "import sys as __name__\nclass C:pass\nif __name__=='__main__':print(7)\n",
-            "def f():\n global __name__\n __name__='changed'\nf()\n",
-        )
+    def test_builtins_import_alias_keeps_its_positioned_diagnostic(self):
+        source="import sys as __builtins__\ndef f():print(7)\nf()\n"
         with patch.object(Compiler,"compile",side_effect=AssertionError("legacy")), \
              patch("py2fastrust.codegen.generate",side_effect=AssertionError("general")):
-            for source in sources:
-                for mode in ("i64","i128","bigint"):
-                    result=transpile(source,TranspileOptions(integer=mode))
-                    self.assertFalse(result.success)
-                    self.assertEqual(result.diagnostics[0].code,"E006")
-                    self.assertIn("rebinding",result.diagnostics[0].message)
-        # A normal local parameter does not replace the module namespace.
-        result=transpile("def f(__name__):return __name__\nprint(f('local'))\n")
-        self.assertTrue(result.success,result.diagnostics)
+            for mode in ("i64","i128","bigint"):
+                result=transpile(source,TranspileOptions(integer=mode))
+                self.assertFalse(result.success)
+                self.assertEqual(result.diagnostics[0].code,"E006")
+                self.assertIn("rebinding '__builtins__'",result.diagnostics[0].message)
 
     def test_empty_source_does_not_load_future_or_parse_dormant_modules(self):
         with patch("ast.parse",wraps=ast.parse)as parse:
@@ -299,6 +290,19 @@ print(json.dumps({"maps":[asdict(v)for v in p.source_map],"files":[u.filename fo
 
 @unittest.skipUnless(shutil.which("rustc"),"rustc is required")
 class SharedFrontendExecutionTests(unittest.TestCase):
+    def test_reserved_namespace_rebindings_keep_source_semantics(self):
+        from test_native_exception_handlers import compare
+
+        sources=(
+            "import sys as __name__\ndef f():print(7)\nif __name__=='__main__':f()\n",
+            "import sys as __name__\nclass C:pass\nif __name__=='__main__':print(7)\n",
+            "def f():\n global __name__\n __name__='changed'\nf()\nprint(__name__)\n",
+            "def f(__name__):return __name__\nprint(f('local'))\n",
+        )
+        with patch.object(Compiler,"compile",side_effect=AssertionError("legacy")):
+            for source in sources:
+                with self.subTest(source=source):compare(self,source,'')
+
     def test_class_private_attributes_use_lexical_owner_in_every_integer_mode(self):
         valid="""class Other:
  def __init__(self):

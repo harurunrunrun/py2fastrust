@@ -30,10 +30,36 @@ CASES = (
 )
 
 
+POP_INDEX = """from array import array
+row = array('b', [1, 2, 3])
+alias = row
+mode = int(input())
+indices = [None, False, -1, 12]
+index = indices[mode] if mode < len(indices) else int(input())
+try:
+    print(row.pop(index))
+except (TypeError, IndexError, OverflowError) as error:
+    print(str(error))
+print(alias)
+empty = array('b')
+try:
+    empty.pop(index)
+except (TypeError, IndexError, OverflowError) as error:
+    print(str(error))
+"""
+
+
 class ArrayBufferMethods(unittest.TestCase):
     @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
     def test_cases(self):
-        for index, (integer, stdin, source) in enumerate(CASES):
+        pop_cases = tuple(
+            (integer, stdin, POP_INDEX)
+            for integer, stdin in (
+                ('i64', '0\n'), ('i64', '2\n'), ('bigint', '1\n'),
+                ('bigint', '3\n'), ('bigint', '4\n18446744073709551616\n'),
+            )
+        )
+        for index, (integer, stdin, source) in enumerate(CASES + pop_cases):
             with self.subTest(index=index):
                 expected = subprocess.run([sys.executable, '-c', source], input=stdin, capture_output=True, text=True, timeout=60)
                 result = transpile(source, TranspileOptions(license='none', integer=integer))

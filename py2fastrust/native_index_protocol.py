@@ -2,6 +2,27 @@
 from .native_integral_powers import INTEGRAL
 
 
+def has_source_index(model, kind):
+    from .native_classes import InstanceType
+    from .native_instance_calls import defines_slot
+
+    if not isinstance(kind, InstanceType):
+        return False
+    namespace = getattr(model, 'class_namespaces', None)
+    return (defines_slot(model, kind, '__index__')
+            or namespace is not None and namespace.lookup(model.classes[kind.name], '__index__') is not None)
+
+
+def guard_unimplemented_source_index(model, node, value, consumer):
+    from .native_classes import ClassUnsupported, shape
+    from .native_types import alternatives
+
+    kind = shape(value)
+    if any(has_source_index(model, part) for part in alternatives(kind)):
+        raise ClassUnsupported(node, consumer + ' needs a source __index__ callback adapter for this argument',
+                               types=(('argument', kind),), proof='source integer-index protocol')
+
+
 def frame(emitter,value,node):
     from .native_classes import Expression,ClassUnsupported,domain
     from .native_unions import union_kind,project

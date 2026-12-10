@@ -238,6 +238,16 @@ print(box[1])
 
 class SourceItemExecutionTests(iterator_tests.IteratorExecutionTests):
  cases=CASES
+ def test_source_methods_receive_slice_objects(self):
+  from test_native_exception_handlers import compare
+  sources=(
+   'class Box:\n def __getitem__(self,key):return key\nprint(Box()[:2])\n',
+   'class Box:\n def __getitem__(self,key):return key\nprint(Box()[1,:2])\n',
+   'class Box:\n def __setitem__(self,key,value):print(key,value)\nbox=Box()\nbox[:2]=[3]\n',
+  )
+  for source in sources:
+   with self.subTest(source=source):compare(self,source,'')
+
  def test_source_item_protocols(self):
   for name in CASES:
    with self.subTest(name=name):self.check(name)
@@ -257,9 +267,6 @@ class SourceItemGuards(unittest.TestCase):
 
  def test_unsupported_item_protocols_name_the_missing_construct(self):
   cases=(
-   ('class Box:\n def __getitem__(self,key):return key\nprint(Box()[:2])\n','slice-object'),
-   ('class Box:\n def __getitem__(self,key):return key\nprint(Box()[1,:2])\n','slice'),
-   ('class Box:\n def __setitem__(self,key,value):return None\nbox=Box()\nbox[:2]=[3]\n','slice-object'),
    ('class Box:\n @staticmethod\n def __getitem__(key):return key\nprint(Box()[0])\n','descriptor'),
    ('class Box:\n def __getitem__(self,key):return key\nbox=Box()\nbox[0]=3\n','__setitem__'),
    ('class Box:\n def read(self,key):return key\n read=3\n __getitem__=read\nprint(Box()[0])\n','__getitem__'),

@@ -58,6 +58,17 @@ def callback_call(emitter,invocation,callee,node):
     return '{'+prefix+'let '+called+'='+call+';match '+called+'{Ok('+value+')=>Ok('+value+'),Err(mut '+error+')=>{if '+entered_code+'{'+update+'}Err('+error+')}}}?'
 
 
+def generator_exit(emitter,node,outcome):
+    from .native_exception_values import is_stop
+    location=str(node.lineno)+','+emitter.location_code()
+    if emitter.model.exceptions.used:
+        failure='class_exception_generator_stop(error,'+location+')'
+    else:
+        failure='native_error("RuntimeError: generator raised StopIteration".to_owned(),'+location+')'
+    return (outcome+'.map_err(|error|{if '+is_stop(emitter,'error')+'{'
+            +emitter.iterator_callback_context+'=false;'+failure+'}else{error}})')
+
+
 def cleanup_pull(emitter,value,cleanup):
     """A C adapter can release its own state before forwarding any source error."""
     from .native_classes import Expression

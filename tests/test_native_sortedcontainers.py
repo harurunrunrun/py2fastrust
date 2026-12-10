@@ -68,6 +68,55 @@ class NativeSortedContainersTests(unittest.TestCase):
     def test_sorted_dict_views_and_items(self):
         self.check('sorted_dict_views_and_items')
 
+    def test_sorted_dict_view_intersections(self):
+        source = """from sortedcontainers import SortedDict
+
+d = SortedDict({3: 13, 1: 11, 2: 12})
+keys = d.keys()
+items = d.items()
+print(sorted(keys & {2, 7}), sorted({True, 3} & keys))
+print(sorted(items & {(1, 11), (2, 22)}), sorted({(True, 11), (3, 13)} & items))
+print(sorted(keys & frozenset((2, 5, 1))))
+d[1] = 71
+d[4] = 14
+print(sorted(keys & [4, 2, 4, 8]), sorted(items & [(1, 11), (1, 71), (4, 14), (9, 90)]))
+try:
+    keys & 42
+except TypeError:
+    print("TypeError")
+"""
+        # Captured from CPython 3.14 with sortedcontainers 2.4.0.
+        expected = (
+            "[2] [True, 3]\n"
+            "[(1, 11)] [(True, 11), (3, 13)]\n"
+            "[1, 2]\n"
+            "[2, 4] [(1, 71), (4, 14)]\n"
+            "TypeError\n"
+        )
+        for integer, optimized, code, stdout in run(self, source, ""):
+            with self.subTest(integer=integer, optimized=optimized):
+                self.assertEqual((code, stdout), (0, expected))
+
+    def test_sorted_dict_view_intersection_rejects_unproved_protocols(self):
+        sources = (
+            ("""from sortedcontainers import SortedDict
+class SequenceOnly:
+    def __getitem__(self, index):
+        return index
+print(SortedDict({1: 3}).keys() & SequenceOnly())
+""", 5, "proved iterable operand"),
+            ("""from sortedcontainers import SortedDict
+print({1: 3}.keys() & SortedDict({True: 3}).keys())
+""", 2, "builtin dict keys/items views on the left"),
+        )
+        for source, line, message in sources:
+            with self.subTest(message=message):
+                result = transpile(source, TranspileOptions(filename='sorted.py', license='none'))
+                self.assertFalse(result.success)
+                self.assertEqual(result.diagnostics[0].code, 'E006')
+                self.assertEqual(result.diagnostics[0].line, line)
+                self.assertIn(message, result.diagnostics[0].message)
+
     def test_sorted_dict_word_counts(self):
         self.check('sorted_dict_word_counts')
 
@@ -108,7 +157,6 @@ print(left is alias, list(alias), list(right))
         sources = {
             'from sortedcontainers import SortedList\ns = SortedList([3, 1], key=lambda v: -v)\nprint(s)\n': 2,
             'from sortedcontainers import SortedList\ns = SortedList([3, 1])\ns.append(4)\n': 3,
-            'from sortedcontainers import SortedList\ns = SortedList([3, 1, 2])\nprint(s[0:2])\n': 3,
             'from sortedcontainers import SortedList\ns = SortedList([3, 1])\ns.add(4, 5)\n': 3,
         }
         for source, line in sources.items():

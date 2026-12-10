@@ -69,12 +69,68 @@ c.append(7)
 print(c)
 '''
 
+CALLBACK_STORES = '''def stop(values):
+    print("stop")
+    values.append(2)
+    return 1
+
+aliased = [1]
+aliased[:stop(aliased)] = aliased
+print(aliased)
+
+target = [1]
+rhs = [9]
+target[:stop(rhs)] = rhs
+print(target, rhs)
+
+def step(values):
+    print("step")
+    values.append(5)
+    return 2
+
+target = [10, 20, 30]
+replacement = [8]
+target[::step(replacement)] = replacement
+print(target, replacement)
+'''
+
+CAPTURED_RHS = '''def source(rows):
+    print("rhs")
+    return rows[0]
+
+def receiver(target, original):
+    print("receiver")
+    original.append(4)
+    return target
+
+def lower():
+    print("lower")
+    return 0
+
+def upper(rows, original):
+    print("upper")
+    original.append(5)
+    rows[0] = [8]
+    return 1
+
+def step(original):
+    print("step")
+    original.append(6)
+    return 1
+
+saved = [9]
+rows = [saved]
+target = [1]
+receiver(target, saved)[lower():upper(rows, saved):step(saved)] = source(rows)
+print(target, rows, saved)
+'''
+
 ERRORS = (STORES + 'a[::2] = [1]\n', STORES + 'a[::0] = []\n')
 
 
 class ScalarSliceAssignmentSelection(unittest.TestCase):
     def test_programs_use_the_scalar_path(self):
-        for source in (STORES, PACK, EMPTY):
+        for source in (STORES, PACK, EMPTY, CALLBACK_STORES, CAPTURED_RHS):
             frames = select_frames(build_program(source, 'x.py', (), ()).main, integer='i64')
             self.assertFalse(frames.required, frames.reasons)
             for integer in ('i64', 'i128', 'bigint'):
@@ -97,6 +153,10 @@ class ScalarSliceAssignmentExecution(unittest.TestCase):
         for source in (STORES, PACK, EMPTY, *ERRORS):
             with self.subTest(source=source.splitlines()[-1]):
                 self.compare(source)
+
+    def test_slice_replacement_reads_the_original_list_after_target_effects(self):
+        self.compare(CALLBACK_STORES)
+        self.compare(CAPTURED_RHS)
 
 
 if __name__ == '__main__':

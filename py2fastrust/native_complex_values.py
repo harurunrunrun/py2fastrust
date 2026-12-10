@@ -1,4 +1,4 @@
-"""complex(real[, imag]) construction and the real/imag/conjugate members.
+"""Complex construction and typed real, imag, conjugate and magnitude members.
 
 ``complex()``, ``complex(x)`` and ``complex(x, y)`` with int, bool or float
 arguments (``complex(z)`` also with a complex value) build a binary64
@@ -12,6 +12,14 @@ import ast
 NUMBERS = frozenset({'int', 'bool', 'int_bool', 'float'})
 
 
+def _absolute_binding_error(node):
+    if node.keywords:
+        return 'TypeError: wrapper __abs__() takes no keyword arguments'
+    if node.args:
+        return f'TypeError: expected 0 arguments, got {len(node.args)}'
+    return None
+
+
 def _sites(model):
     if not hasattr(model, 'complex_value_sites'):model.complex_value_sites = {}
     return model.complex_value_sites
@@ -21,6 +29,25 @@ def analyze_call(model, plan, node, environment):
     from .native_classes import ClassUnsupported, shape, domain
     from .references import BuiltinIdentity
     function = node.func
+    if isinstance(function, ast.Attribute) and function.attr == '__abs__':
+        key = plan.index, id(node)
+        _sites(model).pop(key, None)
+        if not any(isinstance(arg, ast.Starred) for arg in node.args) and all(
+                keyword.arg is not None for keyword in node.keywords):
+            receiver = model.expression(plan, function.value, environment)
+            kind = shape(receiver)
+            if kind is None and not model.final:
+                return model.cell(plan, node)
+            if kind == 'complex':
+                for arg in (*node.args, *(keyword.value for keyword in node.keywords)):
+                    model.expression(plan, arg, environment)
+                _sites(model)[key] = 'absolute'
+                model.complex_values_required = True
+                if _absolute_binding_error(node):
+                    from .native_types import EMPTY
+                    model.exceptions.require(node)
+                    return model.cell(plan, node, EMPTY)
+                return model.cell(plan, node, 'float')
     if isinstance(function, ast.Attribute) and function.attr == 'conjugate' and not node.args and not node.keywords:
         receiver = model.expression(plan, function.value, environment)
         tag = domain(shape(receiver))
@@ -59,6 +86,21 @@ def _float(emitter, value, node):
 def emit_call(emitter, node):
     from .native_classes import Expression
     site = _sites(emitter.model).get((emitter.plan.index, id(node)))
+    if site == 'absolute':
+        from .native import _string
+        from .native_class_builtins import _error
+        from .native_complex_literals import absolute
+
+        value = emitter.expression(node.func.value)
+        wanted = emitter.kind(node)
+        error = _absolute_binding_error(node)
+        if error is None:
+            return absolute(emitter, value, node, wanted)
+        effects = [value, *(emitter.expression(arg) for arg in node.args),
+                   *(emitter.expression(keyword.value) for keyword in node.keywords)]
+        setup = ''.join('let _=' + item.code + ';' for item in effects)
+        failed = _error(emitter, node, wanted, _string(error) + '.to_owned()')
+        return Expression('{' + setup + failed.code + '}', wanted)
     if site == 'conjugate':
         before, value = emitter.capture(emitter.expression(node.func.value))
         temp = emitter.fresh()

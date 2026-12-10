@@ -111,6 +111,45 @@ CASES={'callable_alias_identity': 'from itertools import combinations as choose\
                                          ' print(label)\n'
                                          ' return value\n'
                                          'combinations(mark("source",[1]),bad=mark("bad",2))\n',
+ 'constructor_keyword_count': '''from itertools import combinations, combinations_with_replacement, permutations
+
+def mark(label, value):
+    print(label)
+    return value
+
+def pull(value):
+    print("unexpected pool consumption", value)
+    return value
+
+try:
+    combinations(iterable=map(pull, mark("iterable", [1, 2])), r=mark("rank", "bad"), extra=mark("extra", 0))
+except TypeError as error:
+    print(str(error))
+
+try:
+    combinations_with_replacement(iterable=[1, 2], r=1, extra=0)
+except TypeError as error:
+    print(str(error))
+
+try:
+    permutations(colors=1, depth=2, extra=0)
+except TypeError as error:
+    print(str(error))
+
+try:
+    combinations([1, 2], r=1, extra=0)
+except TypeError as error:
+    print(str(error))
+
+try:
+    permutations([1, 2], 1, 0)
+except TypeError as error:
+    print(str(error))
+
+print(list(combinations(iterable=[1, 2], r=1)))
+print(list(combinations_with_replacement(iterable=[1, 2], r=2)))
+print(list(permutations(r=2, iterable=[1, 2])))
+''',
  'consumer_composition': 'from itertools import '
                          'combinations,permutations,combinations_with_replacement\n'
                          'print(sum(a*b for a,b in combinations(range(5),2)))\n'
@@ -351,6 +390,8 @@ class ChoiceTests(unittest.TestCase):
     def test_constructor_argument_effects(self):self.check('constructor_argument_effects')
 
     def test_constructor_binding_shape_precedence(self):self.check('constructor_binding_shape_precedence')
+
+    def test_constructor_keyword_count(self):self.check('constructor_keyword_count')
 
     def test_permutations_none_ordering(self):
         source=self.cases['permutations_none_ordering']

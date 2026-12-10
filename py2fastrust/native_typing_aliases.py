@@ -8,7 +8,8 @@ from .call_semantics import FunctionSignature,CallBindingError
 ALIASES=frozenset({'Any','Tuple','List','Dict','Set','FrozenSet','Optional','Union',
                   'Callable','Sequence','Iterable','Iterator','Mapping',
                   'MutableMapping','MutableSequence','Collection','Type',
-                  'ClassVar','Final','Literal','Annotated','NoReturn','Self','TypeAlias'})
+                  'ClassVar','Final','Literal','Annotated','NoReturn','Self','TypeAlias',
+                  'Required','NotRequired','ReadOnly'})
 FEATURES=frozenset({'nested_scopes','generators','division','absolute_import',
                    'with_statement','print_function','unicode_literals',
                    'generator_stop','annotations'})
@@ -57,8 +58,8 @@ class CastCall:
 
 
 class TypingAdapter:
-    NAMES=frozenset({'cast','NamedTuple','TypeVar'})
-    TYPES=frozenset({'TypeVar'})
+    NAMES=frozenset({'cast','NamedTuple','TypedDict','TypeVar','NewType'})
+    TYPES=frozenset({'TypeVar','NewType'})
 
     @staticmethod
     def match_type(emitter,node,value,name):
@@ -68,18 +69,28 @@ class TypingAdapter:
         import typing
         if union_kind(value.kind):
             return project(value.kind,value.code,lambda kind,code:TypingAdapter.match_type(emitter,node,Expression(code,kind),name))
+        if name=='NewType':
+            from .native_new_type import NewTypeValue
+            return str(isinstance(value.kind,NewTypeValue)).lower()
         if name!='TypeVar'or not isinstance(value.kind,MetadataType):return 'false'
         selected=[index for index,item in enumerate(value.kind.record.values)if isinstance(item,typing.TypeVar)]
         return '('+'||'.join(f'({value.code}).case=={index}'for index in selected)+')'if selected else'false'
 
     @staticmethod
     def analyze(model,plan,node,identity,normalized_call,positional,keywords,environment,*,factory):
+        if identity.name=='NewType':
+            from .native_new_type import analyze_factory
+            return analyze_factory(model,plan,node,normalized_call,positional,keywords,factory)
         if identity.name=='TypeVar':
             from .native_typing_typevars import analyze
             return analyze(model,plan,node,normalized_call,positional,keywords,factory=factory)
         if identity.name=='NamedTuple':
+            from .native_functional_named_tuple import analyze_factory
+            return analyze_factory(model,plan,node,positional,keywords,environment,factory=factory,typed=True)
+        if identity.name=='TypedDict':
             from .native_classes import ClassUnsupported
-            raise ClassUnsupported(node,'functional typing.NamedTuple construction requires dynamic field/factory generation; only canonical class declarations are implemented',proof='runtime named tuple factory construction')
+            raise ClassUnsupported(node,'functional typing.TypedDict construction needs runtime class metadata; only canonical class declarations are implemented',
+                                   proof='native TypedDict class declaration')
         try:
             bound=SIGNATURE.bind(positional,keywords)
         except CallBindingError as error:
@@ -90,6 +101,12 @@ class TypingAdapter:
 
     @staticmethod
     def emit(emitter,node,identity,record,positional,keywords):
+        if identity.name=='NamedTuple':
+            from .native_functional_named_tuple import emit_factory
+            return emit_factory(emitter,node,record)
+        if identity.name=='NewType':
+            from .native_new_type import emit_factory
+            return emit_factory(emitter,node,record,positional,keywords)
         if identity.name=='TypeVar':
             from .native_typing_typevars import emit
             return emit(emitter,node,record,positional,keywords)

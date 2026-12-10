@@ -352,13 +352,6 @@ BOUNDARIES={'constant_nan_origin': ('import heapq\n'
                      'heapq.heapify(queue)\n'
                      'print(format(value))\n',
                      'format'),
- 'unproved_math_producer': ('import heapq\n'
-                            'import math\n'
-                            "value=math.sqrt(float('nan'))\n"
-                            'queue=[(value,2),(value,1)]\n'
-                            'heapq.heapify(queue)\n'
-                            'print([heapq.heappop(queue)[1]for _ in range(2)])\n',
-                            'math'),
  'unproved_array_producer': ('import heapq\n'
                              'from array import array\n'
                              "values=array('d',[float('nan')])\n"
@@ -414,20 +407,40 @@ class FloatIdentityProofTests(unittest.TestCase):
                 self.assertNotIn('NativeIdentityFloat',result.rust_source)
                 self.assertNotIn('NATIVE_FLOAT_IDENTITY',result.rust_source)
 
-    def test_bare_bigint_float_heap_retains_its_exact_comparison_boundary(self):
-        source=CASES['bare_mixed_bisect'][0].split('from bisect')[0]+"values=[9007199254740993,9007199254740992.0]\nheapq.heapify(values)\n"
-        result=transpile(source,TranspileOptions(integer='bigint'))
-        self.assertFalse(result.success)
-        self.assertTrue(any(d.code=='E006'and 'BigInt/float' in d.message for d in result.diagnostics),result.diagnostics)
-
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class FloatIdentityExecutionTests(unittest.TestCase):
     def check(self,name):
         source,inputs=CASES[name]
         execution.HeapExecutionTests.compare(self,source,inputs)
 
+    def test_bare_mixed_heap_preserves_exact_integer_float_order(self):
+        source = ('import heapq\n'
+                  'values=[9007199254740993,9007199254740992.0]\n'
+                  'heapq.heapify(values)\n'
+                  'print(heapq.heappop(values),heapq.heappop(values))\n')
+        execution.HeapExecutionTests.compare(self, source)
+
     def test_sum_start_and_divmod_accept_retained_floats(self):
         self.check('float_sum_start_and_divmod')
+
+    def test_math_results_in_lists_dictionaries_and_heaps(self):
+        source = '''import heapq
+from math import cos, log2, sqrt, isnan
+x = cos(0.0)
+print(x in [1.0])
+y = log2(8)
+print({y: 9}[3.0])
+original = float('nan')
+first = sqrt(original)
+second = sqrt(original)
+print(isnan(first), first in [first], first in [second], first in [original])
+keys = {first: 1, second: 2}
+print(keys[first], keys[second], len(keys))
+queue = [(first, 2), (first, 1)]
+heapq.heapify(queue)
+print([heapq.heappop(queue)[1] for _ in range(2)])
+'''
+        execution.HeapExecutionTests.compare(self, source, ('',))
 
     def test_extrema_of_float_tuples(self):
         # Items compare by identity first, so one NaN object equals itself.

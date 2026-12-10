@@ -14,7 +14,7 @@ SIGNATURES={
  'randrange':FunctionSignature.declaration(('self','start','stop','step'),default_names=('stop','step')),
  'randint':FunctionSignature.declaration(('self','a','b')),
  'shuffle':FunctionSignature.declaration(('self','x')),
- 'sample':FunctionSignature.declaration(('self','population','k','counts'),default_names=('counts',)),
+ 'sample':FunctionSignature.declaration(('self','population','k'),keyword_only=('counts',),default_names=('counts',)),
  'uniform':FunctionSignature.declaration(('self','a','b')),
  'expovariate':FunctionSignature.declaration(('self','lambd'),default_names=('lambd',)),
  'triangular':FunctionSignature.declaration(('self','low','high','mode'),default_names=('low','high','mode')),
@@ -27,6 +27,7 @@ SIGNATURES={
 NUMBERS=frozenset({'int','bool','int_bool','float'})
 C_FUNCTIONS=frozenset({'random','getrandbits'})
 PRIMITIVE=frozenset({'int','bool','int_bool','float','none','str','bytes'})
+NONSEQUENCE_POPULATIONS=frozenset({'int','bool','int_bool','float','complex','none','dict','set','iterator','function'})
 
 
 @dataclass(frozen=True)
@@ -129,11 +130,15 @@ class RandomAdapter:
 def result_list(model,plan,node,population,element,factory):
     """A fresh list allocation at this call whose items come from the population."""
     if plan is None:return factory(ListType(element))
-    from .native_classes import Cell
+    from .native_classes import Cell,tuple_cell
+    from .native_union_sequences import branches
     item=Cell()
-    root=population.root()
-    if root.tag in {'list','tuple_sequence'}and len(root.args)==1:model.contribute(item,root.args[0],node)
-    else:model.contribute(item,model.cell_for_kind(element),node)
+    items=[]
+    for root in branches(population):
+        if root.tag in {'list','tuple_sequence'}:items.extend(root.args)
+        elif tuple_cell(root):items.extend(root.args)
+        elif root.tag=='range':items.append(Cell('int'))
+    for source in items or [model.cell_for_kind(element)]:model.contribute(item,source,node)
     return model.cell(plan,node,'list',(item,))
 
 
@@ -151,20 +156,25 @@ def analyze_values(model,node,name,values,factory,*,plan=None):
             if not model.final and(sequence is None or None in alternatives(sequence)):return RandomCall(factory(EMPTY))
             element=choice_element(sequence)
             if element is None:
-                raise ClassUnsupported(node,'random.choice() needs indexed access for this sequence; native lists and tuples are implemented',types=(('sequence',sequence),),proof='native random choice sequence')
+                raise ClassUnsupported(node,'random.choice() needs indexed access for this sequence; native lists, tuples and ranges are implemented',types=(('sequence',sequence),),proof='native random choice sequence')
             return RandomCall(factory(element))
         if name=='seed':
+            from .native_classes import domain
+
+            versions = alternatives(shape(values['version']))
             for kind in alternatives(shape(values['a'])):
                 if kind is None or kind in {'none','int','bool','int_bool'}:continue
                 if kind in {'str','bytes','float'}:
-                    if kind!='float'and any(version not in {'int','bool'}for version in alternatives(shape(values['version']))if version is not None):
+                    if kind!='float'and any(version not in {'int','bool'}for version in versions if version is not None):
                         raise ClassUnsupported(node,'random.seed() of text with a non-integer version needs that version\'s equality protocol',proof='random seed version comparison effects')
                     continue
                 # Invalid sealed/container seeds produce Python's ordinary type error.
-                from .native_classes import domain
                 if domain(kind)=='object':raise ClassUnsupported(node,'random.seed() with a source instance needs its Python seed-type validation and possible custom version comparison; this seed object protocol is not implemented',proof='native random seed object validation')
-            if any(kind is not None and kind not in PRIMITIVE for kind in alternatives(shape(values['version']))):
-                raise ClassUnsupported(node,'random.seed(version=...) needs a custom equality protocol for this version value; only sealed primitive version comparisons are implemented',proof='random seed version comparison effects')
+            # These builtin containers cannot compare equal to 1 or 2 and do
+            # not consult their elements when the other operand is an int.
+            containers = {'array', 'bytearray', 'deque', 'dict', 'list', 'range', 'set', 'tuple', 'tuple_sequence'}
+            if any(kind is not None and kind not in PRIMITIVE and domain(kind) not in containers for kind in versions):
+                raise ClassUnsupported(node,'random.seed(version=...) needs the version equality protocol for this type',proof='random seed version comparison effects')
         elif name in {'uniform','gauss','expovariate'}:
             for label in(('a','b')if name=='uniform'else('lambd',)if name=='expovariate'else('mu','sigma')):
                 for kind in alternatives(shape(values[label])):
@@ -238,9 +248,9 @@ def analyze_values(model,node,name,values,factory,*,plan=None):
             supported_index(model,node,values['b'],'upper bound')
         elif name=='sample':
             from .native_classes import domain
-            from .native_types import TupleSequenceType
-            if positional_counts(values):
-                raise ClassUnsupported(node,'random.sample(counts=...) needs the cumulative-count selection path; samples without counts are implemented',proof='native random sample counts')
+            from .native_types import EmptyType,TupleType,TupleSequenceType
+            from .native_random_counts import analyze as count_analysis
+            count_analysis(model,node,values['counts'])
             supported_index(model,node,values['k'],'sample size')
             population=shape(values['population'])
             if not model.final and(population is None or None in alternatives(population)):return RandomCall(factory(EMPTY))
@@ -248,6 +258,8 @@ def analyze_values(model,node,name,values,factory,*,plan=None):
             for kind in alternatives(population):
                 if domain(kind)=='range':elements.append('int')
                 elif isinstance(kind,(ListType,TupleSequenceType)):elements.append(EMPTY if kind.element is None else kind.element)
+                elif isinstance(kind,TupleType):elements.extend(kind.fields or (EMPTY,))
+                elif isinstance(kind,EmptyType)or domain(kind)in NONSEQUENCE_POPULATIONS:elements.append(EMPTY)
                 else:
                     raise ClassUnsupported(node,'random.sample() needs indexed access for this population; native ranges, lists and tuples are implemented',types=(('population',kind),),proof='native random sample population')
             from .native_types import union_type
@@ -264,6 +276,7 @@ def analyze_values(model,node,name,values,factory,*,plan=None):
 
 def choice_element(kind):
     """The element kind random.choice() returns from this sequence, if indexed."""
+    from .native_classes import domain
     from .native_types import TupleType,TupleSequenceType,union_type
     parts=alternatives(kind)
     if not parts:return None
@@ -273,6 +286,7 @@ def choice_element(kind):
             # An empty list has no element kind; choosing from it raises.
             elements.append(EMPTY if part.element is None else part.element)
         elif isinstance(part,TupleType)and part.fields:elements.append(union_type(*part.fields))
+        elif domain(part)=='range':elements.append('int')
         # Values without len() raise TypeError at run time.
         elif part in {'none','int','bool','int_bool','float'}:continue
         else:return None
@@ -420,7 +434,7 @@ def triangular_value(emitter,node,values,wanted,stream):
 
 
 def choice_value(emitter,node,sequence,wanted,stream):
-    from .native_classes import Expression
+    from .native_classes import Expression,domain
     from .native_types import TupleType,TupleSequenceType
     from .native_unions import union_kind,project
     def chosen(kind,code):
@@ -430,6 +444,11 @@ def choice_value(emitter,node,sequence,wanted,stream):
             value=Expression('{let '+items+'=('+code+').borrow();let '+index+'='+emitter.at('class_random_index('+stream+','+items+'.len())',node)+';'+items+'['+index+'].clone()}',kind.element)
         elif isinstance(kind,TupleSequenceType):
             value=Expression('{let '+index+'='+emitter.at('class_random_index('+stream+',('+code+').len())',node)+';('+code+').as_slice()['+index+'].clone()}',kind.element)
+        elif domain(kind)=='range':
+            items=emitter.fresh()
+            draw=emitter.at(f'class_random_range_len({items}).and_then(|length|class_random_index({stream},length))',node)
+            item=_range_item(emitter,items,index)
+            value=Expression(f'{{let {items}=&({code});let {index}={draw};{item}}}','int')
         elif not isinstance(kind,TupleType):
             from .native_class_builtins import _type_name
             message='format!("TypeError: object of type \'{}\' has no len()",'+_type_name(emitter,Expression(code,kind),node)+')'
@@ -437,11 +456,20 @@ def choice_value(emitter,node,sequence,wanted,stream):
         else:
             from .native_types import union_type
             element=union_type(*kind.fields);owner=emitter.fresh()
-            arms=''.join(str(position)+'=>'+emitter.coerce(Expression(owner+'.'+str(position)+'.clone()',field),element,node)+','for position,field in enumerate(kind.fields))
-            value=Expression('{let '+owner+'=&('+code+');let '+index+'='+emitter.at('class_random_index('+stream+','+str(len(kind.fields))+')',node)+';match '+index+'{'+arms+'_=>unreachable!()}}',element)
+            item=fixed_tuple_item(emitter,node,kind,owner,index,element)
+            value=Expression('{let '+owner+'=&('+code+');let '+index+'='+emitter.at('class_random_index('+stream+','+str(len(kind.fields))+')',node)+';'+item+'}',element)
         return emitter.coerce(value,wanted,node)
     code=project(sequence.kind,sequence.code,chosen)if union_kind(sequence.kind)else chosen(sequence.kind,sequence.code)
     return Expression(code,wanted)
+
+
+def fixed_tuple_item(emitter,node,kind,owner,index,wanted):
+    from .native_classes import Expression
+    arms=[]
+    for position,field in enumerate(kind.fields):
+        value=Expression(f'{owner}.{position}.clone()',field)
+        arms.append(f'{position}=>{emitter.coerce(value,wanted,node)},')
+    return f'match {index}{{'+''.join(arms)+'_=>unreachable!()}'
 
 
 def analyze_method(model,plan,node,owner,positional,keywords,environment):
@@ -489,11 +517,11 @@ def _i128(emitter,count):
     return '('+count+').to_i128().unwrap_or(if ('+count+').is_negative(){i128::MIN}else{i128::MAX})'
 
 
-def _range_item(emitter,source):
+def _range_item(emitter,source,index='index'):
     """The range item at a usize `index`."""
     if emitter.model.integer=='bigint':
-        return source+'.start.exact_add(&'+source+'.step.exact_mul(&Int::from_i128(index as i128)))'
-    return source+'.start.wrapping_add(('+source+'.step).wrapping_mul(index as NativeInt))'
+        return source+'.start.exact_add(&'+source+'.step.exact_mul(&Int::from_i128('+index+' as i128)))'
+    return source+'.start.wrapping_add(('+source+'.step).wrapping_mul('+index+' as NativeInt))'
 
 
 def index_value(emitter,node,value):
@@ -624,45 +652,59 @@ def choices_value(emitter,node,values,wanted,stream):
     return '{'+setup+body+'}'
 
 
-def positional_counts(values):
-    """Whether an explicit counts argument other than None is bound."""
-    from .native_classes import shape
-    counts=values.get('counts')
-    return counts is not None and any(kind!='none'for kind in alternatives(shape(counts)))
-
-
 def sample_value(emitter,node,values,wanted,stream):
     """CPython's Random.sample: pool swaps for small populations, else rejection."""
-    from .native_classes import Expression,ClassUnsupported,domain
+    from .native_classes import Expression,domain
+    from .native_class_builtins import _error,_type_name
+    from .native_types import EmptyType,TupleType
     from .native_unions import project,union_kind
-    count=emitter.fresh()
-    if values['k'].kind=='float':
-        # Random.sample: n=len(population); 0 <= k <= n is checked before [None]*k rejects a float.
-        k=emitter.fresh()
-        def length(kind,code):
-            if domain(kind)=='range':return emitter.at('class_random_range_len(&('+code+'))',node)
-            if isinstance(kind,ListType):return '('+code+').borrow().len()'
-            return '('+code+').as_slice().len()'
-        population=values['population']
-        size=project(population.kind,population.code,length)if union_kind(population.kind)else length(population.kind,population.code)
-        message=('if 0.0<='+k+'&&'+k+'<=('+size+') as f64{"TypeError: can\'t multiply sequence by non-int of type \'float\'".to_owned()}'
-                 'else{"ValueError: Sample larger than population or is negative".to_owned()}')
-        return '{let '+k+':f64='+emitter.scalar(values['k']).code+';'+emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+message+')',node)+'}'
-    setup='let '+count+'='+index_value(emitter,node,values['k'])+';'
+    count=values['k']
+
     def sampled(kind,code):
+        if isinstance(kind,EmptyType):return 'native_empty::<'+emitter.rust_type(wanted)+'>('+code+')'
+        if domain(kind)in NONSEQUENCE_POPULATIONS:
+            return _error(emitter,node,wanted,'"TypeError: Population must be a sequence.  For dicts or sets, use sorted(d).".to_owned()').code
+        source,size,index=emitter.fresh(),emitter.fresh(),emitter.fresh()
         if domain(kind)=='range':
-            source=emitter.fresh()
-            body=('{let '+source+'=&('+code+');let indices='+emitter.at('class_random_range_len('+source+').and_then(|length|class_random_sample_indices('+stream+',length,'+_i128(emitter,count)+'))',node)+';'
-                  'class_list(indices.iter().map(|&index|'+_range_item(emitter,source)+').collect::<Vec<NativeInt>>())}')
-        elif isinstance(kind,ListType):
-            items=emitter.fresh()
-            body=('{let '+items+'=('+code+').borrow();let indices='+emitter.at('class_random_sample_indices('+stream+','+items+'.len(),'+_i128(emitter,count)+')',node)+';'
-                  'class_list(indices.iter().map(|&index|'+items+'[index].clone()).collect::<Vec<_>>())}')
+            borrowed='&('+code+')'
+            length=emitter.at('class_random_range_len('+source+')',node)
+            item=emitter.coerce(Expression(_range_item(emitter,source,index),'int'),wanted.element,node)
+        elif isinstance(kind,TupleType):
+            borrowed='&('+code+')'
+            length=str(len(kind.fields))+'_usize'
+            item=fixed_tuple_item(emitter,node,kind,source,index,wanted.element)
         else:
-            items=emitter.fresh()
-            body=('{let '+items+'=('+code+').as_slice();let indices='+emitter.at('class_random_sample_indices('+stream+','+items+'.len(),'+_i128(emitter,count)+')',node)+';'
-                  'class_list(indices.iter().map(|&index|'+items+'[index].clone()).collect::<Vec<_>>())}')
-        return emitter.coerce(Expression(body,ListType(kind.element)if isinstance(kind,ListType)else ListType('int')if domain(kind)=='range'else ListType(kind.element)),wanted,node)
+            borrowed='('+code+').borrow()'if isinstance(kind,ListType)else'('+code+').as_slice()'
+            length=source+'.len()'
+            item=emitter.coerce(Expression(f'{source}[{index}].clone()',kind.element),wanted.element,node)
+
+        def select(count_kind,count_code,limit,prefix):
+            value=Expression(count_code,count_kind)
+            if isinstance(count_kind,EmptyType):
+                return 'native_empty::<'+emitter.rust_type(wanted)+'>('+count_code+')'
+            if count_kind=='float':
+                real=emitter.fresh()
+                # Compare against the exact integer length even when it exceeds binary64 precision.
+                message=(f'if 0.0<={real}&&({real}.ceil() as u128)<={limit} as u128{{"TypeError: can\'t multiply sequence by non-int of type \'float\'".to_owned()}}'
+                         'else{"ValueError: Sample larger than population or is negative".to_owned()}')
+                return f'{{let {real}:f64={emitter.scalar(value).code};'+_error(emitter,node,wanted,message).code+'}'
+            if count_kind not in {'int','bool','int_bool'}:
+                message='format!("TypeError: \'<=\' not supported between instances of \'int\' and \'{}\'",'+_type_name(emitter,value,node)+')'
+                return _error(emitter,node,wanted,message).code
+            indices=emitter.fresh()
+            number=_i128(emitter,emitter.number(value))
+            call=emitter.at(f'class_random_sample_indices({stream},{limit},{number})',node)
+            vector=emitter.rust_type(wanted.element)
+            selected=item
+            if prefix is not None:
+                selected=f'{{let {index}=class_random_sample_bucket(&{prefix},{index});{item}}}'
+            return f'{{let {indices}={call};class_list({indices}.into_iter().map(|{index}|{selected}).collect::<Vec<{vector}>>())}}'
+
+        from .native_random_counts import emit as emit_counts
+        selection=emit_counts(emitter,node,values['counts'],size,
+                              lambda limit,prefix:project(count.kind,count.code,
+                                  lambda choice,text:select(choice,text,limit,prefix)))
+        return f'{{let {source}={borrowed};let {size}={length};{selection}}}'
+
     population=values['population']
-    body=project(population.kind,population.code,sampled)if union_kind(population.kind)else sampled(population.kind,population.code)
-    return '{'+setup+body+'}'
+    return project(population.kind,population.code,sampled)if union_kind(population.kind)else sampled(population.kind,population.code)

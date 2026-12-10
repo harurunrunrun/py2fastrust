@@ -1,11 +1,13 @@
 """Typed Counter operations over shared insertion-ordered native mappings."""
+import ast
 from dataclasses import dataclass
 from .native_types import alternatives,EmptyType
 
 
 class CollectionsAdapter:
-    NAMES=frozenset({'Counter','defaultdict','deque'})
-    TYPES=frozenset({'Counter','defaultdict','deque'})
+    from .native_user_containers import NAMES as USER_CONTAINERS
+    NAMES=frozenset({'Counter','defaultdict','deque','OrderedDict','ChainMap','namedtuple'}) | USER_CONTAINERS
+    TYPES=NAMES-{'namedtuple'}
     EAGER_ARGUMENTS={'Counter':frozenset({0}),'defaultdict':frozenset({1}),'deque':frozenset({0})}
 
     @staticmethod
@@ -21,12 +23,32 @@ class CollectionsAdapter:
         from .native_unions import project,union_kind
         if union_kind(value.kind):
             return project(value.kind,value.code,lambda kind,text:CollectionsAdapter.match_type(emitter,node,Expression('('+text+').clone()',kind),name))
+        if name in CollectionsAdapter.USER_CONTAINERS:
+            from .native_user_containers import UserContainer
+            return str(isinstance(value.kind,UserContainer) and value.kind.record.name==name).lower()
         if name=='deque':return str(getattr(value.kind,'_native_class_deque',False)).lower()
+        if name=='ChainMap':
+            from .native_chain_map import ChainMapType
+            return str(isinstance(value.kind,ChainMapType)).lower()
         return str(name in CollectionsAdapter.TYPES and getattr(value.kind,'_native_class_mapping',False)and value.kind.record.flavor==name).lower()
 
     @staticmethod
     def analyze(model,plan,node,identity,normalized_call,positional,keywords,environment,*,factory):
         from .native_linked_members import MemberCall
+        if identity.name in CollectionsAdapter.USER_CONTAINERS:
+            from .native_user_containers import analyze_constructor
+            return analyze_constructor(model,plan,node,identity.name,positional,keywords,environment,factory)
+        if identity.name=='namedtuple':
+            from .native_functional_named_tuple import analyze_factory
+            return analyze_factory(model,plan,node,positional,keywords,environment,factory=factory,typed=False)
+        if identity.name=='ChainMap':
+            from .native_chain_map import analyze_constructor
+            return analyze_constructor(model,plan,node,positional,keywords,factory)
+        if identity.name=='OrderedDict':
+            if len(positional)>1:
+                return MemberCall(factory('none'),f'TypeError: expected at most 1 argument, got {len(positional)}')
+            result=model.mappings.analyze_builtin(plan,node,'dict',positional,keywords,environment,factory,flavor='OrderedDict')
+            return MemberCall(result)
         if identity.name=='deque':return MemberCall(model.deques.construct(plan,node,normalized_call,positional,keywords,environment,factory))
         if identity.name=='defaultdict':return MemberCall(model.mappings.defaultdicts.construct(plan,node,positional,keywords,environment,factory))
         return MemberCall(model.mappings.counters.construct(plan,node,positional,keywords,environment,factory))
@@ -34,6 +56,22 @@ class CollectionsAdapter:
     @staticmethod
     def emit(emitter,node,identity,record,positional,keywords):
         from .native_classes import shape
+        if identity.name in CollectionsAdapter.USER_CONTAINERS:
+            from .native_user_containers import emit_constructor
+            return emit_constructor(emitter,node,identity.name,record,positional,keywords)
+        if identity.name=='namedtuple':
+            from .native_functional_named_tuple import emit_factory
+            return emit_factory(emitter,node,record)
+        if identity.name=='ChainMap':
+            from .native_chain_map import emit_constructor
+            return emit_constructor(emitter,node,record,positional)
+        if identity.name=='OrderedDict':
+            wanted=shape(record.result)
+            if record.error:
+                from .native_class_builtins import _error
+                from .native import _string
+                return _error(emitter,node,wanted,_string(record.error)+'.to_owned()')
+            return emitter.model.mappings.emit_builtin(emitter,node,'dict',positional,dict(keywords),wanted)
         if identity.name=='deque':return emitter.model.deques.emit_constructor(emitter,node,positional,keywords,shape(record.result))
         if identity.name=='defaultdict':return emitter.model.mappings.defaultdicts.emit_constructor(emitter,node,positional,keywords,shape(record.result))
         return emitter.model.mappings.counters.emit_constructor(emitter,node,positional,keywords,shape(record.result))
@@ -46,20 +84,32 @@ class CounterSite:
     source:object=None
     source_type:object=None
     mapping_source:bool=False
+    error:str|None=None
+
+
+@dataclass
+class CounterUpdate:
+    site:CounterSite
+    result:object
+
+    @property
+    def error(self):return self.site.error
 
 
 class Counters:
     def __init__(self,mappings):
-        self.mappings=mappings;self.model=mappings.model;self.sites={}
+        self.mappings=mappings;self.model=mappings.model;self.sites={};self.bound_mutations={}
 
     def validate(self,record,node):
         from .native_classes import shape,ClassUnsupported
-        if record.flavor=='Counter'and shape(record.value)not in {'int','bool','int_bool'}:
-            raise ClassUnsupported(node,'this Counter needs non-integral count comparison/addition protocols; only builtin integer/boolean counts have typed Counter operations',types=(('count',shape(record.value)),),proof='typed Counter count operations')
+        kind=shape(record.value)
+        if record.flavor=='Counter' and not all(choice in COUNT_KINDS for choice in alternatives(kind)):
+            raise ClassUnsupported(node,'this Counter needs a custom count protocol; typed counts must be builtin integers, booleans or floats',types=(('count',kind),),proof='typed Counter count operations')
 
     def construct(self,plan,node,arguments,keywords,environment,factory):
-        from .native_classes import Cell,ClassUnsupported
-        if len(arguments)>1:raise ClassUnsupported(node,'Counter accepts at most one positional iterable; this invalid constructor binding requires its builtin class call error protocol',proof='Counter constructor signature')
+        from .native_classes import Cell
+        from .native_types import EMPTY
+        if len(arguments)>1:return factory(EMPTY)
         record=self.mappings.record(plan,node,'dict','Counter',flavor='Counter')
         self.model.contribute(record.value,Cell('int'),node)
         site=CounterSite(Cell(record.kind),'construct');self.sites[(plan.index,id(node))]=site
@@ -77,6 +127,8 @@ class Counters:
     def _source(self,plan,node,site,source,environment):
         from .native_classes import Cell,shape,ClassUnsupported
         from .native_class_mappings import mapping_kind
+        from .native_mapping_proxy import backing_cell
+        source=backing_cell(self.model,source,node)
         site.source=source;kinds=alternatives(shape(source))
         owners=alternatives(shape(site.owner))
         if getattr(shape(source),'_native_class_generator',False):
@@ -97,6 +149,20 @@ class Counters:
             item=self.model.iterators.demand(plan,node,Cell(site.source_type),environment)
             for owner in owners:self.mappings.contribute_key(owner.record,item,node)
 
+    def analyze_mutation(self,plan,node,receiver,name,arguments,keywords,environment,*,identity=None):
+        from .native_classes import shape,ClassUnsupported
+        from .native_types import EMPTY
+        site=CounterSite(receiver,name)
+        if len(arguments)>1:
+            site.error=_binding_error(name,len(arguments),[key for key,_ in keywords])
+            if site.error is None:
+                raise ClassUnsupported(node,'this Counter mutation accepts at most one positional iterable',
+                                       proof='Counter mutation argument binding')
+            return CounterUpdate(site,self.model.cell(plan,node,EMPTY,identity=identity))
+        if arguments:self._source(plan,node,site,arguments[0],environment)
+        for kind in alternatives(shape(receiver)):self._keywords(kind.record,keywords,node)
+        return CounterUpdate(site,self.model.cell(plan,node,'none',identity=identity))
+
     def analyze_method(self,plan,node,receiver,arguments,keywords,environment):
         from .native_classes import Cell,shape,ClassUnsupported
         from .native_class_mappings import mapping_kind
@@ -108,7 +174,11 @@ class Counters:
             self.sites[(plan.index,id(node))]=CounterSite(receiver,name)
             return result
         if name not in {'update','subtract','total','most_common'}:return None
-        invalid=(name in {'update','subtract'}and len(arguments)>1 or name=='total'and(arguments or keywords)
+        if name in {'update','subtract'}:
+            mutation=self.analyze_mutation(plan,node,receiver,name,arguments,keywords,environment)
+            self.sites[(plan.index,id(node))]=mutation.site
+            return mutation.result
+        invalid=(name=='total'and(arguments or keywords)
                  or name=='most_common'and(len(arguments)>1 or any(key!='n'for key,value in keywords)or arguments and keywords))
         if invalid:
             message=_binding_error(name,len(arguments),[key for key,value in keywords])
@@ -117,22 +187,18 @@ class Counters:
                 site=CounterSite(receiver,name);site.error=message
                 self.sites[(plan.index,id(node))]=site
                 return self.model.cell(plan,node,EMPTY)
-        if name in {'update','subtract'}:
-            if len(arguments)>1:raise ClassUnsupported(node,'this Counter mutation accepts at most one positional iterable; the supplied method binding is not represented',proof='Counter mutation argument binding')
-            site=CounterSite(receiver,name)
-            if arguments:self._source(plan,node,site,arguments[0],environment)
-            for kind in kinds:self._keywords(kind.record,keywords,node)
-            result=self.model.cell(plan,node,'none')
-        elif name=='total':
+        if name=='total':
             if arguments or keywords:raise ClassUnsupported(node,'Counter.total takes no arguments; this method binding is not represented',proof='Counter.total argument binding')
             site=CounterSite(receiver,name);result=self.model.cell(plan,node,'int')
+            if any('float' in alternatives(shape(kind.record.value)) for kind in kinds):
+                self.model.contribute(result,Cell('float'),node)
         else:
             if len(arguments)>1 or any(key!='n'for key,value in keywords)or arguments and keywords:
                 raise ClassUnsupported(node,'Counter.most_common accepts one optional n argument; these supplied bindings are incompatible',proof='Counter.most_common argument binding')
             limit=arguments[0]if arguments else keywords[0][1]if keywords else Cell('none')
             limit_kind=shape(limit)
-            if limit_kind is not None and any(kind not in {'int','bool','int_bool','none'}for kind in alternatives(limit_kind)):
-                raise ClassUnsupported(node,'Counter.most_common n requires a builtin integer or None; custom index conversion is not implemented',types=(('n',limit_kind),),proof='Counter.most_common index conversion')
+            if limit_kind is not None and any(kind not in {'int','bool','int_bool','float','none'}for kind in alternatives(limit_kind)):
+                raise ClassUnsupported(node,'Counter.most_common n requires a builtin integer, float or None; custom index conversion is not implemented',types=(('n',limit_kind),),proof='Counter.most_common index conversion')
             site=CounterSite(receiver,name)
             result=self.model.cell(plan,node,'list',(Cell('tuple',(Cell(),Cell())),))
             key,value=result.root().args[0].root().args
@@ -181,39 +247,70 @@ class Counters:
             return '{'+code+'()}'if code else'()'
         record=owner.kind.record
         if site.name=='total':
-            import ast
-            from .native_primitive_ops import emit
-            accumulator,read,item=(emitter.fresh()for _ in range(3))
-            addition=emit(emitter,ast.Add(),Expression(accumulator+'.clone()','int'),Expression(item+'.clone()',shape(record.value)),node,'int').code
-            return '{let mut '+accumulator+'='+emitter.literal(0)+';let '+read+'='+owner.code+'.borrow();for(_,'+item+')in '+read+'.entries.iter(){'+accumulator+'='+addition+';}'+accumulator+'}'
+            return self._total(emitter,node,owner,wanted)
         limit=arguments[0]if arguments else keywords[0][1]if keywords else Expression('()','none')
         from .native_unions import project,union_kind
         def rows_for(kind,text):
             rows,read,left,right=(emitter.fresh()for _ in range(4))
+            count_kind=shape(record.value)
+            checked=_ordered_counts(emitter,node,read,count_kind)
+            def compare(a,b):
+                return _count_order(emitter,node,count_kind,Expression(a,count_kind),Expression(b,count_kind))
             if kind=='none':
-                a=emitter.number(Expression(left+'.1.clone()',shape(record.value)))
-                b=emitter.number(Expression(right+'.1.clone()',shape(record.value)))
-                return '{let mut '+rows+'={let '+read+'='+owner.code+'.borrow();'+read+'.entries.iter().cloned().collect::<Vec<_>>()};'+rows+'.sort_by(|'+left+','+right+'|('+b+').cmp(&('+a+')));'+rows+'}'
-            number=emitter.number(Expression('('+text+').clone()',kind))
+                comparison=compare(left+'.1',right+'.1')
+                return ('{let '+read+'='+owner.code+'.borrow();'+checked
+                        +'let mut '+rows+'='+read+'.entries.iter().cloned().collect::<Vec<_>>();'
+                        +rows+'.sort_by(|'+left+','+right+'|'+comparison+');'+rows+'}')
             size,value,count=(emitter.fresh()for _ in range(3))
+            comparison=compare('(*'+left+')','(*'+right+')')
+            selected=emitter.at('class_counter_best(&'+read+'.entries,'+count+',|'+left+','+right+'|'+comparison+')',node)
+            if checked:
+                selected='{if '+count+'>0{'+checked+'}'+selected+'}'
+            if kind=='float':
+                from .native_float_identity import raw
+                limit = raw(emitter, Expression(text, kind)).code
+                # nlargest checks n == 1 before comparing with len(items).
+                # For nonnegative floats, truncation preserves n >= an integer size.
+                large = f'{value}>=0.0_f64&&({value} as usize)>={size}'
+                failure = emitter.at(f'Err::<usize,String>((if {large}{{"TypeError: slice indices must be integers or None or have an __index__ method"}}'
+                                     'else{"TypeError: \'float\' object cannot be interpreted as an integer"}).to_owned())',node)
+                count_check = f'if {value}==1.0_f64{{{size}.min(1)}}else{{{failure}}}'
+                return f'{{let {value}={limit};let {read}={owner.code}.borrow();let {size}={read}.len();let {count}={count_check};{selected}}}'
+            number=emitter.number(Expression('('+text+').clone()',kind))
             offset=emitter.at('class_index(&'+value+','+size+')',node)
-            rank=emitter.number(Expression('count.clone()',shape(record.value)))
-            selected=emitter.at('class_counter_best(&'+read+'.entries,'+count+',|count|'+rank+')',node)
             return '{let '+value+'='+number+';let '+size+'='+owner.code+'.borrow().len();let '+count+'=if '+value+'<='+emitter.literal(0)+'{0}else if '+value+'>=class_from_usize('+size+'){'+size+'}else{'+offset+'};let '+read+'='+owner.code+'.borrow();'+selected+'}'
         code=project(limit.kind,limit.code,rows_for)if union_kind(limit.kind)else rows_for(limit.kind,limit.code)
         item=emitter.fresh();old=TupleType((shape(record.key),shape(record.value)))
         converted=emitter.coerce(Expression(item,old),wanted.element,node)
         return 'class_list(('+code+').into_iter().map(|'+item+'|'+converted+').collect::<Vec<_>>())'
 
+    def _total(self,emitter,node,owner,wanted):
+        from .native_classes import Expression,shape
+        from .native_primitive_ops import emit
+        accumulator,read,item=(emitter.fresh()for _ in range(3))
+        kind=shape(owner.kind.record.value)
+        zero=Expression(emitter.literal(0),'int',0)
+        if 'float' in alternatives(kind):
+            from .native_float_sum import emit as float_sum
+            start=emitter.coerce(zero,wanted,node)
+            setup,action,finish=float_sum(emitter,node,zero,kind,wanted,item,accumulator)
+            total=accumulator
+        else:
+            start=zero.code
+            result=emit(emitter,ast.Add(),Expression(accumulator+'.clone()','int'),Expression(item+'.clone()',kind),node,'int')
+            setup=finish=''
+            action=accumulator+'='+result.code+';'
+            total=emitter.coerce(Expression(accumulator,'int'),wanted,node)
+        return ('{let mut '+accumulator+'='+start+';'+setup+'let '+read+'='+owner.code+'.borrow();'
+                +'for(_,'+item+')in '+read+'.entries.iter(){'+action+'}'+finish+total+'}')
+
     def _add(self,emitter,node,owner,key,amount,*,subtract=False,replace_if_empty=None):
         from .native_classes import Expression,shape
         from .native_primitive_ops import emit
-        import ast
         record=owner.kind.record
         current=emitter.fresh();prior=self.mappings.emit_get(emitter,node,owner,key,shape(record.value)).code
         old=Expression(current,shape(record.value));wanted=shape(record.value)
-        summed=emit(emitter,ast.Sub()if subtract else ast.Add(),old,amount,node,'int')
-        value=Expression(summed.code,'int')
+        value=emit(emitter,ast.Sub()if subtract else ast.Add(),old,amount,node,wanted)
         updated='let '+current+'='+prior+';'+self.mappings._set(emitter,node,owner,key,value)
         if replace_if_empty is not None:
             updated='if '+replace_if_empty+'{'+self.mappings._set(emitter,node,owner,key,amount)+'}else{'+updated+'}'
@@ -222,6 +319,8 @@ class Counters:
     def _consume(self,emitter,node,owner,source,site,*,subtract=False):
         from .native_classes import Expression,shape
         from .native_unions import project,union_kind
+        from .native_mapping_proxy import backing
+        source=backing(emitter,source,node)
         if source.kind=='none':return ''
         if getattr(source.kind,'_native_class_generator',False):
             def append(current,item):
@@ -258,6 +357,11 @@ class Counters:
 
     def emit_constructor(self,emitter,node,arguments,keywords,wanted):
         from .native_classes import Expression
+        if len(arguments)>1:
+            from .native import _string
+            from .native_class_builtins import _error
+            message = f'TypeError: Counter.__init__() takes from 1 to 2 positional arguments but {len(arguments)+1} were given'
+            return _error(emitter,node,wanted,_string(message)+'.to_owned()')
         site=self.sites[(emitter.plan.index,id(node))];record=wanted.record;record.emitted=True
         owner=emitter.fresh();value=Expression(owner,wanted);code='let '+owner+'='+self.mappings._new(emitter,record)+';'
         if arguments:code+=self._consume(emitter,node,value,arguments[0],site)
@@ -273,43 +377,86 @@ class Counters:
     def show(self,emitter,value,node):
         from .native_classes import Expression,shape
         record=value.kind.record;owner,read,rows,left,right,key,item=(emitter.fresh()for _ in range(7))
-        a=emitter.number(Expression(left+'.1.clone()',shape(record.value)))
-        b=emitter.number(Expression(right+'.1.clone()',shape(record.value)))
+        kind=shape(record.value)
+        compare=_count_order(emitter,node,kind,Expression(left+'.1',kind),Expression(right+'.1',kind))
+        checked=_ordered_counts(emitter,node,read,kind)
         k=emitter.show(Expression(key+'.clone()',shape(record.key)),node,True)
-        v=emitter.show(Expression(item+'.clone()',shape(record.value)),node,True)
-        return '{let '+owner+'=('+value.code+').clone();let '+read+'='+owner+'.borrow();let mut '+rows+'='+read+'.entries.iter().collect::<Vec<_>>();'+rows+'.sort_by(|'+left+','+right+'|('+b+').cmp(&('+a+')));if '+rows+'.is_empty(){"Counter()".to_owned()}else{format!("Counter({{{}}})",'+rows+'.into_iter().map(|('+key+','+item+')|format!("{}: {}",'+k+','+v+')).collect::<Vec<_>>().join(", "))}}'
+        v=emitter.show(Expression(item+'.clone()',kind),node,True)
+        return ('{let '+owner+'=('+value.code+').clone();let '+read+'='+owner+'.borrow();'+checked
+                +'let mut '+rows+'='+read+'.entries.iter().collect::<Vec<_>>();'
+                +rows+'.sort_by(|'+left+','+right+'|'+compare+');if '+rows+'.is_empty(){"Counter()".to_owned()}'
+                +'else{format!("Counter({{{}}})",'+rows+'.into_iter().map(|('+key+','+item+')|'
+                +'format!("{}: {}",'+k+','+v+')).collect::<Vec<_>>().join(", "))}}')
 
 
     def runtime(self):
         return COUNTER_HEAP if any(record.flavor=='Counter'for record in self.mappings.records)else''
 
 
+COUNT_KINDS = frozenset({'int', 'bool', 'int_bool', 'float'})
+
+
+def _count_order(emitter,node,kind,left,right):
+    """Descending Python numeric order, including exact mixed comparisons."""
+    from .native_classes import Expression
+    if kind in {'int','bool'}:
+        return '('+right.code+').cmp(&('+left.code+'))'
+    if 'float' not in alternatives(kind):
+        a=emitter.number(Expression(right.code+'.clone()',kind))
+        b=emitter.number(Expression(left.code+'.clone()',kind))
+        return '('+a+').cmp(&('+b+'))'
+    a=Expression('('+left.code+').clone()',kind)
+    b=Expression('('+right.code+').clone()',kind)
+    greater=emitter.comparison(ast.Gt(),a,b,node)
+    smaller=emitter.comparison(ast.Lt(),a,b,node)
+    return (f'if {greater}{{std::cmp::Ordering::Less}}else if {smaller}{{std::cmp::Ordering::Greater}}'
+            'else{std::cmp::Ordering::Equal}')
+
+
+def _ordered_counts(emitter,node,read,kind):
+    from .native_classes import Expression
+    from .native_float_identity import raw
+    from .native_unions import project,union_kind
+    if 'float' not in alternatives(kind):
+        return ''
+    count=emitter.fresh()
+    def is_nan(choice,code):
+        return '('+raw(emitter,Expression(code,choice)).code+').is_nan()' if choice=='float' else 'false'
+    check=project(kind,'(*'+count+')',is_nan) if union_kind(kind) else is_nan(kind,'(*'+count+')')
+    error=emitter.at('Err::<(),String>("NotImplementedError: ordering Counter counts containing NaN is unsupported".to_owned())',node)
+    return f'if {read}.len()>1&&{read}.entries.iter().any(|(_,{count})|{check}){{{error};}}'
+
+
 COUNTER_HEAP=r'''
-struct ClassCounterRank<K,V>{count:NativeInt,order:usize,key:K,value:V}
-impl<K,V> PartialEq for ClassCounterRank<K,V>{fn eq(&self,other:&Self)->bool{self.count==other.count&&self.order==other.order}}
-impl<K,V> Eq for ClassCounterRank<K,V>{}
-impl<K,V> PartialOrd for ClassCounterRank<K,V>{fn partial_cmp(&self,other:&Self)->Option<std::cmp::Ordering>{Some(self.cmp(other))}}
-impl<K,V> Ord for ClassCounterRank<K,V>{
-    fn cmp(&self,other:&Self)->std::cmp::Ordering{other.count.cmp(&self.count).then_with(||self.order.cmp(&other.order))}
+struct ClassCounterRank<'a,K,V,F>{item:&'a(K,V),order:usize,compare:&'a F}
+impl<K,V,F:Fn(&V,&V)->std::cmp::Ordering> PartialEq for ClassCounterRank<'_,K,V,F>{
+    fn eq(&self,other:&Self)->bool{self.cmp(other)==std::cmp::Ordering::Equal}
 }
-fn class_counter_best<K:Clone,V:Clone,F:Fn(&V)->NativeInt>(entries:&NativeDictionaryEntries<(K,V)>,count:usize,rank:F)->Result<Vec<(K,V)>,String>{
+impl<K,V,F:Fn(&V,&V)->std::cmp::Ordering> Eq for ClassCounterRank<'_,K,V,F>{}
+impl<K,V,F:Fn(&V,&V)->std::cmp::Ordering> PartialOrd for ClassCounterRank<'_,K,V,F>{
+    fn partial_cmp(&self,other:&Self)->Option<std::cmp::Ordering>{Some(self.cmp(other))}
+}
+impl<K,V,F:Fn(&V,&V)->std::cmp::Ordering> Ord for ClassCounterRank<'_,K,V,F>{
+    fn cmp(&self,other:&Self)->std::cmp::Ordering{
+        (self.compare)(&self.item.1,&other.item.1).then_with(||self.order.cmp(&other.order))
+    }
+}
+fn class_counter_best<K:Clone,V:Clone,F:Fn(&V,&V)->std::cmp::Ordering>(
+    entries:&NativeDictionaryEntries<(K,V)>,count:usize,compare:F
+)->Result<Vec<(K,V)>,String>{
     if count==0{return Ok(Vec::new());}
-    let mut heap=std::collections::BinaryHeap::<ClassCounterRank<K,V>>::new();
+    let mut heap=std::collections::BinaryHeap::new();
     heap.try_reserve(count).map_err(|_|"MemoryError: cannot allocate Counter selection".to_owned())?;
-    for(order,(key,value))in entries.iter().enumerate(){
-        let score=rank(value);
-        if heap.len()<count{heap.push(ClassCounterRank{count:score,order,key:key.clone(),value:value.clone()});}
-        else{
-            let prior=heap.peek().unwrap();
-            if score>prior.count||(score==prior.count&&order<prior.order){
-                *heap.peek_mut().unwrap()=ClassCounterRank{count:score,order,key:key.clone(),value:value.clone()};
-            }
-        }
+    for(order,item)in entries.iter().enumerate(){
+        let candidate=ClassCounterRank{item,order,compare:&compare};
+        if heap.len()<count{heap.push(candidate);}
+        else if candidate<*heap.peek().unwrap(){*heap.peek_mut().unwrap()=candidate;}
     }
     let mut selected=heap.into_vec();
-    selected.sort_unstable_by(|left,right|right.count.cmp(&left.count).then_with(||left.order.cmp(&right.order)));
-    let mut result=Vec::new();result.try_reserve(selected.len()).map_err(|_|"MemoryError: cannot allocate Counter result".to_owned())?;
-    for item in selected{result.push((item.key,item.value));}Ok(result)
+    selected.sort_unstable();
+    let mut result=Vec::new();
+    result.try_reserve(selected.len()).map_err(|_|"MemoryError: cannot allocate Counter result".to_owned())?;
+    for item in selected{result.push(item.item.clone());}Ok(result)
 }
 '''
 

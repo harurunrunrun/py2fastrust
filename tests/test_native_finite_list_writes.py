@@ -153,6 +153,27 @@ CASES = {'augmented_rhs_mutation': ('def change(row):\n'
                          'main()\n',
                          '')}
 
+PACKED_RECEIVER_STORE = '''from array import array
+from collections import deque
+
+def mark(label, value):
+    print(label)
+    return value
+
+mode = int(input())
+row = [1]
+packed = array('B', [2])
+queued = deque([3])
+choices = [row, packed, queued]
+index = None if mode >= 6 else -1
+payload = "changed" if 3 <= mode < 6 else 7
+try:
+    mark("receiver", choices[mode % 3])[mark("index", index)] = mark("value", payload)
+except TypeError as error:
+    print(str(error))
+print(row, packed, queued)
+'''
+
 
 class FiniteListWriteSelectionTests(unittest.TestCase):
     def test_dynamic_and_unresolved_receivers_select_before_emission(self):
@@ -218,6 +239,14 @@ class FiniteListWriteExecutionTests(unittest.TestCase):
 
     def test_per_list_destination_can_widen_without_copying(self):
         self.check('widen_child_element', 'two_list_element_carriers')
+
+    def test_list_deque_and_array_alternatives_keep_their_own_layouts(self):
+        for mode in ('i64', 'i128', 'bigint'):
+            for release in (False, True):
+                compiled = self.harness.compile(PACKED_RECEIVER_STORE, mode, release=release)
+                for index in range(9):
+                    with self.subTest(stdin=index, integer=mode, optimized=release):
+                        self.harness.compare(compiled, f'{index}\n')
 
 
 if __name__ == '__main__':

@@ -82,6 +82,7 @@ def frame_value(emitter,value,node):
     from .native_classes import Expression,domain,ClassUnsupported
     from .native_class_builtins import _type_name,_error
     tag=domain(value.kind)
+    if getattr(value.kind,'_native_fraction',False):return emitter.at(f'({value.code}).to_float()',node)
     if tag=='float':return value.code
     if tag in {'int','bool','int_bool'}:
         number=emitter.number(value)
@@ -103,8 +104,9 @@ def frame_value(emitter,value,node):
         call=parser+'('+argument+').map_err(|_|format!("ValueError: could not convert string to float: {}",'+representation+'))'
         return '{let '+temporary+'='+value.code+';'+emitter.at(call,node)+'}'
     if tag=='object':
-        owner=emitter.model.classes[value.kind.name]
-        if any(name in owner.methods for name in ('__float__','__index__')):
+        from .native_instance_calls import defines_slot
+        from .native_index_protocol import has_source_index
+        if defines_slot(emitter.model,value.kind,'__float__')or has_source_index(emitter.model,value.kind):
             raise ClassUnsupported(node,'float() requires this class\'s __float__/__index__ conversion protocol; captured custom numeric conversion is not implemented',types=(('argument',value.kind),),proof='custom float/index protocol')
     return _error(emitter,node,'float','format!("TypeError: float() argument must be a string or a real number, not \'{}\'",'+_type_name(emitter,value,node)+')').code
 

@@ -27,6 +27,28 @@ print(row,str(row),repr(row),[row],str(Fallback()),repr(Fallback()))
 row=Row()
 print('before',row,'after',sep='|')
 ''',
+'expanded_print_display_order_and_live_aliases':'''class Row:
+ def __init__(self,value):self.value=value
+ def __str__(self):
+  print("render",self.value)
+  if self.value==1:rows.append(Row(3))
+  return str(self.value)
+rows=[Row(1),Row(2)]
+def ending():
+ print("end argument")
+ return "!\\n"
+print(*rows,sep="|",end=ending())
+print(len(rows))
+''',
+'expanded_print_preserves_partial_output_on_display_error':'''class Row:
+ def __init__(self,value):self.value=value
+ def __str__(self):
+  if self.value==2:raise ValueError("display failed")
+  return str(self.value)
+rows=[Row(1),Row(2),Row(3)]
+try:print(*rows,sep="|",end="unexpected")
+except ValueError as error:print(str(error))
+''',
 'print_argument_and_conversion_interleaving':'''class First:
  def __str__(self):
   print('str first')

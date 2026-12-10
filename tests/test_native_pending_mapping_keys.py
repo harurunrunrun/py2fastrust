@@ -65,20 +65,18 @@ for i in range(int(input())):values[key(i)]=i
 print(sorted(values.items()))
 ''',('0\n','5\n'))
 
-    def test_unhashable_tuple_members_still_have_specific_diagnostics(self):
-        for source in ('''def key(x):return x,[]
-s=set()
-s.add(key(2))
-''','''def key(x):return x,[]
-s={(1,2)}
-s.discard(key(2))
-'''):
-            for mode in ('i64','i128','bigint'):
-                result=transpile(source,TranspileOptions(integer=mode))
-                self.assertFalse(result.success)
-                self.assertEqual(result.diagnostics[0].code,'E006')
-                self.assertIn('key',result.diagnostics[0].message)
-                self.assertIn('list',result.diagnostics[0].message)
+    def test_unhashable_tuple_insertion_has_specific_diagnostic(self):
+        source='def key(x):return x,[]\ns=set()\ns.add(key(2))\n'
+        for mode in ('i64','i128','bigint'):
+            result=transpile(source,TranspileOptions(integer=mode))
+            self.assertFalse(result.success)
+            self.assertEqual(result.diagnostics[0].code,'E006')
+            self.assertIn('key',result.diagnostics[0].message)
+            self.assertIn('list',result.diagnostics[0].message)
+
+    def test_discard_unhashable_tuple_raises_type_error(self):
+        from test_native_exception_handlers import compare
+        compare(self,'def key(x):return x,[]\ns={(1,2)}\ns.discard(key(2))\n','')
 
 
 if __name__=='__main__':unittest.main()

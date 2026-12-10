@@ -1,4 +1,4 @@
-"""Catchable argument-binding TypeErrors of Counter methods, bisect functions and str/bytes partition/splitlines."""
+"""Catchable argument-binding TypeErrors of native methods and builtins."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,7 +9,43 @@ import unittest
 from py2fastrust import TranspileOptions, transpile
 
 
+REVERSED_BINDING = '''def value(number):
+    print("argument", number)
+    return [number]
+
+reverse = reversed
+try: reversed()
+except TypeError as error: print(str(error))
+try: reverse(value(1), value(2))
+except TypeError as error: print(str(error))
+try: reverse(value(3), value(4), sequence=value(5))
+except TypeError as error: print(str(error))
+try: reversed(10)
+except TypeError as error: print(str(error))
+print(list(reverse([1, 2, 3])))
+'''
+
+
+BIT_BINDING = '''def effect(value):
+    print("argument", value)
+    return value
+
+try: (7).bit_count(why=effect(1))
+except TypeError as error: print(str(error))
+try: (7).bit_length(effect(2))
+except TypeError as error: print(str(error))
+flag = True if int(input()) else 7
+try: flag.bit_length(effect(3), extra=effect(4))
+except TypeError as error: print(str(error))
+print(flag.bit_count(), (7).bit_length())
+'''
+
+
 CASES = (
+    ('i64', '0\n', BIT_BINDING),
+    ('bigint', '1\n', BIT_BINDING),
+    ('i64', '', REVERSED_BINDING),
+    ('bigint', '', REVERSED_BINDING),
     ('i64', '', 'from collections import Counter\nc=Counter(a=2,b=1)\ntry:print(c.most_common(n=1,limit=2))\nexcept TypeError as e:print(str(e))\n'),
     ('bigint', '', 'from collections import Counter\nc=Counter(a=2,b=1)\ntry:print(c.total(1))\nexcept TypeError as e:print(str(e))\n'),
     ('i64', '', 'from bisect import bisect_left\ns=[0,4,9]\ntry:print(bisect_left(s,6,0,2,None))\nexcept TypeError as exc:print(str(exc))\n'),
@@ -22,6 +58,11 @@ CASES = (
 
 
 class CaughtBindingErrors(unittest.TestCase):
+    def test_expanded_bit_method_keywords(self):
+        from tests.native_boundaries import converted_or_positioned
+
+        converted_or_positioned(self, "print(True.bit_length(**{}))\n")
+
     @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
     def test_cases(self):
         for index, (integer, stdin, source) in enumerate(CASES):

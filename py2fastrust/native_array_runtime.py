@@ -41,13 +41,16 @@ def runtime(model):
         result.append('fn '+prefix+'_swap(source:&'+kind.rust+'){for value in source.0.borrow_mut().iter_mut(){let mut bytes=value.to_ne_bytes();bytes.reverse();*value='+raw+'::from_ne_bytes(bytes);}}')
         result.append('fn '+prefix+'_concat(left:&'+kind.rust+',right:&'+kind.rust+')->Result<'+kind.rust+',String>{let result='+prefix+'_copy(left)?;'+prefix+'_extend_raw(&result,right)?;Ok(result)}')
         result.append('fn '+prefix+'_repeat(source:&'+kind.rust+',count:&NativeInt,inplace:bool)->Result<'+kind.rust+',String>{let count=class_array_count(count)?;let base=source.0.borrow().len();let size=base.checked_mul(count).filter(|size|*size<=isize::MAX as usize/std::mem::size_of::<'+raw+'>()).ok_or_else(||"MemoryError".to_owned())?;if inplace{let mut data=source.0.borrow_mut();if count==0{data.clear();}else if base>0{data.try_reserve(size-base).map_err(|_|"MemoryError".to_owned())?;for _ in 1..count{data.extend_from_within(0..base);}}Ok(source.clone())}else{let mut result=Vec::new();result.try_reserve(size).map_err(|_|"MemoryError".to_owned())?;if base>0{let input=source.0.borrow();for _ in 0..count{result.extend_from_slice(&input);}}Ok('+kind.rust+'(Rc::new(RefCell::new(result))))}}')
-        result.append('fn '+prefix+'_pop(source:&'+kind.rust+',index:&NativeInt)->Result<'+raw+',String>{let index='+index_integer+'.ok_or_else(||"OverflowError: Python int too large to convert to C ssize_t".to_owned())?;if index<isize::MIN as i128||index>isize::MAX as i128{return Err("OverflowError: Python int too large to convert to C ssize_t".to_owned());}let mut data=source.0.borrow_mut();if data.is_empty(){return Err("IndexError: pop from empty array".to_owned());}let position=if index<0{data.len()as i128+index}else{index};if position<0||position>=data.len()as i128{return Err("IndexError: pop index out of range".to_owned());}Ok(data.remove(position as usize))}')
+        result.append('fn '+prefix+'_pop(source:&'+kind.rust+',index:isize)->Result<'+raw+',String>{let index=index as i128;let mut data=source.0.borrow_mut();if data.is_empty(){return Err("IndexError: pop from empty array".to_owned());}let position=if index<0{data.len()as i128+index}else{index};if position<0||position>=data.len()as i128{return Err("IndexError: pop index out of range".to_owned());}Ok(data.remove(position as usize))}')
         if code=='w':
             # Reads go through the fallible class_array_119_text; a display without an error channel stops.
             result.append('impl ClassDisplay for '+kind.rust+'{fn class_str(&self)->String{match class_array_119_text(self){Ok(text)=>text,Err(error)=>panic!("{}",error)}}}')
             continue
         render=('native_float_text(*value as f64)'if code in 'fd'else'value.to_string()')
         result.append('impl ClassDisplay for '+kind.rust+'{fn class_str(&self)->String{let values=self.0.borrow();if values.is_empty(){return "array(\''+code+'\')".to_owned();}let items=values.iter().map(|value|'+render+').collect::<Vec<_>>().join(", ");format!("array(\''+code+'\', [{}])",items)}}')
+    if getattr(model, 'native_array_slice_write_required', False):
+        from .native_array_slice_assignment import RUNTIME as slice_write_runtime
+        result.append(slice_write_runtime)
     return '\n'.join(result)
 
 

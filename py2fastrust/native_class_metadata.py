@@ -35,20 +35,20 @@ def _value(namespaces, owner, name):
 
 
 def _hierarchy_kind(owner, name):
-    from .native_class_inheritance import _ancestors
+    from .native_class_inheritance import _ancestors, direct_bases
     from .native_module_linking import ClassReferenceType
     from .native_type_objects import BuiltinClass
 
     if name == '__bases__':
-        parent = ClassReferenceType(owner.base.index) if owner.base is not None else BuiltinClass('object')
-        return TupleType((parent,))
+        bases = tuple(ClassReferenceType(parent.index) for parent in direct_bases(owner))
+        return TupleType(bases or (BuiltinClass('object'),))
     classes = tuple(ClassReferenceType(definition.index) for definition in (owner, *_ancestors(owner)))
     return TupleType((*classes, BuiltinClass('object')))
 
 
 def analyze(namespaces, plan, node, receiver_kind):
     from .native_classes import ClassUnsupported
-    from .native_module_linking import ClassReferenceType
+    from .native_module_linking import ClassReferenceType, names_rebound
     from .native_type_objects import BuiltinClass, class_kind
 
     name = getattr(node, 'attr', None)
@@ -63,6 +63,9 @@ def analyze(namespaces, plan, node, receiver_kind):
         return None
     if any(name in namespaces.own_names.get(owner.index, ()) for owner in owners):return None
     model = namespaces.model
+    if name == '__module__' and any(owner.module_name in names_rebound(model) for owner in owners):
+        raise ClassUnsupported(node, 'class __module__ needs the module __name__ captured when the class was created',
+                               proof='class definition-time module name')
     namespaces.__dict__.setdefault('metadata_reads', {})[(plan.index, id(node))] = name
     if name in NAMES:
         return model.cell(plan, node, 'str')
@@ -71,6 +74,9 @@ def analyze(namespaces, plan, node, receiver_kind):
         if name == '__doc__':
             kind = 'none' if source_docstring(owner.node) is None else 'str'
         else:
+            if owner.abc_hierarchy and (name == '__mro__' or owner.abc_root):
+                raise ClassUnsupported(node, 'class ancestry exposing abc.ABC needs its retained standard-class object',
+                                       proof='ABC class-object ancestry')
             if owner.base is None and owner.node.bases:
                 raise ClassUnsupported(node, 'class ancestry metadata for a non-source base needs its class-object adapter',
                                        proof='static source-class ancestry')
@@ -104,18 +110,15 @@ def emit(namespaces, emitter, node, receiver):
             steps = []
             current = emitter.fresh()
             steps.append(f'let {current}=&({code});')
-            if name == '__mro__':
-                fields = [current + '.clone()']
-            else:
-                fields = []
-            for field in raw_kind.fields[len(fields):]:
+            from .native_class_inheritance import source_reference
+            fields = []
+            for field in raw_kind.fields:
                 if not isinstance(field, ClassReferenceType):
                     fields.append(field.rust)
                     continue
-                base = emitter.fresh()
-                steps.append(f'let {base}={current}.base.as_ref().expect("validated source base");')
-                current = base
-                fields.append(base + '.clone()')
+                target = namespaces.owners[field.definition]
+                reference = source_reference(owner, target, current)
+                fields.append('('+reference+').clone()')
             raw = Expression('{' + ''.join(steps) + tuple_code(fields) + '}', raw_kind)
         return emitter.coerce(raw, emitter.kind(node), node)
     code = project(receiver.kind, receiver.code, branch) if union_kind(receiver.kind) else branch(receiver.kind, receiver.code)

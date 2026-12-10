@@ -40,12 +40,29 @@ def _count(node,metadata):
 
 
 class FunctoolsAdapter:
-    NAMES=frozenset({'reduce','cmp_to_key','cache','lru_cache'})
-    TYPES=frozenset()
+    NAMES=frozenset({'singledispatch','reduce','cmp_to_key','cache','lru_cache','partial','partialmethod','cached_property','wraps','total_ordering'})
+    TYPES=frozenset({'partial'})
     EAGER_ARGUMENTS={'reduce':frozenset({1})}
 
     @staticmethod
     def analyze(model,plan,node,identity,metadata,positional,keywords,environment,*,factory):
+        if identity.name == 'total_ordering':
+            from .native_classes import ClassUnsupported
+            raise ClassUnsupported(node, 'functools.total_ordering requires a supported original source class decorator',
+                                   proof='stable generated ordering slots')
+        if identity.name == 'wraps':
+            from .native_functools_wraps import analyze
+            return analyze(model, plan, node, positional, keywords, factory=factory)
+        if identity.name=='singledispatch':
+            from .native_singledispatch import analyze
+            return analyze(model,plan,node,positional,keywords,factory=factory)
+        if identity.name in {'partial','partialmethod'}:
+            from .native_partial import analyze
+            return analyze(model,plan,node,metadata,positional,keywords,factory=factory,descriptor=identity.name=='partialmethod')
+        if identity.name=='cached_property':
+            from .native_classes import ClassUnsupported
+            raise ClassUnsupported(node,'functools.cached_property can decorate an original source method; constructing a separate cached_property descriptor object is not implemented',
+                                   proof='source cached_property declaration')
         if identity.name in {'cache','lru_cache'}:
             from .native_classes import ClassUnsupported
             raise ClassUnsupported(node,f'functools.{identity.name} is lowered only as the decorator of a module-level function that is called directly; a first-class cache wrapper object is not implemented',proof='native memoized function wrapper')
@@ -101,6 +118,15 @@ class FunctoolsAdapter:
 
     @staticmethod
     def emit(emitter,node,identity,record,positional,keywords):
+        if identity.name == 'wraps':
+            from .native_functools_wraps import emit
+            return emit(emitter, node, record, positional, keywords)
+        if identity.name=='singledispatch':
+            from .native_singledispatch import construct
+            return construct(emitter,node,record,positional,keywords)
+        if identity.name in {'partial','partialmethod'}:
+            from .native_partial import construct
+            return construct(emitter,node,record,positional,keywords)
         if identity.name=='cmp_to_key':
             from .native_cmp_keys import emit
             return emit(emitter,node,identity,record,positional,keywords)

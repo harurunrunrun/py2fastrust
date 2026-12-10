@@ -164,6 +164,7 @@ print(next(g))
 g=(x+y for x in 7 for y in [1,2])
 print('after')
 ''',('',)),
+ 'walrus':("g=((saved:=x+y) for x in [1] for y in [2])\nprint(list(g),saved)\n",('',)),
  'close_before_and_mid_inner':('''events=[]
 def value(x,y):
  events.append(x+y)
@@ -178,7 +179,6 @@ print(h.close(),next(h,88),events)
 
 
 BOUNDARIES={
- 'walrus':"g=((saved:=x+y) for x in [1] for y in [2])\nprint(list(g),saved)\n",
  'collected_inner_target':"class Node:\n def __init__(self):self.edge=None\nroot=Node()\nroot.edge=root\ng=(node for x in [1] for node in [root])\nprint(next(g) is root)\n",
  'owned_environment_cycle_without_pull':"def make():\n source=[]\n g=(x for unused in [1] for x in source)\n source.append(g)\n return g\nprint(type(make()).__name__)\n",
  'send':"g=(x+y for x in [1] for y in [2])\nprint(g.send(None))\n",
@@ -212,7 +212,7 @@ class RetainedNestedGeneratorMetadataTests(unittest.TestCase):
   self.assertNotIn('enum Instruction',result)
 
  def test_true_cycles_and_injection_protocols_stay_guarded(self):
-  expected={'collected_inner_target':'traced nested-generator class roots','owned_environment_cycle_without_pull':'reference cycle','self_cycle':'reference cycle','callback_environment_cycle':'reference cycle','send':'send()','throw':'throw()','walrus':'assignment expressions'}
+  expected={'collected_inner_target':'traced nested-generator class roots','owned_environment_cycle_without_pull':'reference cycle','self_cycle':'reference cycle','callback_environment_cycle':'reference cycle','send':'send()','throw':'throw()'}
   for name,source in BOUNDARIES.items():
    for integer in ('i64','i128','bigint'):
     with self.subTest(name=name,integer=integer):

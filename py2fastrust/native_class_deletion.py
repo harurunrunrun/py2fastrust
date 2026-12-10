@@ -30,6 +30,8 @@ def analyze(model,plan,target,environment):
     from .native_properties import metadata_guard
     metadata_guard(target,shape(receiver),'deleting')
     if receiver.tag is None and not model.final:return True
+    from .native_module_attributes import analyze_delete as module_delete
+    if module_delete(model,target,shape(receiver)):return True
     if _default_factory(target,shape(receiver)):
         # defdict_set_default_factory: deleting default_factory stores None.
         from .native_classes import Cell
@@ -41,6 +43,8 @@ def analyze(model,plan,target,environment):
     name=model.resolved_name(plan,target)
     if name.startswith('__')and name.endswith('__'):
         raise ClassUnsupported(target,"deleting this special attribute requires Python's instance-dictionary or special descriptor deletion protocol, which is not implemented for typed field slots",operation='special attribute deletion '+repr(target.attr),proof="instance dictionary and descriptor deletion semantics")
+    from .native_cached_property import prepare_delete
+    if prepare_delete(model,owner,target,name):return True
     if name in owner.methods:
         raise ClassUnsupported(target,"deleting a method-valued attribute requires instance-dictionary and descriptor lookup precedence; this typed path does not store per-instance method overrides",proof="method descriptor deletion lookup")
     # A never-written field remains an absent Option, so deleting a known
@@ -76,18 +80,25 @@ def lower(emitter,target):
         code=mapping_delete(emitter,target)
         return emitter.model.deques.indexes.emit_delete(emitter,target)if code is None else code
     if not isinstance(target,ast.Attribute):return None
-    from .native import _string
     if _default_factory(target,emitter.kind(target.value)):
         from .native_classes import Expression
         before,owner=emitter.capture(emitter.expression(target.value))
         return '{'+before+emitter.model.mappings.defaultdicts.emit_attribute_store(emitter,target,owner,Expression('()','none'))+'}'
     setup,reference=emitter.reference(target)
+    if reference[0]=='module':
+        from .native_module_attributes import emit_delete as module_delete
+        return module_delete(emitter,target,setup,reference)
     _,receiver,owner,index,_=reference
+    return setup+remove_slot(emitter,target,receiver,owner,index)+';'
+
+
+def remove_slot(emitter,target,receiver,owner,index):
+    from .native import _string
     message=_string("AttributeError: '"+owner.node.name+"' object has no attribute '"+emitter.model.resolved_name(emitter.plan,target)+"'")
     removed=emitter.fresh()
     code=('{let '+removed+'={'+receiver.code+'.borrow_mut().field_'+str(index)+'.take()};'
           'if '+removed+'.is_some(){Ok(())}else{Err('+message+'.to_owned())}}')
-    return setup+emitter.at(code,target)+';'
+    return emitter.at(code,target)
 
 
 def _default_factory(target,kind):

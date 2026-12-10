@@ -270,18 +270,7 @@ CASES = {'normal_value_and_shared_events': {'main.py': 'events=[]\n'
                                               'with g:events.append(3)\n'
                                               'print(events)\n'}}
 
-UNSUPPORTED = {'observed_exception_in_nested_closure_guard': 'class Guard:\n'
-                                               ' def __enter__(self):return self\n'
-                                               ' def __exit__(self,kind,value,traceback):\n'
-                                               '  def observe():return kind\n'
-                                               '  print(observe())\n'
-                                               'with Guard():pass\n',
- 'observed_exception_in_nested_default_guard': 'class Guard:\n'
-                                               ' def __enter__(self):return self\n'
-                                               ' def __exit__(self,kind,value,traceback):\n'
-                                               '  def observe(saved=kind):return saved\n'
-                                               '  print(observe())\n'
-                                               'with Guard():pass\n',
+UNSUPPORTED = {
  'frame_reflection_guard': 'class Guard:\n'
                            ' def __enter__(self):return self\n'
                            ' def __exit__(self,kind,value,traceback):print(locals())\n'
@@ -299,14 +288,15 @@ def canonical_error(stderr):
 
 
 class ContextManagerBoundaries(unittest.TestCase):
-    def test_observed_exception_payloads_are_positioned(self):
+    def test_unavailable_cleanup_reflection_is_positioned(self):
         for name,source in UNSUPPORTED.items():
             for mode in ('i64','i128','bigint'):
                 with self.subTest(case=name,integer=mode):
                     result=transpile(source,TranspileOptions(filename='main.py',integer=mode))
                     self.assertFalse(result.success)
                     self.assertEqual(result.diagnostics[0].code,'E006')
-                    self.assertIn('exception',result.diagnostics[0].message)
+                    reason = 'annotations' if name.startswith('lazy_') else 'frame introspection'
+                    self.assertIn(reason,result.diagnostics[0].message)
                     self.assertGreater(result.diagnostics[0].line,0)
 
     def test_no_with_program_retains_small_error_layout(self):
@@ -374,4 +364,171 @@ CASES.update({'multiline_enter_failure': {'main.py': 'class Guard:\n'
                                          '):\n'
                                          ' pass\n'}})
 
+CASES.update({
+    'boolean_exit_preserves_typed_returns': {'main.py': '''class Guard:
+    def __init__(self, suppress):
+        self.suppress = suppress
+
+    def __enter__(self):
+        return 6
+
+    def __exit__(self, kind, error, traceback):
+        print('cleanup', self.suppress)
+        return self.suppress
+
+def direct(suppress):
+    with Guard(suppress):
+        return 4
+
+def local(suppress):
+    with Guard(suppress) as received:
+        result = received
+        return result
+
+print(-direct(False), -direct(True))
+print(-local(False), -local(True))
+'''},
+    'boolean_exit_controls_only_raised_errors': {'main.py': '''class Suppress:
+    def __enter__(self):
+        pass
+
+    def __exit__(self, kind, error, traceback):
+        print('suppress')
+        return True
+
+class Propagate:
+    def __enter__(self):
+        pass
+
+    def __exit__(self, kind, error, traceback):
+        print('propagate')
+        return False
+
+class FailCleanup:
+    def __enter__(self):
+        pass
+
+    def __exit__(self, kind, error, traceback):
+        raise ValueError('cleanup failed')
+
+def maybe(index):
+    with Suppress():
+        return [4][index]
+
+def required(index):
+    with Propagate():
+        return [4][index]
+
+def replaced():
+    with FailCleanup():
+        return 4
+
+print(maybe(0), maybe(1))
+print(-required(0))
+try:
+    required(1)
+except IndexError as exc:
+    print(str(exc))
+try:
+    replaced()
+except ValueError as exc:
+    print(str(exc))
+'''},
+})
+
 for _name,_files in CASES.items():setattr(ContextManagerExecutionTests,'test_'+_name,_execution(_files))
+
+
+class ObservedContextArgumentsTests(unittest.TestCase):
+    def test_normal_exit_passes_none_through_captures_and_variadic_parameters(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''class Trial:
+    def __enter__(self):
+        return 1
+
+    def __exit__(self, kind, value, trace):
+        def observe(saved=value):
+            return kind is None, saved is None
+        print(observe(), trace is None)
+
+class Variadic:
+    def __enter__(self):
+        pass
+
+    def __exit__(self, *args):
+        print(args[0] is None, args[1] is None, args[2] is None)
+
+with Trial() as score:
+    print(score)
+with Variadic():
+    print('body')
+''', '', integers=('i64', 'bigint'))
+
+    def test_raised_exception_passes_actual_class_payload_and_traceback_lines(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''class Trial:
+    def __enter__(self):
+        pass
+
+    def __exit__(self, kind, value, trace):
+        print(kind is None, value is None, trace is None)
+        if kind is not None:
+            print(kind is ValueError, kind.__name__, issubclass(kind, Exception))
+        if value is not None:
+            print(str(value), value.args, isinstance(value, ValueError), type(value) is ValueError)
+        if trace is not None:
+            print(trace.tb_lineno)
+            child = trace.tb_next
+            if child is not None:
+                print(child.tb_lineno, child.tb_next is None)
+        return True
+
+def fail():
+    raise ValueError('needle')
+
+with Trial():
+    fail()
+with Trial():
+    print('normal')
+''', '', integers=('i64', 'bigint'))
+
+    def test_typed_manager_choice_receives_its_own_body_outcome(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''class First:
+    def __enter__(self):
+        return 1
+
+    def __exit__(self, kind, value, trace):
+        print('first', kind is None, value is None, trace is None)
+        return True
+
+class Second:
+    def __enter__(self):
+        return 2
+
+    def __exit__(self, kind, value, trace):
+        print('second', kind is None, trace is None)
+        return True
+
+def run(flag):
+    with (First() if flag else Second()) as value:
+        print(value)
+        if flag:
+            raise ValueError('body')
+
+run(True)
+run(False)
+''', '', integers=('i64', 'bigint'))
+
+    def test_traceback_frame_access_names_the_missing_protocol(self):
+        result = transpile('''class Trial:
+    def __enter__(self): pass
+    def __exit__(self, kind, value, trace):
+        if trace is not None:
+            print(trace.tb_frame)
+with Trial():
+    raise ValueError('body')
+''', TranspileOptions(license='none'))
+        self.assertFalse(result.success)
+        self.assertIn('tb_frame', result.diagnostics[0].message)
+        self.assertIn('traceback frame metadata', result.diagnostics[0].message)

@@ -610,6 +610,8 @@ class Registry:
             if plan is None or not isinstance(node, ast.With) or len(records) != 1:
                 continue
             record = records[0]
+            if record.enter_member is None:
+                continue
             producer = self.producer(record.enter_member.plan)
             if producer is None:
                 continue
@@ -1119,7 +1121,9 @@ def constructor(model, emitter, owner, signature, allocation, receiver, argument
                          for i, slot in enumerate(abi.slots))
     call = private_name(plan) + '(class_scope.clone(),' + receiver
     call += ''.join(',' + value for value in arguments)
-    call += ''.join(',class_state_value_' + str(i) for i in range(len(abi.slots))) + ')?;'
+    call += ''.join(',class_state_value_' + str(i) for i in range(len(abi.slots))) + ')'
+    from .native_class_constructor_calls import finish_initializer
+    call = finish_initializer(emitter, plan, call)
     prefix = '#[inline(always)]\n' if inline_entry(model, plan) else ''
     from .native_scalar_constructor_data import selected as data_constructor
     stack=data_constructor(model,owner)

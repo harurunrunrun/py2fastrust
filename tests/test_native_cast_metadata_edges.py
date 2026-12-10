@@ -2,6 +2,42 @@
 import unittest,shutil
 import test_native_class_iterators as iterator_tests
 from py2fastrust import transpile,TranspileOptions
+
+CONDITIONAL_CAST = '''from typing import cast
+def choose(value):
+    print("condition")
+    return value
+
+def mark(label, value):
+    print(label)
+    return value
+
+def returned(choice):
+    return list[int] if choice else tuple[int]
+
+first = int(input())
+value = [7]
+for choice in (first, 1 - first):
+    hint = list[mark("local true", int)] if choose(choice) else tuple[mark("local false", int)]
+    print(cast(hint, value) is value)
+    print(cast(val=mark("value", value),
+               typ=list[mark("direct true", int)] if choose(choice) else tuple[mark("direct false", int)]) is value)
+    print(cast(returned(choice), value) is value)
+'''
+
+CONDITIONAL_VALIDATION = '''from typing import cast, List
+def later():
+    print("value")
+    return 7
+
+first = int(input())
+for choice in (first, 1 - first):
+    try:
+        print(cast(List[int, str] if choice else (tuple[int] if later() else list[int]), later()))
+    except TypeError as error:
+        print(str(error))
+'''
+
 CASES={'source_class_parameter': 'from typing import cast,Tuple\n'
                            'class Outer:\n'
                            ' class Edge:pass\n'
@@ -73,7 +109,9 @@ CASES={'source_class_parameter': 'from typing import cast,Tuple\n'
                                    'print(cast(Tuple[Saved,New],7),cast(Union[Saved,New],8))\n',
  'ellipsis_alias_parameter': 'from typing import cast,Tuple\n'
                              'Rest=Tuple[int,...]\n'
-                             'print(cast(Rest,7))\n'}
+                             'print(cast(Rest,7))\n',
+ 'conditional_cast': CONDITIONAL_CAST,
+ 'conditional_validation': CONDITIONAL_VALIDATION}
 GUARDS={'dynamic_forward_reference': 'from typing import cast,List\n'
                               'name=input()\n'
                               'print(cast(List[name],7))\n',
@@ -112,8 +150,26 @@ GUARDS={'dynamic_forward_reference': 'from typing import cast,List\n'
  'alias_forwardref_rebound_string': 'from typing import cast,List\n'
                                     'name="int"\n'
                                     'name=input()\n'
-                                    'print(cast(List[name],7))\n'}
-INPUTS={'branch_receiver_dict': '1\n', 'branch_receiver_list_error': '0\n', 'branch_function_type': '1\n', 'dynamic_forward_reference': 'int\n', 'dynamic_scalar_metadata': '42\n', 'alias_forwardref_rebound_string': 'str\n'}
+                                    'print(cast(List[name],7))\n',
+ 'observed_conditional_result': 'from typing import cast\n'
+                                'print(list[int] if int(input()) else tuple[int])\n',
+ 'observed_conditional_binding': 'from typing import cast\n'
+                                 'hint = list[int] if int(input()) else tuple[int]\n'
+                                 'print(hint.__args__)\n',
+ 'observed_conditional_test': 'from typing import cast\n'
+                              'print(cast(1 if list[int] else 2, 7))\n',
+ 'observed_conditional_truth': 'from typing import cast\n'
+                               'print(bool(list[int] if int(input()) else tuple[int]))\n',
+ 'observed_conditional_return': 'from typing import cast\n'
+                                'def hint(choice): return list[int] if choice else tuple[int]\n'
+                                'print(hint(int(input())))\n'}
+CONDITIONAL_OBSERVATIONS = ('observed_conditional_result', 'observed_conditional_binding',
+                            'observed_conditional_test', 'observed_conditional_truth',
+                            'observed_conditional_return')
+for name in CONDITIONAL_OBSERVATIONS:
+    CASES[name] = GUARDS.pop(name)
+INPUTS={'branch_receiver_dict': '1\n', 'branch_receiver_list_error': '0\n', 'branch_function_type': '1\n', 'dynamic_forward_reference': 'int\n', 'dynamic_scalar_metadata': '42\n', 'alias_forwardref_rebound_string': 'str\n',
+        'conditional_cast': '1\n', 'conditional_validation': '1\n'}
 @unittest.skipUnless(shutil.which("rustc"),"rustc required")
 class MetadataEdges(unittest.TestCase):
     cases=CASES
@@ -138,6 +194,20 @@ class MetadataEdges(unittest.TestCase):
     def test_captured_builtin_alias(self):self.check('captured_builtin_alias')
     def test_source_type_same_name_distinct(self):self.check('source_type_same_name_distinct')
     def test_ellipsis_alias_parameter(self):self.check('ellipsis_alias_parameter')
+    def test_conditional_type_argument_transport(self):
+        for name in ('conditional_cast', 'conditional_validation'):
+            with self.subTest(name=name):
+                self.check(name)
+
+    def test_observable_conditional_metadata(self):
+        for value in ('0\n', '1\n'):
+            self.inputs = dict.fromkeys(CONDITIONAL_OBSERVATIONS, value)
+            for name in CONDITIONAL_OBSERVATIONS:
+                with self.subTest(name=name, stdin=value):
+                    self.check(name)
+
+    def test_class_type_argument_does_not_invoke_instance_hash(self):
+        self.check('source_class_instance_hash_unobserved')
 
 class MetadataGuards(unittest.TestCase):
     def test_unproved_or_observed_metadata_is_explicit(self):
@@ -145,11 +215,7 @@ class MetadataGuards(unittest.TestCase):
             with self.subTest(name=name):
                 result=transpile(source,TranspileOptions(filename="metadata_edges.py",license="none"))
                 self.assertFalse(result.success)
-                self.assertIn('__hash__' if name=='instance_hash_parameter' else 'metadata',result.diagnostics[0].message)
-
-class ExistingHashOverrideBoundary(unittest.TestCase):
-    def test_class_type_argument_retains_special_method_boundary(self):
-        for mode in ('i64','i128','bigint'):
-            result=transpile(CASES['source_class_instance_hash_unobserved'],TranspileOptions(integer=mode,filename="metadata_hash_override.py",license="none"))
-            self.assertFalse(result.success)
-            self.assertIn('__hash__',result.diagnostics[0].message)
+                diagnostic = result.diagnostics[0]
+                self.assertEqual(diagnostic.code, 'E006')
+                self.assertGreater(diagnostic.line, 0)
+                self.assertIn('metadata', diagnostic.message)

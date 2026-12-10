@@ -53,6 +53,8 @@ def closed_calls(g):
 
 
 class Flow:
+    implicit_loads=frozenset()
+
     def __init__(self,g):
         self.unit=g.source_unit
         if self.unit is None or g.constraint_facts is None:raise UnsupportedFlow
@@ -61,6 +63,15 @@ class Flow:
         self.pinned={binding.name for binding in self.unit.bindings
                      if binding.owner==self.owner and binding.scope!=self.owner
                      and binding.role=='load'}
+        # Scalar specializations can carry a module or enclosing binding as
+        # an implicit argument. Its source owner stays unchanged, but each
+        # proved load must keep the argument's local carrier live at joins.
+        implicit=getattr(g,'implicit_bindings',{})
+        if implicit and g.function is not None:
+            self.implicit_loads=frozenset(
+                self.unit.ordinal(node)for node in ast.walk(g.function.node)
+                if isinstance(node,ast.Name)and isinstance(node.ctx,ast.Load)
+                and node.id in implicit and g.module_read(node))
         self.exits={};self.headers={}
         closed_calls(g)
         body=g.function.node.body if g.function else self.unit.tree.body
@@ -68,8 +79,9 @@ class Flow:
         self.block(body,set(),None,None)
 
     def key(self,node):
-        binding=self.bindings.get(self.unit.ordinal(node))
-        return binding.name if binding is not None and binding.owner==self.owner else None
+        ordinal=self.unit.ordinal(node)
+        binding=self.bindings.get(ordinal)
+        return binding.name if binding is not None and(binding.owner==self.owner or ordinal in self.implicit_loads)else None
 
     def uses(self,node):
         return {name for child in ast.walk(node)if isinstance(child,ast.Name)

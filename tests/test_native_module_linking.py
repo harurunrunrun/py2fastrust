@@ -139,12 +139,99 @@ class NativeLinkedModuleTests(unittest.TestCase):
                         self.assertEqual(actual.stderr.rstrip().splitlines()[-1:]if actual.stderr else[],
                                          expected.stderr.rstrip().splitlines()[-1:]if expected.stderr else[])
 
+    def test_self_import_uses_the_running_entry_module(self):
+        self.exercise({
+            'main.py': 'print("start")\nbonus = 4\nimport __main__\n'
+                       'print(__main__.bonus)\nfrom __main__ import bonus as saved\n'
+                       '__main__.bonus += 3\nprint(bonus, saved)\n',
+        })
+
+    def test_imported_module_keeps_live_entry_but_from_import_is_a_snapshot(self):
+        self.exercise({
+            'main.py': 'bonus = 4\nimport helper\nimport __main__\n'
+                       'print(helper.entry is __main__, helper.read())\n'
+                       'bonus = 10\nprint(helper.read(), helper.saved)\n',
+            'helper.py': 'import __main__ as entry\nfrom __main__ import bonus as saved\n'
+                         'def read(): return entry.bonus\n',
+        })
+
+    def test_exports_take_precedence_over_the_same_named_child(self):
+        self.exercise({
+            'main.py': 'from planner import cost\nprint(cost(3))\n',
+            'planner/__init__.py': 'from .cost import cost\n',
+            'planner/cost.py': 'def cost(n):\n    return n + 1\n',
+        })
+
+    def test_package_selects_a_reexport_and_loads_the_missing_child(self):
+        self.exercise({
+            'main.py': 'from planner import cost, settings\n'
+                       'print(cost(3), settings.multiplier)\n'
+                       'from planner import cost as again\nprint(again is cost)\n',
+            'planner/__init__.py': 'from .cost import evaluate as cost\n',
+            'planner/cost.py': 'print("cost")\ndef evaluate(n): return n + 1\n',
+            'planner/settings.py': 'print("settings")\nmultiplier = 9\n',
+        })
+
     def test_package_import_identity_order_and_defining_globals(self):
         self.exercise({
             'main.py':'import package.values as first\nfrom package import values\nimport other\ndef again():\n import package.values\n return package.values.add(1)\nprint(first is values,other.use(),again(),first.add())\n',
             'package/__init__.py':'print("package")\n',
             'package/values.py':'value=2\ndef add(delta=3):\n global value\n value+=delta\n return value\n',
             'other.py':'value=99\nfrom package.values import add\ndef use():return add()+value\n'})
+
+    def test_imported_base_class_uses_original_modules(self):
+        self.exercise({
+            'main.py': """
+from child import Child as Derived
+import base as library
+seed = 100
+class Final(Derived):
+    def score(self):
+        return super().score() + seed
+obj = Final()
+callback = obj.total
+constructor = Final
+print(obj.score(), callback(), Final.thing, obj.thing)
+print(constructor(5).total(), isinstance(obj, library.Parent))
+print(Final.__mro__[:3])
+""",
+            'child.py': """
+from base import Parent as Source
+seed = 20
+class Child(Source):
+    def score(self):
+        return super().score() + seed
+""",
+            'base.py': """
+seed = 7
+class Ancestor:
+    thing = 8
+    def __init__(self, v=seed):
+        self.value = v
+    def score(self):
+        return self.value + seed
+    def total(self, v=seed):
+        return self.value + v + seed
+class Parent(Ancestor):
+    pass
+""",
+        })
+
+    def test_imported_base_can_be_qualified_and_keeps_own_namespace(self):
+        self.exercise({
+            'main.py': 'import base as b\nclass Child(b.Parent):\n    def score(self):return 3\nprint(Child().score(), Child.amount)\n',
+            'base.py': 'class Parent:\n    amount = 4\n',
+        })
+
+    def test_rebound_imported_base_has_inheritance_diagnostic(self):
+        with tempfile.TemporaryDirectory(prefix='pytors-rebound-base-') as directory:
+            root = Path(directory)
+            (root / 'base.py').write_text('class Parent: pass\n')
+            source = 'from base import Parent\nParent = 0\nclass Child(Parent): pass\n'
+            result = transpile(source, TranspileOptions(filename=str(root / 'main.py'), license='none'))
+            self.assertFalse(result.success)
+            self.assertEqual(result.diagnostics[0].line, 3)
+            self.assertIn('imported base', result.diagnostics[0].message)
 
     def test_captured_defaults_class_identity_and_defining_context(self):
         self.exercise({

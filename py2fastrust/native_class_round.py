@@ -47,12 +47,12 @@ def _kind(number, digits, node):
 
 
 RUNTIME = r'''
-fn class_round_float(value:f64,digits:i128)->f64 {
+fn class_round_float(value:f64,digits:i128)->Result<f64,String> {
     // float.__round__ in CPython 3.14: correctly rounded decimal digits with
     // ties to even, NDIGITS_MAX=323 and NDIGITS_MIN=-308.
-    if !value.is_finite()||digits>323 {return value;}
-    if digits< -308 {return 0.0*value;}
-    if digits>=0 {return format!("{:.*}",digits as usize,value).parse().unwrap();}
+    if !value.is_finite()||digits>323 {return Ok(value);}
+    if digits< -308 {return Ok(0.0*value);}
+    if digits>=0 {return Ok(format!("{:.*}",digits as usize,value).parse().unwrap());}
     let places=(-digits) as usize;
     let exact=format!("{:.0}",value.abs().trunc());
     let fraction=value.fract()!=0.0;
@@ -72,7 +72,10 @@ fn class_round_float(value:f64,digits:i128)->f64 {
     }
     let text=format!("{}{}",String::from_utf8(kept).unwrap(),"0".repeat(places));
     let magnitude:f64=text.parse().unwrap();
-    if value.is_sign_negative() {-magnitude} else {magnitude}
+    if magnitude.is_infinite() {
+        return Err("OverflowError: rounded value too large to represent".to_owned());
+    }
+    Ok(magnitude.copysign(value))
 }
 '''
 
@@ -138,12 +141,19 @@ def _integral(emitter, number, digits):
 
 def emit(emitter, node, arguments, keywords, wanted):
     from .native import _string
+    from .native_classes import Expression
+    from .native_class_builtins import _error
+
+    values, error = bind(arguments, keywords.items(), Expression('()', 'none'))
+    if error:
+        return _error(emitter,node,wanted,_string(error)+'.to_owned()')
+    return emit_values(emitter,node,values,wanted)
+
+
+def emit_values(emitter, node, values, wanted):
     from .native_classes import Expression, domain
     from .native_class_builtins import _error, _type_name
     from .native_unions import project, union_kind
-    values, error = bind(arguments, keywords.items(), Expression('()', 'none'))
-    if error:
-        return _error(emitter, node, wanted, _string(error) + '.to_owned()')
 
     def lower(values):
         for index, value in enumerate(values):
@@ -163,7 +173,8 @@ def emit(emitter, node, arguments, keywords, wanted):
             wide = (f'({count}).to_i128().unwrap_or(if ({count}).is_negative(){{i128::MIN}}else{{i128::MAX}})'
                     if emitter.model.integer == 'bigint' else f'({count}) as i128')
             # Under float identity the rounded value is a new float object.
-            return emitter.encoded(wrap(emitter, f'class_round_float({raw},{wide})', node), 'float', wanted, node)
+            rounded = emitter.at(f'class_round_float({raw},{wide})', node)
+            return emitter.encoded(wrap(emitter, rounded, node), 'float', wanted, node)
         if domain(number.kind) not in INTEGRAL and domain(number.kind) != 'float':
             return _error(emitter, node, wanted,
                 'format!("TypeError: type {} doesn\'t define __round__ method",' + _type_name(emitter, number, node) + ')')

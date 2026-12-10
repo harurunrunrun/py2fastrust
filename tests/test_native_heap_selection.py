@@ -127,9 +127,8 @@ EMPTY_SOURCE_CASES.update({'zero_tuple_bottom_zip': 'from heapq import nlargest\
                           'print("after")\n'})
 
 class HeapSelectionProofTests(unittest.TestCase):
-    def test_float_decoration_and_custom_count_boundaries_are_positioned(self):
+    def test_custom_count_boundary_is_positioned(self):
         sources = [
-            "from heapq import nlargest\nprint(nlargest(2,[float('nan'),1.0]))\n",
             "from heapq import nsmallest\nclass Count:\n def __index__(self):return 2\nprint(nsmallest(Count(),[3,1,2]))\n",
         ]
         for source in sources:
@@ -144,6 +143,33 @@ class HeapSelectionProofTests(unittest.TestCase):
 class HeapSelectionExecutionTests(unittest.TestCase):
     def compare(self, source):
         return _heap.HeapExecutionTests.compare(self,source)
+
+    def test_float_selection_uses_python_partial_order(self):
+        self.compare('''from heapq import nlargest, nsmallest
+print(nlargest(2, [1.5, 3.5, 2.5]))
+same = float('nan')
+other = float('nan')
+values = [same, 0.0, -0.0, same, 2.5, other, float('inf'), float('-inf'), 2.5, -3]
+for count in range(len(values)+2):
+    print(count, nlargest(count, values), nsmallest(count, values))
+    print(nlargest(count, iter(values)), nsmallest(count, iter(values)))
+rows = [(same, 'a'), (0.0, 'b'), (-0.0, 'c'), (same, 'd'), (2.5, 'e'),
+        (other, 'f'), (float('inf'), 'g'), (float('-inf'), 'h'), (2.5, 'i')]
+for count in range(len(rows)+2):
+    print(nlargest(count, rows, key=lambda row: row[0]), nsmallest(count, rows, key=lambda row: row[0]))
+    print(nlargest(count, rows), nsmallest(count, rows))
+''')
+
+    def test_float_heapify_preserves_large_nan_heap_schedule(self):
+        self.compare('''from heapq import nlargest, nsmallest
+same = float('nan')
+rows = []
+for i in range(5033):
+    score = same if i % 13 == 0 else float('nan') if i % 17 == 0 else float((i * 713) % 293 - 130)
+    rows.append((score, i))
+print([row[1] for row in nlargest(2501, rows, key=lambda row: row[0])])
+print([row[1] for row in nsmallest(2501, rows, key=lambda row: row[0])])
+''')
 
     def test_integer_counts_and_stable_ties(self):
         self.compare(SOURCES['integer_counts_and_stable_ties'])
@@ -190,3 +216,73 @@ class HeapSelectionExecutionTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+
+class HeapComparisonKeyTests(unittest.TestCase):
+    def test_comparison_schedule_across_count_and_source_routes(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''from functools import cmp_to_key
+from heapq import nsmallest, nlargest
+
+def rank(a, b):
+    print('cmp', a[1], b[1])
+    return a[0] - b[0]
+
+values = [(3, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (1, 'e'), (3, 'f'), (5, 'g'), (2, 'h')]
+key = cmp_to_key(rank)
+for count in (0, 1, 3, 8, 9):
+    print(count, nsmallest(count, values, key=key))
+    print(count, nlargest(count, iter(values), key=key))
+print(nsmallest(2, (value for value in values), key=key))
+print(nlargest(3, values, key=key(values[0])))
+''', '', integers=('i64', 'bigint'))
+
+    def test_callbacks_keep_live_source_effects_and_stop_on_failure(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''from functools import cmp_to_key
+from heapq import nsmallest, nlargest
+
+def run():
+    values = [4, 5, 1, 2]
+
+    def rank(a, b):
+        print(a, b)
+        if len(values) < 5:
+            values.append(0)
+        if a == 2:
+            raise RuntimeError('callback')
+        return a - b
+
+    try:
+        print(nsmallest(2, values, key=cmp_to_key(rank)))
+    except RuntimeError as error:
+        print(str(error), values)
+    print(nlargest(1, [9], key=cmp_to_key(None)))
+    print(nlargest(3, [], key=cmp_to_key(None)))
+
+run()
+''', '', integers=('i64', 'bigint'))
+
+    def test_cache_friendly_heapify_comparison_order(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''from functools import cmp_to_key
+from heapq import nsmallest, nlargest
+
+calls = 0
+digest = 0
+
+def rank(a, b):
+    global calls, digest
+    calls += 1
+    digest = (digest * 997 + a * 29 + b) % 1000000007
+    return a % 67 - b % 67
+
+values = [(i * 149) % 3529 for i in range(3050)]
+key = cmp_to_key(rank)
+for largest in (False, True):
+    if largest:
+        result = nlargest(2523, values, key=key)
+    else:
+        result = nsmallest(2523, values, key=key)
+    print(calls, digest, len(result), result[0], result[-1])
+''', '', integers=('i64',))

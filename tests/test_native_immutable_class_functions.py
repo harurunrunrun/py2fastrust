@@ -217,7 +217,7 @@ class ImmutableClassFunctionProofs(unittest.TestCase):
   for name in ('class_namespace_replacement','private_method_binding'):
    with self.subTest(name=name):converted_or_positioned(self,BOUNDARIES[name])
   for name,source in BOUNDARIES.items():
-   if name in ('class_namespace_replacement','private_method_binding'):continue
+   if name in ('class_namespace_replacement','private_method_binding','class_body_conditional_replacement'):continue
    for mode in ('i64','i128','bigint'):
     with self.subTest(name=name,mode=mode):
      result=transpile(source,TranspileOptions(integer=mode,license='none'))
@@ -237,6 +237,11 @@ class ImmutableClassFunctionExecution(unittest.TestCase):
  def test_classmethod_bound_identity(self):self.check('classmethod_bound_identity')
  def test_mutable_default_alias(self):self.check('mutable_default_alias')
  def test_effectful_class_receiver(self):self.check('effectful_class_receiver')
+ def test_class_body_conditional_replacement(self):
+  from test_native_exception_handlers import compare
+  source=BOUNDARIES['class_body_conditional_replacement']
+  for stdin in ('0\n','1\n'):
+   with self.subTest(stdin=stdin):compare(self,source,stdin)
  def test_class_body_store_same_function(self):self.check('class_body_store_same_function')
 
 FAILED_RETRY={'main.py': 'import state\n'

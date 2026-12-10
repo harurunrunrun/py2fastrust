@@ -3,7 +3,6 @@ import unittest
 import subprocess
 import test_native_class_iterators as execution
 import test_native_union_ordering as scalar_execution
-from py2fastrust import transpile, TranspileOptions
 
 CASES = {'booleans': 'print(divmod(True,True),divmod(False,True),divmod(7,True),divmod(True,3))\n',
  'builtins_alias': 'from builtins import divmod as quotient_remainder\n'
@@ -141,16 +140,8 @@ class NativeDivmodTests(unittest.TestCase):
         for name in ('float_pairs','float_zero'):
             with self.subTest(name=name):self.check(name)
 
-    def test_unimplemented_tuple_result_identity_is_positioned(self):
-        for mode in ('i64','i128','bigint'):
-            with self.subTest(mode=mode):
-                result=transpile(CASES['tuple_result_identity'],TranspileOptions(
-                    arithmetic="python", integer=mode,filename='divmod_protocol.py'))
-                self.assertFalse(result.success)
-                self.assertEqual(result.diagnostics[0].code,'E006')
-                self.assertGreater(result.diagnostics[0].line,0)
-                self.assertEqual(result.diagnostics[0].filename,'divmod_protocol.py')
-                self.assertIn("comparison 'is'",result.diagnostics[0].message)
+    def test_tuple_result_identity(self):
+        self.check('tuple_result_identity')
 
 class NativeMixedDivmodTests(unittest.TestCase):
     setUpClass=classmethod(scalar_execution.NativeUnionOrderingTests.setUpClass.__func__)

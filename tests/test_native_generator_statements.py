@@ -42,6 +42,18 @@ class GeneratorStatements(unittest.TestCase):
     def test_match_statements(self):
         self.run_program(MATCHES)
 
+    def test_return_payload_keeps_generator_factory_type_and_repr(self):
+        from native_boundaries import converted_or_positioned
+        source = ('def factory():\n'
+                  '    def items(value):\n'
+                  '        return value\n'
+                  '        yield from [2]\n'
+                  '    return items(7)\n'
+                  'cursor = factory()\n'
+                  'print(cursor, repr(cursor))\n'
+                  'print(list(cursor))\n')
+        self.assertTrue(converted_or_positioned(self, source))
+
     def test_source_module_import(self):
         self.run_program(IMPORTER, {'scores.py': 'value = 4\n'})
 

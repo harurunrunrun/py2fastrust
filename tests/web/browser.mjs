@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { appendFile, mkdtemp, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -183,31 +183,35 @@ try {
       workerExchange.requestId);
     const rust = await page.locator('#output').inputValue();
     const directory = await mkdtemp(join(tmpdir(), 'pytors-browser-'));
-    await writeFile(join(directory, 'main.py'), item.source);
-    const options = ['--int', item.integer, '--license', item.license];
-    if (item.optimize === false) options.push('--no-optimize');
-    const cli = execute(values.python, ['-m', 'py2fastrust', 'main.py', '-o', 'main.rs', ...options], {
-      cwd: directory, env: { ...process.env, PYTHONPATH: source },
-    });
-    const conversion = verifyConversionResult({ name: item.name, status, result: workerResult,
-      cli, output: rust, previousOutput });
-    if (conversion.conversion === 'failed') {
-      await assert.rejects(stat(join(directory, 'main.rs')), { code: 'ENOENT' });
+    try {
+      await writeFile(join(directory, 'main.py'), item.source);
+      const options = ['--int', item.integer, '--license', item.license];
+      if (item.optimize === false) options.push('--no-optimize');
+      const cli = execute(values.python, ['-m', 'py2fastrust', 'main.py', '-o', 'main.rs', ...options], {
+        cwd: directory, env: { ...process.env, PYTHONPATH: source },
+      });
+      const conversion = verifyConversionResult({ name: item.name, status, result: workerResult,
+        cli, output: rust, previousOutput });
+      if (conversion.conversion === 'failed') {
+        await assert.rejects(stat(join(directory, 'main.rs')), { code: 'ENOENT' });
+        assert.equal(await page.evaluate(() => window.sourceWasExecuted), undefined);
+        report.cases.push(conversion);
+        console.warn(`${item.name}: Conversion failed; recorded diagnostics and continuing Pages verification.`);
+        continue;
+      }
+      await checkRustParity(item.name, rust, await readFile(join(directory, 'main.rs'), 'utf8'));
+      assert(rust.includes('Transpilation does not use generative AI.'));
+      if (item.compile !== false) {
+        run('rustc', ['--edition=2021', '-O', join(directory, 'main.rs'), '-o', join(directory, 'main')]);
+        const actual = run(join(directory, 'main'), [], { input: item.input, env: { PATH: '/nonexistent' } });
+        const expected = run(values.python, [join(directory, 'main.py')], { input: item.input });
+        assert.equal(actual, expected, `${item.name}: standalone Rust/CPython parity`);
+      }
       assert.equal(await page.evaluate(() => window.sourceWasExecuted), undefined);
-      report.cases.push(conversion);
-      console.warn(`${item.name}: Conversion failed; recorded diagnostics and continuing Pages verification.`);
-      continue;
+      report.cases.push({ ...conversion, cli_parity: true, standalone: item.compile !== false });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
-    await checkRustParity(item.name, rust, await readFile(join(directory, 'main.rs'), 'utf8'));
-    assert(rust.includes('Transpilation does not use generative AI.'));
-    if (item.compile !== false) {
-      run('rustc', ['--edition=2021', '-O', join(directory, 'main.rs'), '-o', join(directory, 'main')]);
-      const actual = run(join(directory, 'main'), [], { input: item.input, env: { PATH: '/nonexistent' } });
-      const expected = run(values.python, [join(directory, 'main.py')], { input: item.input });
-      assert.equal(actual, expected, `${item.name}: standalone Rust/CPython parity`);
-    }
-    assert.equal(await page.evaluate(() => window.sourceWasExecuted), undefined);
-    report.cases.push({ ...conversion, cli_parity: true, standalone: item.compile !== false });
   }
   const previous = await page.locator('#output').inputValue();
   await page.locator('#source').fill('def broken(:\n');

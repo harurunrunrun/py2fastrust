@@ -289,3 +289,80 @@ class ComparisonKeys(unittest.TestCase):
 
     def test_comparison_schedule_200(self):
         self.check('comparison_schedule_200')
+
+
+class ExposedComparisonKeys(unittest.TestCase):
+    def test_extrema_operand_order_first_ties_and_empty_sources(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''from functools import cmp_to_key
+
+def source():
+    print('source')
+    return [(3, 'first'), (2, 'middle'), (3, 'last')]
+
+def reverse(left, right):
+    print('compare', left[1], right[1])
+    return right[0] - left[0]
+
+def key():
+    print('key')
+    return cmp_to_key(reverse)
+
+print(min(source(), key=key()))
+print(max((3, 'hi'), (1, 'lo'), key=key()))
+print(max([], key=cmp_to_key(None), default='empty'))
+print(min([9], key=cmp_to_key(None)))
+''', '', integers=('i64', 'bigint'))
+
+    def test_wrapper_calls_apply_the_left_callback_and_preserve_obj_aliases(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''from functools import cmp_to_key
+
+def left(a, b):
+    print('left', a[0], b[0])
+    return a[0] - b[0]
+
+def right(a, b):
+    print('right', a[0], b[0])
+    return b[0] - a[0]
+
+a = [1]
+b = [2]
+left_key = cmp_to_key(left)
+right_key = cmp_to_key(right)
+x = left_key(obj=a)
+y = right_key(b)
+a[0] = 3
+print(x.obj is a, left_key.obj is None)
+print(x > y, y > x, x == x, x <= y, x >= y, x != y)
+print(x(a) is x, x(a).obj is a)
+print(min([x, y]).obj is a)
+''', '', integers=('i64', 'bigint'))
+
+    def test_binding_and_comparison_errors_happen_at_the_source_operation(self):
+        from test_native_exception_handlers import compare
+        compare(self, '''from functools import cmp_to_key
+
+key = cmp_to_key(lambda a, b: a - b)
+
+def mark(value):
+    print('arg', value)
+    return value
+
+try:
+    key(mark(1), mark(2))
+except TypeError as error:
+    print(str(error))
+try:
+    print(key(1) == 1)
+except TypeError as error:
+    print(str(error))
+try:
+    print(key < key(1))
+except AttributeError as error:
+    print(str(error))
+try:
+    print(max([1, 2], key=cmp_to_key(lambda a, b: None)))
+except TypeError as error:
+    print(str(error))
+''', '', integers=('i64', 'bigint'))

@@ -19,6 +19,43 @@ CASES = (
 
 class ByteArrayMutations(unittest.TestCase):
     @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
+    def test_resize_updates_aliases_after_size_validation(self):
+        from test_native_exception_handlers import compare
+
+        compare(self, '''data = bytearray(b'xyz')
+alias = data
+def size(value):
+    print('size', value)
+    return value
+print(data.resize(size(5)), alias)
+print(data.resize(size(1)), alias is data, alias)
+try:
+    data.resize(size(-2))
+except ValueError as error:
+    print(str(error), alias)
+try:
+    data.resize(size(2.5))
+except TypeError as error:
+    print(str(error), alias)
+try:
+    data.resize(size(2), extra=size(3))
+except TypeError as error:
+    print(str(error), alias)
+print(data.resize(False), alias)
+''', '')
+
+    @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
+    def test_resize_rejects_size_outside_host_index_width(self):
+        from test_native_exception_handlers import compare
+
+        compare(self, '''data = bytearray(b'x')
+try:
+    data.resize(1 << 80)
+except OverflowError as error:
+    print(str(error), data)
+''', '', integers=('i128', 'bigint'))
+
+    @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
     def test_cases(self):
         for index, (integer, stdin, source) in enumerate(CASES):
             with self.subTest(index=index):

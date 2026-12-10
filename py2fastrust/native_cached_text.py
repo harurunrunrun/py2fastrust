@@ -3,6 +3,14 @@ from importlib.resources import files
 from .rust_pruning import _lex
 
 
+def read_binding(name,value):
+    """Capture a borrowed text view or an ordinary scalar for immediate use."""
+    if value.kind=='str':
+        code=value.text_view if value.text_view is not None else value.code
+        return f'let {name}: &str = {code};'
+    return f'let {name} = {value.code};'
+
+
 def text_length(value,string_mode):
     """Retain the source-level nonnegative, index-sized string length range."""
     if string_mode=="ascii":

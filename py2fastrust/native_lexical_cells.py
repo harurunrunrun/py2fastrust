@@ -64,10 +64,12 @@ class LexicalCells:
         self.scope_plans={self.scope(plan):plan for plan in model.plans if model.is_module_plan(plan)}
         self.parents={scope:None for scope in self.scope_plans}
         self.definitions={}
+        self.versioned={}
         self.environments={}
         self.definition_cells={}
         self.boundary_writes=set()
         self.repeated_definitions=set()
+        self.relative_defaults={}
         self.active=set()
         self.Cell=Cell
         if self.unit is not None:self.discover()
@@ -133,20 +135,35 @@ class LexicalCells:
             if self.model.module_owner(owner):continue
             key=owner,binding.name
             if key in self.definitions:
-                raise ClassUnsupported(plan.node,'repeated definitions of one lexical callable binding require per-definition version/default cells',proof='lexical function definition versions')
-            self.definitions[key]=plan
+                first=self.definitions[key]
+                self.versioned.setdefault(key,(self.definition(first),self.Cell()))
+                self.model.namespace.flow_cells.add(self.definition_cells[self.definition(first)])
+            else:
+                self.definitions[key]=plan
             parent=ast_parents.get(id(plan.node))
             while parent is not None and not isinstance(parent,(ast.FunctionDef,ast.ClassDef)):
                 if isinstance(parent,(ast.For,ast.While,ast.AsyncFor)):self.repeated_definitions.add(definition)
                 parent=ast_parents.get(id(parent))
             self.definition_cells[definition]=self.Cell('function',(definition,))
+            if key in self.versioned:
+                self.model.namespace.flow_cells.add(self.definition_cells[definition])
             environment=self.environment(owner)
             environment.functions[definition]=plan
             for name in plan.defaults:
                 if name in plan.default_literals:continue
                 environment.defaults[(plan.index,name)]=plan.default_cells[name]
                 self.model.namespace.defaults.pop((plan.index,name),None)
+        def enclosing_class_name(scope):
+            parent=self.unit.scopes[scope].parent
+            while parent is not None and self.unit.scopes[parent].kind=='comprehension':
+                parent=self.unit.scopes[parent].parent
+            namespaces=getattr(self.model,'class_namespaces',None)
+            owner=None if namespaces is None else namespaces.scopes.get(parent)
+            return None if owner is None else namespaces.qualname(owner)
+
         def generator_qualification(scope):
+            owner=enclosing_class_name(scope)
+            if owner is not None:return owner+'.<genexpr>'
             parent=self.parents[scope]
             while parent is not None and self.unit.scopes[parent].kind=='comprehension':parent=self.parents[parent]
             if parent is None or self.model.module_owner(parent):return '<genexpr>'
@@ -163,6 +180,7 @@ class LexicalCells:
             name=getattr(plan.node,'name','<lambda>')
             if plan.owner is not None:result=plan.owner.node.name+'.'+name
             elif parent in self.model.lambda_cells.generator_scopes:result=generator_qualification(parent)+'.'+name
+            elif (owner:=enclosing_class_name(self.scope(plan))) is not None:result=owner+'.'+name
             elif parent is not None and not self.model.module_owner(parent):result=qualify(self.scope_plans[parent])+'.<locals>.'+name
             else:result=name
             plan.qualified_name=result
@@ -177,6 +195,7 @@ class LexicalCells:
             if self.execution_scope(binding.scope)==binding.owner or key in self.definitions:continue
             environment=self.environment(binding.owner)
             environment.fields.setdefault(binding.name,self.Cell())
+        self.select_relative_defaults()
         # An environment can access every enclosing environment through a
         # typed parent pointer. There is one pointer per lexical nesting edge.
         for environment in list(self.environments.values()):
@@ -184,6 +203,25 @@ class LexicalCells:
             while parent is not None and not self.model.module_owner(parent):
                 self.environment(parent)
                 parent=self.environment(parent).parent
+
+    def select_relative_defaults(self):
+        """Keep same-environment sibling defaults relative to that environment."""
+        for owner in self.environments.values():
+            for key in tuple(owner.defaults):
+                index,name=key
+                expression=self.model.plans[index].defaults[name]
+                if not isinstance(expression,ast.Name):continue
+                binding=self.binding(expression)
+                if binding is None or binding.owner!=owner.scope:continue
+                if (binding.owner,binding.name) in self.versioned:continue
+                sibling=self.definitions.get((binding.owner,binding.name))
+                if sibling is None or (binding.owner,binding.name)in self.boundary_writes:continue
+                if sibling.node.decorator_list or self.definition(sibling)in self.repeated_definitions:continue
+                # The Name can only produce this particular function in the
+                # same invocation. Keeping its parent pointer as an environment
+                # field would create a self-edge.
+                self.relative_defaults[key]=sibling
+                del owner.defaults[key]
 
     def environment(self,scope):
         if scope not in self.environments:
@@ -236,8 +274,12 @@ class LexicalCells:
 
     def snapshot(self):
         from .native_classes import shape
-        return tuple((scope,tuple((name,shape(cell))for name,cell in sorted(environment.fields.items())))
+        fields=tuple((scope,tuple((name,shape(cell))for name,cell in sorted(environment.fields.items())))
                      for scope,environment in sorted(self.environments.items()))
+        versions=tuple((key,shape(value))for key,(_,value)in self.versioned.items())
+        module_defaults=tuple((definition,tuple(shape(value)for value in self.plans[definition].default_cells.values()))
+                              for definition in sorted(getattr(self.model,'repeated_module_definitions',())))
+        return fields,versions,module_defaults
 
     def define(self,plan,node,environment):
         nested=self.plans.get(self.unit.ordinal(node))if isinstance(node,ast.FunctionDef)else None
@@ -245,9 +287,15 @@ class LexicalCells:
         binding=self.binding(node)
         if binding.owner!=self.scope(plan):return False
         value=self.definition_cells[self.definition(nested)]
+        version=self.versioned.get((binding.owner,binding.name))
+        if version is not None:
+            # Defaults see the previous binding until this definition succeeds.
+            self.model.namespace.define(plan,node,environment)
+            self.model.namespace.contribute(version[1],value,node,force=True)
         environment[binding.name]=value
         environment.definite.add(binding.name)
         self.active.add(binding.owner)
+        if version is None:self.model.namespace.define(plan,node,environment)
         return True
 
     def function_value(self,plan,node,environment):
@@ -258,6 +306,11 @@ class LexicalCells:
             from .native_classes import ClassUnsupported
             raise ClassUnsupported(node,'this lexical callable binding also has non-definition writes; versioned callable/closure lifetime cells are required',proof='lexical callable versions and cycle-safe environment ownership')
         self.active.add(binding.owner)
+        version=self.versioned.get((binding.owner,binding.name))
+        if version is not None:
+            if binding.owner==self.scope(plan) and binding.name in environment:
+                return environment[binding.name]
+            return version[1]
         return self.definition_cells[self.definition(target)]
 
     def seed_arguments(self,plan):
@@ -355,6 +408,18 @@ class LexicalCells:
         if target is None:return None
         parent=self.parent_scope(target);definition=self.definition(target)
         owner=self.expression_environment(emitter,parent)
+        binding=self.binding(node)
+        version=self.versioned.get((binding.owner,binding.name))
+        if version is not None:
+            arms=[]
+            for actual in wanted.targets:
+                plan=self.plans[actual]
+                reference=self.model.callable_cells.lexical_reference_code(emitter,plan,owner)
+                value=emitter.coerce(Expression(reference,AotFunctionType((actual,))),wanted,node)
+                arms.append(f'{actual}=>Ok({value}),')
+            missing=_string(self.error_message(emitter,node))
+            code=f'match ({owner}).function_version_{version[0]}.get(){{' + ''.join(arms) + f'_=>Err({missing}.to_owned())}}'
+            return Expression(emitter.at(code,node),wanted)
         reference=self.model.callable_cells.lexical_reference_code(emitter,target,owner)
         code=f'if ({owner}).defined_{definition}.get(){{Ok({reference})}}else{{Err({_string(self.error_message(emitter,node))}.to_owned())}}'
         value=Expression(emitter.at(code,node),AotFunctionType((definition,)))
@@ -365,23 +430,40 @@ class LexicalCells:
         plan=self.plans.get(self.unit.ordinal(node))if isinstance(node,ast.FunctionDef)else None
         if plan is None or not self.parent_scope(plan):return None
         owner=self.environment(self.parent_scope(plan));environment=self.expression_environment(emitter,owner.scope);code=[]
+        binding=self.binding(node)
+        version=self.versioned.get((binding.owner,binding.name))
+        publish='' if version is None else f'({environment}).function_version_{version[0]}.set({self.definition(plan)});'
         from .native_function_instances import instanced,emit_define
-        if instanced(self,plan):return emit_define(self,emitter,plan,owner,environment)
+        if instanced(self,plan):return emit_define(self,emitter,plan,owner,environment)+publish
         for name,expression in plan.defaults.items():
             if name in plan.default_literals:continue
+            if (plan.index,name) in self.relative_defaults:
+                code.append('let _='+emitter.expression(expression).code+';')
+                continue
             before,value=emitter.capture(emitter.expression(expression));index=sorted(owner.defaults).index((plan.index,name))
             code.append(before+f'({environment}).default_{index}.replace(Some({emitter.coerce(value,shape(plan.default_cells[name]),expression)}));')
         code.append(f'({environment}).defined_{self.definition(plan)}.set(true);')
-        return ''.join(code)
+        return ''.join(code)+publish
 
     def default_read(self,emitter,plan,name):
         from .native_classes import Expression,shape
         parent=self.parent_scope(plan)
-        if not parent:return None
+        sibling=self.relative_defaults.get((plan.index,name))
+        if sibling is not None:
+            from .native_aot_callables import AotFunctionType
+            # Dispatch supplies the original callee's environment, even after
+            # the defining invocation has returned.
+            environment=getattr(emitter,'lexical_environment_override',None)
+            if environment is None:environment=self.expression_environment(emitter,parent)
+            reference=self.model.callable_cells.lexical_reference_code(emitter,sibling,environment)
+            original=Expression(reference,AotFunctionType((self.definition(sibling),)))
+            wanted=shape(plan.default_cells[name])
+            return Expression(emitter.coerce(original,wanted,plan.defaults[name]),wanted)
         instance=getattr(emitter,'function_instance_override',None)
         if instance is not None:
             index=list(plan.defaults).index(name)
             return Expression('('+instance+').default_'+str(index)+'.clone()',shape(plan.default_cells[name]))
+        if not parent:return None
         owner=self.environments[parent];index=sorted(owner.defaults).index((plan.index,name))
         # During indirect dispatch this must be the captured callee's owner,
         # not an environment belonging to another invocation of the caller.
@@ -409,11 +491,12 @@ class LexicalCells:
         environment[name]=schema;environment.definite.discard(name);self.model.remember(plan,node,schema)
         return True
 
-    def emit_delete(self,emitter,node):
+    def emit_delete(self,emitter,node,*,checked=True):
         from .native import _string
         field=self.field_for(node)
         if field is None:return None
         owner,name,schema=field;environment=self.expression_environment(emitter,owner.scope);index=sorted(owner.fields).index(name)
+        if not checked:return f'let _=({environment}).value_{index}.replace(None);'
         result=f'if ({environment}).value_{index}.borrow_mut().take().is_some(){{Ok(())}}else{{Err({_string(self.error_message(emitter,node))}.to_owned())}}'
         return emitter.at(result,node)+';'
 
@@ -441,6 +524,10 @@ class LexicalCells:
                 if instanced(self,plan):
                     fields.append(f'instance_{definition}:std::cell::RefCell<Option<std::rc::Rc<{data_type(self,plan)}>>>')
                     initial.append(f'instance_{definition}:std::cell::RefCell::new(None)')
+            for (owner,_),(version,_) in self.versioned.items():
+                if owner==scope:
+                    fields.append(f'function_version_{version}:std::cell::Cell<usize>')
+                    initial.append(f'function_version_{version}:std::cell::Cell::new(usize::MAX)')
             for index,((plan_index,name),cell)in enumerate(sorted(environment.defaults.items())):
                 kind=emitter.rust_type(shape(cell));fields.append(f'default_{index}:std::cell::RefCell<Option<{kind}>>');initial.append(f'default_{index}:std::cell::RefCell::new(None)')
                 lines.append(f'fn class_lexical_default_{scope}_{index}(owner:&std::rc::Rc<{self.environment_type(scope)}>)->{kind}{{owner.default_{index}.borrow().clone().expect("lexical default initialized before callable binding")}}')
@@ -454,6 +541,7 @@ class LexicalCells:
         from .native_types import ListType,TupleType,TupleSequenceType,NullableType,MaybeType,UnionType
         from .native_lexical_capture_views import prepare,shared,cell_node
         prepare(self)
+        from .native_function_instances import instanced
         def targets(kind):
             from .native_module_linking import ClassReferenceType
             if isinstance(kind,ClassReferenceType)and hasattr(self.model,'properties'):
@@ -463,6 +551,7 @@ class LexicalCells:
             elif getattr(kind,'_native_mapping_view',False):yield('mapping_view',kind.index)
             elif getattr(kind,'_native_class_iterator',False):yield('iterator',kind.index)
             elif getattr(kind,'_native_class_mapping',False):yield('mapping',kind.index)
+            elif hasattr(kind,'_native_singledispatch_owner'):yield('singledispatch',kind._native_singledispatch_owner.index)
             elif getattr(kind,'_native_function_reference',False):
                 for definition in kind.definitions:
                     target=self.plans[definition]
@@ -470,7 +559,7 @@ class LexicalCells:
                     else:
                         parent=self.parent_scope(target)
                         if parent:yield("environment",parent)
-                        if definition in self.repeated_definitions:yield('function_defaults',definition)
+                        if instanced(self,target):yield('function_defaults',definition)
                 for owned in getattr(kind,'_native_owned_kinds',()):yield from targets(owned)
             elif isinstance(kind,InstanceType):yield('object',kind.name)
             elif isinstance(kind,(NullableType,MaybeType)):yield from targets(kind.value)
@@ -501,6 +590,8 @@ class LexicalCells:
         self.model.iterators.add_lifetime_edges(edges,targets)
         self.model.mappings.add_lifetime_edges(edges,targets)
         self.model.deques.add_lifetime_edges(edges,targets)
+        from .native_singledispatch import lifetime_edges as singledispatch_edges
+        singledispatch_edges(self.model,edges,targets)
         from .native_function_instances import lifetime_edges
         lifetime_edges(self,edges,targets)
         if hasattr(self.model,'properties'):self.model.properties.add_lifetime_edges(edges,targets)

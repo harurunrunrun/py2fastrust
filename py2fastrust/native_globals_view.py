@@ -17,7 +17,9 @@ def names(namespace):
     model=namespace.model
     linker=getattr(model,'module_linker',None)
     if linker is not None:return linker.namespace_names()
+    from .native_module_annotations import possible as annotation_presence
     initial={"__name__","__doc__","__package__","__loader__","__spec__","__builtins__"}
+    initial.update(annotation_presence(model))
     if not(model.filename.startswith("<")and model.filename.endswith(">")):
         initial.update({"__file__","__cached__"})
     bound={binding.name for binding in model.unit.bindings
@@ -85,3 +87,50 @@ def comparison(emitter,operator,left,right,node):
     else:
         raise ClassUnsupported(node,"this globals-dictionary key needs Python hash/equality protocol dispatch; only primitive, function and default-object keys are implemented",types=(("key",left.kind),),proof="dictionary key hashability and equality")
     return f"!({code})"if isinstance(operator,ast.NotIn)else code
+
+
+def analyze_subscript(model,plan,node,owner,environment):
+    from .native_classes import ClassUnsupported
+    from .native_types import EMPTY
+
+    if owner.tag!='globals_dict':
+        return None
+    namespace=model.namespace
+    if (getattr(model,'module_linker',None) is not None or
+            not isinstance(node.slice,ast.Constant) or type(node.slice.value) is not str):
+        raise ClassUnsupported(node, 'globals() indexed lookup needs a literal string key and one known module namespace',
+                               proof='typed module namespace value lookup')
+    name=node.slice.value
+    known,initial=names(namespace)
+    if (name in initial or name in namespace.implicit_names or name=='__annotate__' or
+            name in known and not namespace.eligible(name)):
+        raise ClassUnsupported(node,'this module namespace member has presence metadata but no typed value slot',
+                               proof='typed module namespace value lookup')
+    model.exceptions.require(node)
+    if name not in known:
+        return model.cell(plan,node,EMPTY)
+    namespace.active.add(name)
+    schema=namespace.refresh(name,node)
+    value=environment.get(name,schema) if model.is_module_plan(plan) else schema
+    return model.remember(plan,node,value)
+
+
+def emit_subscript(emitter,node,owner,index,wanted):
+    from .native_classes import Expression,domain
+    from .native_class_globals import narrow_binding
+    from .native_types import EmptyType
+
+    if domain(owner.kind)!='globals_dict':
+        return None
+    name=node.slice.value
+    error='format!("KeyError: {}",'+emitter.show(index,node,True)+')'
+    if isinstance(wanted,EmptyType):
+        code=emitter.at('Err::<'+emitter.rust_type(wanted)+',String>('+error+')',node)
+        return Expression(code,wanted)
+    namespace=emitter.model.namespace
+    slot=namespace.index(name)
+    value=emitter.fresh()
+    lookup=(f'{{let {value}=({owner.code}).0.borrow().value_{slot}.clone();'
+            f'{value}.ok_or_else(||{error})}}')
+    code=emitter.at(lookup,node)
+    return narrow_binding(emitter,node,dict(namespace.fields())[name],wanted,code)
