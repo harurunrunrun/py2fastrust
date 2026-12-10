@@ -87,6 +87,54 @@ def show():
 print(grow(4), view, scan())
 show()
 ''',
+    'function_initialized_storage': '''def init(n):
+    global data
+    data = [2] * n
+def update(i):
+    if i == 0:
+        return data[-1]
+    data[i] += data[i - 1]
+    return data[i] + update(i - 1)
+try:
+    print(data[1 // 0])
+except NameError as error:
+    print(error)
+for n in (3, 5):
+    init(n)
+    print(update(n - 1), len(data), data[-1])
+try:
+    data[-6] = 2
+except IndexError as error:
+    print(error)
+''',
+    'effectful_index_keeps_selected_list': '''def init(n):
+    global data
+    data = [n]
+def change_index():
+    init(9)
+    return 0
+init(4)
+print(data[change_index()], data[0])
+''',
+    'effectful_update_keeps_selected_list': '''def init(n):
+    global data
+    data = [n]
+def change_value():
+    init(9)
+    return 8
+init(4)
+data[0] += change_value()
+print(data[0])
+''',
+    'function_initialized_alias': '''def init(n):
+    global data
+    data = [n]
+init(4)
+alias = data
+init(9)
+data[0] += 1
+print(alias[0], data[0])
+''',
     'rebound_and_late_bindings': '''def use():
     return late[0]
 try:
@@ -124,6 +172,22 @@ class NativeModuleDataTests(unittest.TestCase):
                 # Plain statics: no thread-local access or borrow flag per element.
                 self.assertIn('static CLASS_DATA_0:ClassDataCell<', result.rust_source)
                 self.assertNotIn("name 'total' is not defined", result.rust_source)
+
+    def test_function_initialized_list_uses_direct_storage(self):
+        for mode in ('i64', 'i128'):
+            with self.subTest(mode=mode):
+                result = transpile(CASES['function_initialized_storage'], TranspileOptions(integer=mode))
+                self.assertTrue(result.success, result.diagnostics)
+                self.assertIn('class_data_get_', result.rust_source)
+                self.assertIn('class_data_bound_', result.rust_source)
+
+    def test_effectful_access_and_alias_keep_shared_handles(self):
+        for name in ('effectful_index_keeps_selected_list', 'effectful_update_keeps_selected_list',
+                     'function_initialized_alias'):
+            with self.subTest(name=name):
+                result = transpile(CASES[name], TranspileOptions(integer='i64'))
+                self.assertTrue(result.success, result.diagnostics)
+                self.assertNotIn('class_data_', result.rust_source)
 
     def test_observed_containers_keep_shared_handles(self):
         result = transpile(CASES['aliased_and_iterated_stay_shared'], TranspileOptions(integer='i64'))
