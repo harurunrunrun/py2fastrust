@@ -5,6 +5,7 @@ operation cannot reenter Python between selecting the binding and using it.
 """
 import ast
 from dataclasses import dataclass
+from itertools import groupby
 
 from .native_class_layout_specialization import REFLECTION_ATTRIBUTES
 from .native_types import ListType
@@ -162,6 +163,7 @@ def prepare(model):
             candidates[resolved] = (statement, kind, raw, array, position)
     if not candidates:return model.native_module_data
     names = {model.display_name(name) for name in candidates}
+    row_accesses = {}
     for plan in plans:
         parents = _parents(plan.node)
         for node in _own_nodes(plan):
@@ -187,11 +189,76 @@ def prepare(model):
                         allowed = _scalar_access(model, plan, grandparent.value)
                 else:
                     allowed = isinstance(parent, ast.Call)
-            if not allowed:rejected.add(resolved)
+            if not allowed:
+                rejected.add(resolved)
+            elif position is None and isinstance(parent, ast.Subscript):
+                subscript = parent.slice
+                if isinstance(subscript, ast.Name):
+                    key = (plan.index, subscript.id)
+                    row_accesses.setdefault(key, set()).add(resolved)
     for index, (resolved, (statement, kind, raw, array, position)) in enumerate(candidates.items()):
         if resolved in rejected:continue
         model.native_module_data[resolved] = Global(resolved, index, kind, raw, statement, array, position is None)
+    model.native_module_data_groups = _packed_groups(model, plans, row_accesses.values())
     return model.native_module_data
+
+
+def _packed_groups(model, plans, row_accesses):
+    """Find consecutive, equally sized lists with related row accesses."""
+    from .native_classes import shape
+
+    items = {item.initializer:item for item in model.native_module_data.values() if item.late}
+    if len(items) < 2:return {}
+    owners = {}
+    for plan in plans:
+        if isinstance(plan.node, (ast.Module, ast.FunctionDef)):
+            owners.setdefault(plan.node, []).append(plan)
+
+    def kind_at(plan, part):
+        cell = model.records.get((plan.index, id(part)))
+        return None if cell is None else shape(cell)
+
+    def length_name(statement, variants):
+        if statement not in items:return None
+        value = statement.value
+        if not (isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mult)
+                and isinstance(value.left, ast.List) and len(value.left.elts) == 1
+                and isinstance(value.right, ast.Name)):
+            return None
+        default = value.left.elts[0]
+        if not isinstance(default, ast.Constant) or type(default.value) is not int:return None
+        if any(kind_at(plan, default) != 'int' or kind_at(plan, value.right) != 'int'
+               for plan in variants):
+            return None
+        return value.right.id
+
+    neighbors = {}
+    for access in row_accesses:
+        if len(access) > 1:
+            for name in access:
+                neighbors.setdefault(name, set()).update(access)
+
+    def coaccessed(group):
+        pending = {item.name for item in group}
+        stack = [group[0].name]
+        pending.remove(stack[0])
+        while stack and pending:
+            adjacent = pending.intersection(neighbors.get(stack.pop(), ()))
+            pending.difference_update(adjacent)
+            stack.extend(adjacent)
+        return not pending
+
+    layout = {}
+    for owner, variants in owners.items():
+        for length, statements in groupby(owner.body, key=lambda node:length_name(node, variants)):
+            if length is None:continue
+            group = tuple(items[node] for node in statements)
+            if len(group) < 2 or any(item.initializer.targets[0].id == length for item in group):
+                continue
+            if coaccessed(group):
+                for column, item in enumerate(group):
+                    layout[item.index] = (group, column)
+    return layout
 
 
 def _statement_index(tree, node):
@@ -219,9 +286,34 @@ def statement(emitter, node):
     if not data:return None
     item = data.get(emitter.model.resolved_name(emitter.plan, node.targets[0]))
     if item is None or item.initializer is not node:return None
+    packed = emitter.model.native_module_data_groups.get(item.index)
+    if packed is not None:
+        group, column = packed
+        return '' if column else _packed_statement(emitter, group)
+    return _initialize(emitter, item)
+
+
+def _initialize(emitter, item):
+    node = item.initializer
     setup, value = emitter.capture(emitter.expression(node.value))
     handle = '(' + value.code + ')' + ('.0' if item.array is not None else '')
     return setup + f'class_data_init_{item.index}(class_data_take({handle}));'
+
+
+def _packed_statement(emitter, group):
+    first = group[0]
+    node = first.initializer.value
+    size_setup, size = emitter.capture(emitter.expression(node.right))
+    count = emitter.at(f'class_repetition_count(&({emitter.number(size)}))', node)
+    values = ','.join(emitter.expression(item.initializer.value.left.elts[0]).code for item in group)
+    # If the combined allocation cannot be reserved, retry the original
+    # allocations in order so an exception exposes the original bindings.
+    separate = ''.join(_initialize(emitter, item) for item in group)
+    return (
+        '{' + size_setup +
+        f'if !class_data_pack_{first.index}({count},[{values}]){{{separate}}}' +
+        '}'
+    )
 
 
 def _check_binding(emitter, item, node):
@@ -287,28 +379,71 @@ struct ClassDataCell<T>(std::cell::UnsafeCell<T>);
 // SAFETY: generated programs never share module data across threads.
 unsafe impl<T> Sync for ClassDataCell<T>{}''']
     for item in sorted(data.values(), key=lambda item: item.index):
-        k, raw = item.index, item.raw
-        noun = 'array' if item.array is not None else 'list'
-        bound = ''
-        initialize = ''
-        if item.late:
-            from .native_classes import _string
-            message = _string(f"NameError: name '{model.display_name(item.name)}' is not defined")
-            bound = (
-                f'static CLASS_DATA_BOUND_{k}:ClassDataCell<bool>=ClassDataCell(std::cell::UnsafeCell::new(false));\n'
-                f'#[inline(always)]fn class_data_bound_{k}()->Result<(),String>{{'
-                f'if unsafe{{*CLASS_DATA_BOUND_{k}.0.get()}}{{Ok(())}}else{{Err({message}.to_owned())}}}}\n')
-            initialize = f';*CLASS_DATA_BOUND_{k}.0.get()=true'
-        pieces.append(
-            bound + f'static CLASS_DATA_{k}:ClassDataCell<Vec<{raw}>>=ClassDataCell(std::cell::UnsafeCell::new(Vec::new()));\n'
-            # SAFETY (all helpers below): generated programs are single-threaded and
-            # each reference is confined to one helper call, which runs no user code
-            # and no other data helper.
-            f'fn class_data_init_{k}(values:Vec<{raw}>){{unsafe{{*CLASS_DATA_{k}.0.get()=values{initialize}}}}}\n'
-            f'#[inline(always)]fn class_data_get_{k}(index:&NativeInt)->Result<NativeInt,String>{{let data=unsafe{{&*CLASS_DATA_{k}.0.get()}};'
-            f'match class_data_offset(index,data.len()){{Some(offset)=>Ok(data[offset] as NativeInt),None=>Err("IndexError: {noun} index out of range".to_owned())}}}}\n'
-            f'#[inline(always)]fn class_data_set_{k}(index:&NativeInt,value:{raw})->Result<(),String>{{let data=unsafe{{&mut *CLASS_DATA_{k}.0.get()}};'
-            f'match class_data_offset(index,data.len()){{Some(offset)=>{{data[offset]=value;Ok(())}},None=>Err("IndexError: {noun} assignment index out of range".to_owned())}}}}\n'
-            f'#[inline(always)]fn class_data_push_{k}(value:{raw}){{unsafe{{(*CLASS_DATA_{k}.0.get()).push(value)}}}}\n'
-            f'#[inline(always)]fn class_data_len_{k}()->usize{{unsafe{{(*CLASS_DATA_{k}.0.get()).len()}}}}')
+        packed = model.native_module_data_groups.get(item.index)
+        if packed is not None and packed[1] == 0:
+            pieces.append(_packed_runtime(packed[0]))
+        pieces.append(_storage_runtime(model, item, packed))
     return '\n'.join(pieces)
+
+
+def _packed_runtime(group):
+    first = group[0].index
+    width = len(group)
+    publish = ''.join(
+        f'*CLASS_DATA_{item.index}.0.get()=Vec::new();*CLASS_DATA_BOUND_{item.index}.0.get()=2;'
+        for item in group
+    )
+    return (
+        f'static CLASS_DATA_PACK_{first}:ClassDataCell<Vec<[NativeInt;{width}]>>='
+        f'ClassDataCell(std::cell::UnsafeCell::new(Vec::new()));\n'
+        f'fn class_data_pack_{first}(count:usize,initial:[NativeInt;{width}])->bool{{'
+        'let mut data=Vec::new();if data.try_reserve_exact(count).is_err(){return false;}'
+        f'data.resize(count,initial);unsafe{{*CLASS_DATA_PACK_{first}.0.get()=data;{publish}}}true}}'
+    )
+
+
+def _storage_runtime(model, item, packed):
+    from .native_classes import _string
+
+    k, raw = item.index, item.raw
+    noun = 'array' if item.array is not None else 'list'
+    bound = initialize = get = put = length = ''
+    # Late bindings distinguish unbound, separate, and packed storage.
+    if item.late:
+        message = _string(f"NameError: name '{model.display_name(item.name)}' is not defined")
+        bound = (
+            f'static CLASS_DATA_BOUND_{k}:ClassDataCell<u8>=ClassDataCell(std::cell::UnsafeCell::new(0));\n'
+            f'#[inline(always)]fn class_data_bound_{k}()->Result<(),String>{{'
+            f'if unsafe{{*CLASS_DATA_BOUND_{k}.0.get()!=0}}{{Ok(())}}else{{Err({message}.to_owned())}}}}\n')
+        initialize = f';*CLASS_DATA_BOUND_{k}.0.get()=1'
+    if packed is not None:
+        group, column = packed
+        storage = f'*CLASS_DATA_PACK_{group[0].index}.0.get()'
+        if column == len(group) - 1:
+            initialize += f';{storage}=Vec::new()'
+        active = f'if unsafe{{*CLASS_DATA_BOUND_{k}.0.get()==2}}'
+        get = (
+            active + f'{{let data=unsafe{{&{storage}}};'
+            f'return match class_data_offset(index,data.len()){{Some(offset)=>Ok(data[offset][{column}]),'
+            'None=>Err("IndexError: list index out of range".to_owned())};}'
+        )
+        put = (
+            active + f'{{let data=unsafe{{&mut {storage}}};'
+            f'return match class_data_offset(index,data.len()){{Some(offset)=>{{data[offset][{column}]=value;Ok(())}},'
+            'None=>Err("IndexError: list assignment index out of range".to_owned())};}'
+        )
+        length = active + f'{{return unsafe{{({storage}).len()}};}}'
+    # Each reference is confined to one helper call, with no user code or
+    # other helper holding a reference to the storage during that call.
+    return (
+        bound + f'static CLASS_DATA_{k}:ClassDataCell<Vec<{raw}>>=ClassDataCell(std::cell::UnsafeCell::new(Vec::new()));\n'
+        f'fn class_data_init_{k}(values:Vec<{raw}>){{unsafe{{*CLASS_DATA_{k}.0.get()=values{initialize}}}}}\n'
+        f'#[inline(always)]fn class_data_get_{k}(index:&NativeInt)->Result<NativeInt,String>{{'
+        f'{get}let data=unsafe{{&*CLASS_DATA_{k}.0.get()}};'
+        f'match class_data_offset(index,data.len()){{Some(offset)=>Ok(data[offset] as NativeInt),None=>Err("IndexError: {noun} index out of range".to_owned())}}}}\n'
+        f'#[inline(always)]fn class_data_set_{k}(index:&NativeInt,value:{raw})->Result<(),String>{{'
+        f'{put}let data=unsafe{{&mut *CLASS_DATA_{k}.0.get()}};'
+        f'match class_data_offset(index,data.len()){{Some(offset)=>{{data[offset]=value;Ok(())}},None=>Err("IndexError: {noun} assignment index out of range".to_owned())}}}}\n'
+        f'#[inline(always)]fn class_data_push_{k}(value:{raw}){{unsafe{{(*CLASS_DATA_{k}.0.get()).push(value)}}}}\n'
+        f'#[inline(always)]fn class_data_len_{k}()->usize{{{length}unsafe{{(*CLASS_DATA_{k}.0.get()).len()}}}}'
+    )

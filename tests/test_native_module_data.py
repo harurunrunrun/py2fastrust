@@ -107,6 +107,48 @@ try:
 except IndexError as error:
     print(error)
 ''',
+    'packed_columns': '''def init(n):
+    global left, right, sums
+    left = [0] * n
+    right = [1] * n
+    sums = [7] * n
+def update(i):
+    left[i], right[i] = right[i], left[i]
+    sums[i] += left[i]
+    return sums[i]
+try:
+    print(right[0])
+except NameError as error:
+    print(error)
+for n in (4, -1, 2):
+    init(n)
+    print(len(left), len(right), len(sums))
+    if n > 0:
+        print(update(-1), left[-1], right[-1], sums[0])
+    try:
+        right[n if n > 0 else 0] = 8
+    except IndexError as error:
+        print(error)
+''',
+    'unrelated_columns': '''def init(n):
+    global left, right
+    left = [3] * n
+    right = [4] * n
+def read_left(i):
+    return left[i]
+def read_right(j):
+    return right[j]
+init(3)
+print(read_left(-1), read_right(0), len(right))
+''',
+    'different_sizes': '''def init(n):
+    global left, right
+    left = [3] * n
+    n += 1
+    right = [4] * n
+init(3)
+print(len(left), len(right), left[-1], right[-1])
+''',
     'effectful_index_keeps_selected_list': '''def init(n):
     global data
     data = [n]
@@ -180,6 +222,21 @@ class NativeModuleDataTests(unittest.TestCase):
                 self.assertTrue(result.success, result.diagnostics)
                 self.assertIn('class_data_get_', result.rust_source)
                 self.assertIn('class_data_bound_', result.rust_source)
+
+    def test_equal_adjacent_repeats_use_packed_storage(self):
+        for mode in ('i64', 'i128'):
+            with self.subTest(mode=mode):
+                result = transpile(CASES['packed_columns'], TranspileOptions(integer=mode))
+                self.assertTrue(result.success, result.diagnostics)
+                self.assertIn('ClassDataCell<Vec<[NativeInt;3]>>', result.rust_source)
+
+    def test_unrelated_lists_keep_separate_storage(self):
+        for name in ('different_sizes', 'unrelated_columns'):
+            with self.subTest(name=name):
+                result = transpile(CASES[name], TranspileOptions(integer='i64'))
+                self.assertTrue(result.success, result.diagnostics)
+                self.assertIn('class_data_get_', result.rust_source)
+                self.assertNotIn('class_data_pack_', result.rust_source)
 
     def test_effectful_access_and_alias_keep_shared_handles(self):
         for name in ('effectful_index_keeps_selected_list', 'effectful_update_keeps_selected_list',
