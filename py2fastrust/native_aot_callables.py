@@ -747,11 +747,16 @@ def emit_call(emitter,node):
     from .native_immediate_classmethod import capture_callee,capture_operand,invoke
     from .native_global_callable_payload import capture as capture_global,invoke as invoke_global
     from .native_class_binding_contexts import captured_constructor
+    from .native_direct_callable_fields import capture as capture_field
     class_constructor=captured_constructor(emitter,node,site)
+    direct_field=None if class_constructor is not None else capture_field(emitter,node,site)
     if class_constructor is not None:
         # Its exact actual class is already retained by the typed entry. The
         # class-global lookup is proved present; explicit args still follow.
         immediate=global_call=callee=None;before=''
+    elif direct_field is not None:
+        immediate=global_call=callee=None
+        before=direct_field[0]
     elif _direct_mapping_method(emitter,node)is not None:
         # d.get(k)/d.setdefault(k, v): the bound method is never observed, so
         # build it by value instead of allocating a shared method object.
@@ -780,6 +785,10 @@ def emit_call(emitter,node):
         from .native_class_constructor_calls import emit as emit_constructor
         return _Expression('{'+''.join(lines)+emit_constructor(emitter,node,class_constructor,None,
             positional,keywords,wanted,defining_context='class_defining_class')+'}',wanted)
+    if direct_field is not None:
+        # Capture already rejected any binding error arm for this target.
+        body=emit_definition_body(emitter,node,site,direct_field[1],positional,keywords,wanted,None)
+        return _Expression('{'+''.join(lines)+body+'}',wanted)
     result=(invoke_global(emitter,node,global_call,site,callee,positional,keywords,wanted)
             if global_call is not None and global_call.used
             else invoke(emitter,node,immediate,site,callee,positional,keywords,wanted)

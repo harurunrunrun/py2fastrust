@@ -504,6 +504,9 @@ def read(emitter,node,wanted):
     if wanted=='int'and dict(namespace.fields()).get(name)=='int':
         from .native_constant_divisors import settled_module_constant
         value=settled_module_constant(emitter.model.unit,node)
+        if value is None:
+            from .native_linked_scalar_constants import value as linked_constant
+            value=linked_constant(emitter.model,emitter.plan,node)
         if value is not None:return Expression(emitter.literal(value),'int',value)
     index=namespace.index(name)
     loaded=emitter.at(f"class_global_get_{index}(&class_scope)",node)

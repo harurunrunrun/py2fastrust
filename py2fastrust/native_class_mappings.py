@@ -2,7 +2,7 @@
 import ast
 from dataclasses import dataclass,field
 
-from .native_types import EMPTY,EmptyType,TupleType,TupleSequenceType,alternatives,list_type
+from .native_types import EMPTY,EmptyType,ListType,TupleType,TupleSequenceType,alternatives,list_type
 
 
 @dataclass(frozen=True)
@@ -740,6 +740,8 @@ class Mappings:
         return Expression(project(owner.kind,owner.code,lambda kind,text:'{('+text+').borrow_mut().clear();()}'),'none')
 
     def emit_method(self,emitter,node):
+        settled=self.emit_direct_setdefault(emitter,node)
+        if settled is not None:return settled
         from .native_ordered_dict import emit as emit_ordered
         ordered=emit_ordered(emitter,node)
         if ordered is not None:return ordered
@@ -815,6 +817,52 @@ class Mappings:
                     return 'match '+found+'{Some('+value+')=>'+present+',None=>{'+self.emit_store(emitter,node,captured,key,default)+emitter.coerce(default,wanted,node)+'}}'
                 code=project(owner.kind,owner.code,branch)if union_kind(owner.kind)else branch(owner.kind,owner.code)
         return Expression('{'+setup+code+'}',wanted)
+
+    def emit_direct_setdefault(self,emitter,node):
+        from .native_classes import Expression,shape
+        from .native_mapping_method_callables import MappingMethod
+        from .native_physical_list_builtins import static_builtin
+        from .native_unobserved_set_order import total_key
+
+        method=node.func
+        if (not isinstance(method,ast.Attribute) or method.attr!='setdefault' or len(node.args)!=2
+                or node.keywords or any(isinstance(argument,ast.Starred) for argument in node.args)):
+            return None
+        analyzed=getattr(self.model,'mapping_method_calls',{}).get((emitter.plan.index,id(node)),())
+        if len(analyzed)!=1:
+            return None
+        receiver=emitter.kind(method.value)
+        if (not mapping_kind(receiver) or receiver.record.flavor!='dict'
+                or next(iter(analyzed))!=MappingMethod(receiver,'setdefault')):
+            return None
+        key_node,default_node=node.args
+        key_kind=shape(receiver.record.key)
+        value_kind=shape(receiver.record.value)
+        if (not total_key(key_kind) or emitter.kind(key_node)!=key_kind
+                or emitter.kind(default_node)!=value_kind):
+            return None
+        if (not isinstance(default_node,ast.Call) or default_node.args or default_node.keywords
+                or not isinstance(default_node.func,ast.Name)):
+            return None
+        factory=default_node.func.id
+        if factory not in {'set','list','dict'} or not static_builtin(self.model,emitter.plan,default_node.func,factory):
+            return None
+        if factory=='list' and type(value_kind) is ListType:
+            value=f'class_list(Vec::<{emitter.rust_type(value_kind.element)}>::new())'
+        elif mapping_kind(value_kind) and value_kind.record.flavor==factory:
+            value_kind.record.emitted=True
+            value=self._new(emitter,value_kind.record)
+        else:
+            return None
+        receiver_setup,owner=emitter.capture(emitter.expression(method.value))
+        key_setup,key=emitter.capture(emitter.expression(key_node))
+        hashed=emitter.fresh()
+        query=canonical(emitter,key)
+        lookup=emitter.at(f'{owner.code}.borrow_mut().set_default_with({key.code},{hashed},||{value})',node)
+        wanted=emitter.kind(node)
+        value_name=emitter.fresh()
+        result=emitter.coerce(Expression(value_name,value_kind),wanted,node)
+        return Expression('{'+receiver_setup+key_setup+f'let {hashed}={query};let {value_name}={lookup};{result}'+'}',wanted)
 
     def truth(self,emitter,value):
         return '{let value=!('+value.code+').borrow().is_empty();value}'

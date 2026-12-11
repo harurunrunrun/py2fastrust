@@ -163,6 +163,7 @@ class ImmediateOperandContracts(unittest.TestCase):
              mock.patch.object(immediate, 'capture_operand', capture_operand), \
              mock.patch('py2fastrust.native_global_callable_payload.capture', capture_global), \
              mock.patch('py2fastrust.native_class_binding_contexts.captured_constructor', return_value=None), \
+             mock.patch('py2fastrust.native_direct_callable_fields.capture', return_value=None), \
              mock.patch('py2fastrust.native_binding_places.capture') as old_capture, \
              mock.patch.object(immediate, 'invoke', return_value=_Expression('invoked', 'int')) as invoke:
             result = calls.emit_call(emitter, node)

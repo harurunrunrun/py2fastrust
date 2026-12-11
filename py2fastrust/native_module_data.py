@@ -127,6 +127,7 @@ def prepare(model):
     prelude = {id(statement):i for i, statement in enumerate(unit.tree.body[:prelude_length(unit)])}
     late_allowed = _allows_late_bindings(unit)
     candidates = {}
+    initializers = {}
     rejected = set()
     plans = [plan for plan in model.plans if plan.reachable]
     for plan in plans:
@@ -161,8 +162,15 @@ def prepare(model):
             elif not _fresh(statement.value):
                 continue
             candidates[resolved] = (statement, kind, raw, array, position)
+            initializers[resolved] = plan
     if not candidates:return model.native_module_data
     names = {model.display_name(name) for name in candidates}
+    unchecked = set()
+    if late_allowed and any(position is None for _, _, _, _, position in candidates.values()):
+        from .native_module_init_order import InitializationOrder
+        order = InitializationOrder(unit, stores, _binding_name)
+    else:
+        order = None
     row_accesses = {}
     resizable = set()
     for plan in plans:
@@ -196,7 +204,12 @@ def prepare(model):
                     allowed = isinstance(parent, ast.Call)
             if not allowed:
                 rejected.add(resolved)
-            elif position is None and isinstance(parent, ast.Subscript):
+            elif position is None and order is not None:
+                initializer = initializers[resolved]
+                gate = order.gate(initializer, statement, model.lexical.scope(initializer))
+                if order.proves(node, gate):
+                    unchecked.add(id(node))
+            if allowed and position is None and isinstance(parent, ast.Subscript):
                 subscript = parent.slice
                 if isinstance(subscript, ast.Name):
                     key = (plan.index, subscript.id)
@@ -205,6 +218,7 @@ def prepare(model):
         if resolved in rejected:continue
         model.native_module_data[resolved] = Global(resolved, index, kind, raw, statement, array, position is None)
     model.native_module_data_groups = _packed_groups(model, plans, row_accesses.values(), resizable)
+    model.native_module_data_unchecked = unchecked
     return model.native_module_data
 
 
@@ -323,7 +337,7 @@ def _packed_statement(emitter, group):
 
 
 def _check_binding(emitter, item, node):
-    if not item.late:return ''
+    if not item.late or id(node) in emitter.model.native_module_data_unchecked:return ''
     return emitter.at(f'class_data_bound_{item.index}()', node) + ';'
 
 
@@ -375,9 +389,20 @@ def runtime(model):
     if not data:return ''
     pieces = ['''#[inline(always)]
 fn class_data_offset(index:&NativeInt,length:usize)->Option<usize>{
-    if *index>=0{return usize::try_from(*index).ok().filter(|offset|*offset<length);}
-    let position=length as i128+*index as i128;
-    if position<0{None}else{Some(position as usize)}
+    if NativeInt::BITS<=usize::BITS {
+        // Vec's nonzero-size buffers cannot have more than isize::MAX items.
+        let offset=*index as usize;
+        if offset<length{return Some(offset);}
+    } else if (*index as u128)<(length as u128) {
+        return Some(*index as usize);
+    }
+    class_data_negative_offset(*index,length)
+}
+#[cold]
+#[inline(never)]
+fn class_data_negative_offset(index:NativeInt,length:usize)->Option<usize>{
+    if index>=0{return None;}
+    usize::try_from(length as i128+index as i128).ok()
 }
 fn class_data_take<T:Clone>(values:Rc<RefCell<Vec<T>>>)->Vec<T>{
     Rc::try_unwrap(values).map(|cell|cell.into_inner()).unwrap_or_else(|shared|shared.borrow().clone())
@@ -385,6 +410,8 @@ fn class_data_take<T:Clone>(values:Rc<RefCell<Vec<T>>>)->Vec<T>{
 struct ClassDataCell<T>(std::cell::UnsafeCell<T>);
 // SAFETY: generated programs never share module data across threads.
 unsafe impl<T> Sync for ClassDataCell<T>{}''']
+    if model.native_module_data_groups:
+        pieces.append(_PACKED_VIEW_RUNTIME)
     for item in sorted(data.values(), key=lambda item: item.index):
         packed = model.native_module_data_groups.get(item.index)
         if packed is not None and packed[1] == 0:
@@ -397,25 +424,71 @@ def _packed_runtime(group):
     first = group[0].index
     width = len(group)
     publish = ''.join(
-        f'*CLASS_DATA_{item.index}.0.get()=Vec::new();*CLASS_DATA_BOUND_{item.index}.0.get()=2;'
-        for item in group
+        f'*CLASS_DATA_{item.index}.0.get()=Vec::new();'
+        f'*CLASS_DATA_VIEW_{item.index}.0.get()=ClassPackedDataView'
+        f'{{base:base.wrapping_add({column}),len:count,stride:{width}}};'
+        f'*CLASS_DATA_BOUND_{item.index}.0.get()=true;'
+        for column,item in enumerate(group)
     )
     return (
         f'static CLASS_DATA_PACK_{first}:ClassDataCell<Vec<[NativeInt;{width}]>>='
         f'ClassDataCell(std::cell::UnsafeCell::new(Vec::new()));\n'
         f'fn class_data_pack_{first}(count:usize,initial:[NativeInt;{width}])->bool{{'
         'let mut data=Vec::new();if data.try_reserve_exact(count).is_err(){return false;}'
-        f'data.resize(count,initial);unsafe{{*CLASS_DATA_PACK_{first}.0.get()=data;{publish}}}true}}'
+        f'data.resize(count,initial);let base=data.as_mut_ptr().cast::<NativeInt>();'
+        f'unsafe{{*CLASS_DATA_PACK_{first}.0.get()=data;{publish}}}true}}'
+    )
+
+
+_PACKED_VIEW_RUNTIME = """#[derive(Clone,Copy)]
+struct ClassPackedDataView{base:*mut NativeInt,len:usize,stride:usize}
+impl ClassPackedDataView {
+    const EMPTY:Self=Self{base:std::ptr::null_mut(),len:0,stride:1};
+    #[inline(always)]
+    fn slot(self,index:&NativeInt)->Option<*mut NativeInt>{
+        let offset=class_data_offset(index,self.len)?;
+        // Packed and separate allocations cover every index of each fixed-length column.
+        Some(unsafe{self.base.add(offset*self.stride)})
+    }
+}"""
+
+
+def _packed_storage_runtime(model,item,group,column):
+    from .native_classes import _string
+
+    index=item.index
+    view=f'*CLASS_DATA_VIEW_{index}.0.get()'
+    storage=f'*CLASS_DATA_{index}.0.get()'
+    clear=(f'*CLASS_DATA_PACK_{group[0].index}.0.get()=Vec::new();'
+           if column==len(group)-1 else '')
+    message=_string(f"NameError: name '{model.display_name(item.name)}' is not defined")
+    return (
+        f'static CLASS_DATA_VIEW_{index}:ClassDataCell<ClassPackedDataView>='
+        f'ClassDataCell(std::cell::UnsafeCell::new(ClassPackedDataView::EMPTY));\n'
+        f'static CLASS_DATA_BOUND_{index}:ClassDataCell<bool>=ClassDataCell(std::cell::UnsafeCell::new(false));\n'
+        f'static CLASS_DATA_{index}:ClassDataCell<Vec<NativeInt>>=ClassDataCell(std::cell::UnsafeCell::new(Vec::new()));\n'
+        f'#[inline(always)]fn class_data_bound_{index}()->Result<(),String>{{'
+        f'if unsafe{{*CLASS_DATA_BOUND_{index}.0.get()}}{{Ok(())}}else{{Err({message}.to_owned())}}}}\n'
+        f'fn class_data_init_{index}(mut values:Vec<NativeInt>){{'
+        f'let current=ClassPackedDataView{{base:values.as_mut_ptr(),len:values.len(),stride:1}};'
+        f'unsafe{{{storage}=values;{view}=current;*CLASS_DATA_BOUND_{index}.0.get()=true;{clear}}}}}\n'
+        f'#[inline(always)]fn class_data_get_{index}(index:&NativeInt)->Result<NativeInt,String>{{'
+        f'unsafe{{({view}).slot(index).map(|slot|*slot)}}.ok_or_else(||"IndexError: list index out of range".to_owned())}}\n'
+        f'#[inline(always)]fn class_data_set_{index}(index:&NativeInt,value:NativeInt)->Result<(),String>{{'
+        f'unsafe{{({view}).slot(index).map(|slot|*slot=value)}}.ok_or_else(||"IndexError: list assignment index out of range".to_owned())}}\n'
+        f'#[inline(always)]fn class_data_len_{index}()->usize{{unsafe{{({view}).len}}}}'
     )
 
 
 def _storage_runtime(model, item, packed):
     from .native_classes import _string
 
+    if packed is not None:
+        return _packed_storage_runtime(model,item,*packed)
     k, raw = item.index, item.raw
     noun = 'array' if item.array is not None else 'list'
-    bound = initialize = get = put = length = ''
-    # Late bindings distinguish unbound, separate, and packed storage.
+    bound = initialize = ''
+    # Late bindings retain the Python distinction between unbound and empty.
     if item.late:
         message = _string(f"NameError: name '{model.display_name(item.name)}' is not defined")
         bound = (
@@ -423,34 +496,17 @@ def _storage_runtime(model, item, packed):
             f'#[inline(always)]fn class_data_bound_{k}()->Result<(),String>{{'
             f'if unsafe{{*CLASS_DATA_BOUND_{k}.0.get()!=0}}{{Ok(())}}else{{Err({message}.to_owned())}}}}\n')
         initialize = f';*CLASS_DATA_BOUND_{k}.0.get()=1'
-    if packed is not None:
-        group, column = packed
-        storage = f'*CLASS_DATA_PACK_{group[0].index}.0.get()'
-        if column == len(group) - 1:
-            initialize += f';{storage}=Vec::new()'
-        active = f'if unsafe{{*CLASS_DATA_BOUND_{k}.0.get()==2}}'
-        get = (
-            active + f'{{let data=unsafe{{&{storage}}};'
-            f'return match class_data_offset(index,data.len()){{Some(offset)=>Ok(data[offset][{column}]),'
-            'None=>Err("IndexError: list index out of range".to_owned())};}'
-        )
-        put = (
-            active + f'{{let data=unsafe{{&mut {storage}}};'
-            f'return match class_data_offset(index,data.len()){{Some(offset)=>{{data[offset][{column}]=value;Ok(())}},'
-            'None=>Err("IndexError: list assignment index out of range".to_owned())};}'
-        )
-        length = active + f'{{return unsafe{{({storage}).len()}};}}'
     # Each reference is confined to one helper call, with no user code or
     # other helper holding a reference to the storage during that call.
     return (
         bound + f'static CLASS_DATA_{k}:ClassDataCell<Vec<{raw}>>=ClassDataCell(std::cell::UnsafeCell::new(Vec::new()));\n'
         f'fn class_data_init_{k}(values:Vec<{raw}>){{unsafe{{*CLASS_DATA_{k}.0.get()=values{initialize}}}}}\n'
         f'#[inline(always)]fn class_data_get_{k}(index:&NativeInt)->Result<NativeInt,String>{{'
-        f'{get}let data=unsafe{{&*CLASS_DATA_{k}.0.get()}};'
+        f'let data=unsafe{{&*CLASS_DATA_{k}.0.get()}};'
         f'match class_data_offset(index,data.len()){{Some(offset)=>Ok(data[offset] as NativeInt),None=>Err("IndexError: {noun} index out of range".to_owned())}}}}\n'
         f'#[inline(always)]fn class_data_set_{k}(index:&NativeInt,value:{raw})->Result<(),String>{{'
-        f'{put}let data=unsafe{{&mut *CLASS_DATA_{k}.0.get()}};'
+        f'let data=unsafe{{&mut *CLASS_DATA_{k}.0.get()}};'
         f'match class_data_offset(index,data.len()){{Some(offset)=>{{data[offset]=value;Ok(())}},None=>Err("IndexError: {noun} assignment index out of range".to_owned())}}}}\n'
         f'#[inline(always)]fn class_data_push_{k}(value:{raw}){{unsafe{{(*CLASS_DATA_{k}.0.get()).push(value)}}}}\n'
-        f'#[inline(always)]fn class_data_len_{k}()->usize{{{length}unsafe{{(*CLASS_DATA_{k}.0.get()).len()}}}}'
+        f'#[inline(always)]fn class_data_len_{k}()->usize{{unsafe{{(*CLASS_DATA_{k}.0.get()).len()}}}}'
     )

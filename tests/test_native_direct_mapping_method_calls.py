@@ -19,6 +19,26 @@ class NativeDirectMappingMethodTests(unittest.TestCase):
         self.assertTrue(result.success, result.diagnostics)
         self.assertNotIn('Rc::new(NativeMappingMethod', result.rust_source)
 
+    def test_empty_defaults_can_be_deferred_without_skipping_source_calls(self):
+        source = """d = {}
+for key, item in [(1, 7), (1, 9), (2, 8)]:
+    d.setdefault(key, set()).add(item)
+alias = d[1]
+alias.add(11)
+print(sorted(d[1]), sorted(d[2]), list(d))
+"""
+        result = transpile(source, TranspileOptions(filename='direct.py', license='none', compact=False))
+        self.assertTrue(result.success, result.diagnostics)
+        self.assertIn('.set_default_with(', result.rust_source)
+        compare(self, source, '')
+        compare(self, """def eager():
+    print("called")
+    return [5]
+
+d = {1: [3]}
+print(d.setdefault(1, eager()), d.setdefault(2, eager()), d)
+""", '')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1414,8 +1414,15 @@ class _Generator:
         elif isinstance(operator, (ast.FloorDiv, ast.Mod)):
             code = f"({self.at(f'native_divmod({a}, {b})', node)}).{0 if isinstance(operator, ast.FloorDiv) else 1}"
         elif isinstance(operator, (ast.LShift, ast.RShift)):
-            function = "native_shl" if isinstance(operator, ast.LShift) else "native_shr"
-            code = self.at(f"{function}({a}, {b})", node)
+            operand = node.right if isinstance(node,ast.BinOp) else node.value if isinstance(node,ast.AugAssign) else None
+            count = right.constant
+            if self.bits in {64,128} and isinstance(operand,ast.Constant) and count is not None and 0 <= count < self.bits:
+                shift = int(count)
+                code = (f"({a}).wrapping_shl({shift})" if isinstance(operator,ast.LShift)
+                        else f"(({a}) >> {shift})")
+            else:
+                function = "native_shl" if isinstance(operator, ast.LShift) else "native_shr"
+                code = self.at(f"{function}({a}, {b})", node)
         elif isinstance(operator, ast.Pow):
             # A negative exponent changes the result to float. Only a proved
             # nonnegative exponent belongs to this scalar integer backend.

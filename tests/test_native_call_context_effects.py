@@ -11,7 +11,28 @@ from py2fastrust import transpile,TranspileOptions
 from py2fastrust import native_call_context_effects as effects
 from tests import test_native_module_linking as _modules
 
-PROJECTS={'builtin_iteration_unpack': {'main.py': 'class Marker:pass\n'
+PROJECTS={'linked_fixed_constant': {'helpers.py': 'MASK = (1 << 5) - 1\n'
+                                                  'def extract(value):return value & MASK\n',
+                                  'main.py': 'import helpers\nprint(helpers.extract(70))\n'},
+ 'exact_callable_field': {'helpers.py': 'def combine(left, right):return left + right\n',
+                          'main.py': 'from helpers import combine\n'
+                                     'class Box:\n'
+                                     ' def __init__(self, present):\n'
+                                     '  if present:self.op=combine\n'
+                                     ' def run(self):return self.op(argument(), 2)\n'
+                                     'def argument():\n'
+                                     ' print("argument")\n'
+                                     ' return 5\n'
+                                     'print(Box(True).run())\n'
+                                     'try:Box(False).run()\n'
+                                     'except AttributeError as error:print(error)\n'},
+ 'linked_reassigned_constant': {'helpers.py': 'MASK = (1 << 5) - 1\n'
+                                                'def extract(value):return value & MASK\n',
+                                'main.py': 'import helpers\n'
+                                           'print(helpers.extract(70))\n'
+                                           'helpers.MASK = 3\n'
+                                           'print(helpers.extract(70))\n'},
+ 'builtin_iteration_unpack': {'main.py': 'class Marker:pass\n'
                                          'def factory():\n'
                                          ' def combine(rows):\n'
                                          '  total=0\n'
@@ -271,6 +292,22 @@ class ContextEffectProofs(unittest.TestCase):
    self.assertTrue(any(not summary.incoming_module for _,summary in self.named(observed,'combine')))
    self.assertTrue(all(summary.incoming_module for _,summary in self.named(observed,'__add__')))
    self.assertNotEqual(result.rust_source,baseline.rust_source)
+ def test_fixed_module_scalar_is_sealed_against_foreign_assignments(self):
+  for name,needs_module in (('linked_fixed_constant',False),('linked_reassigned_constant',True)):
+   result,_,observed=self.compile_pair(name)
+   self.assertTrue(result.success,result.diagnostics)
+   summaries=self.named(observed,'extract')
+   self.assertTrue(summaries)
+   self.assertTrue(all(summary.incoming_module==needs_module for _,summary in summaries))
+ def test_exact_callable_field_uses_the_context_free_entry(self):
+  from py2fastrust import native_direct_callable_fields as fields
+  with patch.object(fields,'capture',wraps=fields.capture) as capture:
+   result,baseline,_=self.compile_pair('exact_callable_field')
+  self.assertTrue(result.success,result.diagnostics)
+  self.assertTrue(baseline.success,baseline.diagnostics)
+  self.assertIn('.as_ref().map(|_|()).ok_or_else',result.rust_source)
+  self.assertNotIn('.as_ref().map(|_|()).ok_or_else',baseline.rust_source)
+  self.assertTrue(capture.called)
  def test_globals_capture_defaults_and_inner_environment_retain_context(self):
   for name,function in [('foreign_global_argument_mutation','calculate'),('nonliteral_default_effects','calculate'),('captured_sibling_function','outer'),('nested_factory_body','outer')]:
    result,baseline,observed=self.compile_pair(name)
@@ -317,6 +354,11 @@ class ContextEffectProofs(unittest.TestCase):
 @unittest.skipUnless(shutil.which('rustc'),'rustc required')
 class ContextEffectExecution(unittest.TestCase):
  def exercise(self,name):_modules.NativeLinkedModuleTests.exercise(self,PROJECTS[name])
+ def test_exact_callable_field_checks_before_arguments(self):
+  self.exercise('exact_callable_field')
+ def test_fixed_module_scalar_and_reassignment_match_cpython(self):
+  for name in ('linked_fixed_constant','linked_reassigned_constant'):
+   self.exercise(name)
  def test_actual_foreign_numeric_and_global_argument_order(self):
   for name in ('foreign_method_operator_globals','foreign_global_argument_mutation'):
    with self.subTest(name=name):self.exercise(name)

@@ -1,5 +1,9 @@
 """Settled module containers used only in place keep Python results with direct storage."""
+from pathlib import Path
 import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from py2fastrust import transpile, TranspileOptions
@@ -106,6 +110,34 @@ try:
     data[-6] = 2
 except IndexError as error:
     print(error)
+''',
+    'direct_callers_after_init': '''class Marker:pass
+def read(i):
+    return data[i]
+def route(i):
+    if i > 0:
+        return route(i - 1)
+    return read(i)
+def run(n):
+    global data
+    data = [2] * n
+    return route(n)
+print(run(2), run(4))
+''',
+    'direct_caller_before_init': '''class Marker:pass
+def read(i):
+    return data[i]
+def run(n):
+    global data
+    if n == 0:
+        return read(0)
+    data = [2] * n
+    return read(0)
+try:
+    print(run(0))
+except NameError as error:
+    print(error)
+print(run(2))
 ''',
     'packed_columns': '''def init(n):
     global left, right, sums
@@ -250,12 +282,43 @@ class NativeModuleDataTests(unittest.TestCase):
                 self.assertIn('class_data_get_', result.rust_source)
                 self.assertIn('class_data_bound_', result.rust_source)
 
+    def test_direct_call_paths_check_only_when_initialization_can_be_skipped(self):
+        for name,needs_check in (('direct_callers_after_init',False),('direct_caller_before_init',True)):
+            source = CASES[name]
+            result = transpile(source, TranspileOptions(integer='i64',compact=False))
+            self.assertTrue(result.success,result.diagnostics)
+            self.assertIn('class_data_get_',result.rust_source)
+            pattern = r'(?<!fn )class_data_bound_\d+\(\)'
+            if needs_check:
+                self.assertRegex(result.rust_source,pattern)
+            else:
+                self.assertNotRegex(result.rust_source,pattern)
+            self.exercise(source,'')
+
     def test_equal_adjacent_repeats_use_packed_storage(self):
         for mode in ('i64', 'i128'):
             with self.subTest(mode=mode):
                 result = transpile(CASES['packed_columns'], TranspileOptions(integer=mode))
                 self.assertTrue(result.success, result.diagnostics)
                 self.assertIn('ClassDataCell<Vec<[NativeInt;3]>>', result.rust_source)
+
+    def test_packed_columns_keep_accesses_after_separate_allocation_retry(self):
+        source=CASES['packed_columns'].replace('in (4, -1, 2)', 'in (4, 2, 3, -1)')
+        result=transpile(source,TranspileOptions(integer='i64',compact=False))
+        self.assertTrue(result.success,result.diagnostics)
+        reserve='let mut data=Vec::new();if data.try_reserve_exact(count).is_err(){return false;}'
+        self.assertEqual(result.rust_source.count(reserve),1)
+        code=result.rust_source.replace(reserve,'if count==2{return false;}'+reserve)
+        expected=subprocess.run([sys.executable,'-c',source],capture_output=True,text=True,check=True,timeout=10)
+        with tempfile.TemporaryDirectory(prefix='pytors-packed-list-retry-') as directory:
+            rust=Path(directory)/'case.rs'
+            binary=Path(directory)/'case'
+            rust.write_text(code)
+            build=subprocess.run(['rustc','--edition=2021','-O',str(rust),'-o',str(binary)],
+                                 capture_output=True,text=True,timeout=120)
+            self.assertEqual(build.returncode,0,build.stderr)
+            actual=subprocess.run([binary],capture_output=True,text=True,check=True,timeout=10)
+            self.assertEqual((actual.stdout,actual.stderr),(expected.stdout,expected.stderr))
 
     def test_resizable_list_uses_separate_direct_storage(self):
         for mode in ('i64', 'i128'):

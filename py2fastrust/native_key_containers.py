@@ -47,9 +47,12 @@ impl<K,V,C:Eq+std::hash::Hash> NativeKeyDict<K,V,C> {
         self.index.insert(canonical,slot);Ok(())
     }
     fn set_default(&mut self,key:K,canonical:C,value:V)->Result<V,String> where V:Clone {
+        self.set_default_with(key,canonical,||value)
+    }
+    fn set_default_with(&mut self,key:K,canonical:C,create:impl FnOnce()->V)->Result<V,String> where V:Clone {
         if let Some(&index)=self.index.get(&canonical){return Ok(self.entries[index].1.clone());}
         self.index.try_reserve(1).map_err(|_|"MemoryError".to_string())?;
-        let slot=native_dict_insert(&mut self.entries,&mut self.index,(key,value))?;
+        let slot=native_dict_insert(&mut self.entries,&mut self.index,(key,create()))?;
         self.index.insert(canonical,slot);Ok(self.entries[slot].1.clone())
     }
     fn presize_literal(&mut self,count:usize)->Result<(),String>{let plan=native_dict_literal_plan(&self.entries,count)?;native_dict_apply_plan(&mut self.entries,&mut self.index,plan,0)}

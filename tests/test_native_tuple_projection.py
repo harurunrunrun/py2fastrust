@@ -234,6 +234,65 @@ class TupleProjectionExecution(unittest.TestCase):
  cases=CASES
  inputs=INPUTS
  check=iterator_tests.IteratorExecutionTests.check
+ def test_list_item_uses_a_short_borrow_for_tuple_fields(self):
+  from test_native_exception_handlers import compare
+  source='''class Marker:
+    pass
+
+rows = [tuple(map(int, input().split())), (2, 4)]
+for i in (-2, -1, 0, 1, 2):
+    try:
+        print(rows[i][0], rows[i][-1], rows[i][True])
+    except IndexError as error:
+        print(error)
+'''
+  result=transpile(source,TranspileOptions(integer='i64',license='none',compact=False))
+  self.assertTrue(result.success,result.diagnostics)
+  self.assertIn('class_slice_get(&class_temp_',result.rust_source)
+  for data in ('7 8 9\n','3\n','\n'):
+   with self.subTest(data=data):compare(self,source,data)
+ def test_unpacking_list_tuple_snapshots_both_values(self):
+  from test_native_exception_handlers import compare
+  source='''class Marker:
+    pass
+
+rows = [tuple(map(int, input().split())), (2, 4)]
+for i in (-2, -1, 0, 1, 2):
+    x, y = -9, -11
+    try:
+        x, y = rows[i]
+    except (ValueError, IndexError) as error:
+        print(error)
+    print(x, y)
+'''
+  result=transpile(source,TranspileOptions(integer='i64',license='none',compact=False))
+  self.assertTrue(result.success,result.diagnostics)
+  self.assertIn('class_slice_get(&class_temp_',result.rust_source)
+  for data in ('7 8 9\n','3 18\n','\n'):
+   with self.subTest(data=data):compare(self,source,data)
+ def test_pure_function_can_lease_a_global_scalar_row_list(self):
+  from test_native_exception_handlers import compare
+  source='''class Marker:
+    pass
+
+def read(i):
+    a, b = rows[i]
+    return a + b - rows[-1][0]
+
+try:
+    print(read(0))
+except NameError as error:
+    print(error)
+rows = [tuple(map(int, input().split())), (2, 4)]
+print(read(0), read(-1))
+rows[-1] = (6, 5)
+print(read(0), read(-1))
+'''
+  result=transpile(source,TranspileOptions(integer='i64',license='none',compact=False))
+  self.assertTrue(result.success,result.diagnostics)
+  self.assertIn('.as_ref().map(|owner|owner.borrow());',result.rust_source)
+  compare(self,source,'7 8\n')
+
  def test_index_failure_and_namedtuple_projection(self):
   from test_native_exception_handlers import compare
   for name,source in BOUNDARIES.items():

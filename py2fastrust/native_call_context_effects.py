@@ -58,6 +58,7 @@ class Registry:
     def prove(self,plan):
         from .native_classes import shape,InstanceType
         from .native_class_calls import synchronous
+        from .native_linked_scalar_constants import value as linked_constant
         from .native_types import ListType,TupleType,TupleSequenceType
         from .native_function_instances import instanced
         model=self.model
@@ -93,6 +94,8 @@ class Registry:
                 binding=self.bindings.get(ordinal)
                 if binding is None:raise Unproved('a name has no official binding owner')
                 lexical=model.lexical.field_for(node)
+                if isinstance(node.ctx,ast.Load) and self.kind(plan,node)=='int' and linked_constant(model,plan,node) is not None:
+                    continue
                 if binding.owner!=scope or binding.scope!=scope:
                     if (binding.scope!=scope or not isinstance(node.ctx,ast.Load)or lexical is None
                             or self.kind(plan,node)not in {'int','bool','int_bool','float','str','bytes','none'}):

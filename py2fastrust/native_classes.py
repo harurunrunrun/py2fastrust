@@ -2787,8 +2787,8 @@ class Emitter:
         from .native_list_access_regions import read as region_read
         optimized=region_read(self,node)
         if optimized is not None:return optimized
-        from .native_tuple_projection import read as tuple_projection
-        projected=tuple_projection(self,node)
+        from .native_tuple_projection import read as tuple_projection,read_list_item as list_tuple_projection
+        projected=tuple_projection(self,node) or list_tuple_projection(self,node)
         if projected is not None:return projected
         from .native_scalar_attribute_projection import read as scalar_attribute
         projected=scalar_attribute(self,node)
@@ -4338,6 +4338,9 @@ class Emitter:
             from .native_annotations import target_inputs
             return ''.join(self.expression(expression).code+';'for expression in target_inputs(node.target))
         if isinstance(node,ast.Assign):
+            from .native_tuple_projection import unpack_list_item as unpack_tuple_item
+            unpacked_tuple=unpack_tuple_item(self,node)
+            if unpacked_tuple is not None:return unpacked_tuple
             from .native_frame_references import alias_assignment
             if alias_assignment(self.model,self.plan,node):return ''
             from .native_integer_word_maps import emit_unpack_assignment
@@ -4609,7 +4612,10 @@ class Emitter:
             value=self.expression(self.plan.node.body)
             from .native_statement_lifetimes import unbraced_expression
             body="return Ok("+unbraced_expression(self.coerce(value,shape(self.plan.result),self.plan.node.body))+");"
-        else:body=self.statements(self.plan.node.body)
+        else:
+            from .native_tuple_projection import readonly_global_rows
+            row_leases=readonly_global_rows(self)
+            body=row_leases+self.statements(self.plan.node.body)
         parameters=[];initial=[]
         from .native_primitive_parameter_places import slot_required
         for i,name in enumerate(self.plan.runtime_parameters):
