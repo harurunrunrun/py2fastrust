@@ -46,6 +46,24 @@ def analyze(model,plan,node,arguments,keywords,environment,*,factory):
     return factory(record.kind)
 
 
+def direct_list(emitter,node):
+    """``for ... in enumerate(xs[, start])`` over a list needs no enumerate object.
+
+    The loop owns the only reference to the enumerate object, so counting
+    beside the ordinary list loop is equivalent: the list is read by position
+    exactly as its iterator would, and an int start needs no __index__ call."""
+    from .native_classes import domain
+    from .references import BuiltinIdentity
+    if (not isinstance(node,ast.Call)or not isinstance(node.func,ast.Name)or node.keywords
+            or not 1<=len(node.args)<=2 or any(isinstance(arg,ast.Starred)for arg in node.args)):
+        return False
+    if emitter.model.builtin_identity(emitter.plan,node.func,{})!=BuiltinIdentity('enumerate'):
+        return False
+    if len(node.args)==2 and emitter.kind(node.args[1])not in {'int','bool','int_bool'}:
+        return False
+    return domain(emitter.kind(node.args[0]))=='list'
+
+
 def index_value(emitter,node,value):
     from .native_classes import Expression,domain
     from .native_unions import project,union_kind

@@ -2754,6 +2754,9 @@ class Emitter:
         return result
 
     def expression(self, node):
+        from .native_row_field_families import read as row_family_read
+        row_family=row_family_read(self,node)
+        if row_family is not None:return row_family
         from .native_module_data import read as module_data_read
         module_data=module_data_read(self,node)
         if module_data is not None:return module_data
@@ -4013,6 +4016,9 @@ class Emitter:
 
     def special_reference(self, target):
         """A dedicated physical place for ``target``, else None."""
+        from .native_row_field_families import reference as row_family_reference
+        row_family=row_family_reference(self,target)
+        if row_family is not None:return row_family
         from .native_module_data import reference as module_data_reference
         module_data=module_data_reference(self,target)
         if module_data is not None:return module_data
@@ -4146,6 +4152,9 @@ class Emitter:
         if reference[0]=='owned_matrix':
             from .native_owned_matrix_places import load
             return load(self,reference,node,kind)
+        if reference[0]=='row_family_leaf':
+            from .native_row_field_families import load
+            return load(self,reference,node,kind)
         if reference[0]=='record_slot':
             from .native_record_places import load
             return load(self,reference,node,kind)
@@ -4237,6 +4246,9 @@ class Emitter:
         if reference[0]=='owned_matrix':
             from .native_owned_matrix_places import store
             return store(self,reference,value,node)
+        if reference[0]=='row_family_leaf':
+            from .native_row_field_families import store
+            return store(self,reference,value,node)
         if reference[0]=='record_slot':
             from .native_record_places import store
             return store(self,reference,value,node)
@@ -4302,6 +4314,9 @@ class Emitter:
         from .native_owned_matrix_places import statement as matrix_statement
         matrix=matrix_statement(self,node)
         if matrix is not None:return matrix
+        from .native_row_field_families import statement as row_family_statement
+        row_family=row_family_statement(self,node)
+        if row_family is not None:return row_family
         from .native_record_places import statement as record_statement
         record=record_statement(self,node)
         if record is not None:return record
@@ -4489,6 +4504,9 @@ class Emitter:
             return '{let _='+source.code+';'+self.statements(node.orelse)+'}'
         enumerated=(isinstance(iterable,ast.Call)and isinstance(iterable.func,ast.Name)
                     and iterable.func.id=="enumerate"and domain(self.kind(iterable))=="enumerate")
+        if not enumerated:
+            from .native_enumerate import direct_list
+            enumerated=direct_list(self,iterable)
         source_node=iterable.args[0]if enumerated else iterable
         from .native_owned_local_lists import iteration as owned_iteration,enumerate_source
         owned=owned_iteration(self,source_node)
@@ -4776,7 +4794,9 @@ def _class_layouts(model,emitter):
         from .native_owned_class_lists import selected as owned_field_selected,runtime as owned_field_runtime,physical_type as owned_field_type
         from .native_constant_field_projection import selected as constant_selected,read as constant_read
         from .native_initialized_owned_fields import selected as initialized_field,initial as initialized_default
-        members=",".join(f"field_{i}:"+((owned_field_type(model,owner,i,emitter)if owned_field_selected(model,owner,i)else emitter.rust_type(shape(value.cell)))if initialized_field(model,owner,i)else f"Option<{owned_field_type(model,owner,i,emitter)}>"if owned_field_selected(model,owner,i)else f"std::cell::Cell<{emitter.rust_type(shape(value.cell)if packed else MaybeType(shape(value.cell)))}>"if copied else emitter.rust_type(MaybeType(shape(value.cell))))for i,value in enumerate(fields)if not constant_selected(model,owner,i))
+        from .native_row_field_families import field_family,physical_type as family_type
+        row_families={i:family_type(emitter,field_family(model,owner,i))for i in range(len(fields))if field_family(model,owner,i)is not None}
+        members=",".join(f"field_{i}:"+(f"Option<{row_families[i]}>"if i in row_families else(owned_field_type(model,owner,i,emitter)if owned_field_selected(model,owner,i)else emitter.rust_type(shape(value.cell)))if initialized_field(model,owner,i)else f"Option<{owned_field_type(model,owner,i,emitter)}>"if owned_field_selected(model,owner,i)else f"std::cell::Cell<{emitter.rust_type(shape(value.cell)if packed else MaybeType(shape(value.cell)))}>"if copied else emitter.rust_type(MaybeType(shape(value.cell))))for i,value in enumerate(fields)if not constant_selected(model,owner,i))
         extra_member,extra_parameter,extra_initialize=model.class_runtime_context(owner)
         from .native_class_binding_contexts import borrowed_constructor
         if borrowed_constructor(model,owner)and extra_parameter=='class_definition:ClassClassRef':
@@ -4804,7 +4824,7 @@ def _class_layouts(model,emitter):
         gc_body=gc_layout(model,owner)
         if gc_body:result.append(gc_body)
         for i,value in enumerate(fields):
-            if owned_field_selected(model,owner,i):continue
+            if owned_field_selected(model,owner,i)or i in row_families:continue
             message=_string(f"AttributeError: '{owner.node.name}' object has no attribute '{value.name}'")
             argument=f'impl AsRef<ClassHandle_{owner.index}>'if unboxed else f'impl AsRef<ClassData_{owner.index}>'if stack_constructor else f'&ClassHandle_{owner.index}'
             receiver='value.as_ref()'if unboxed or stack_constructor else'value'
@@ -4975,6 +4995,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
         prepare_constructor_data(model)
         from .native_constant_field_projection import prepare as prepare_constant_projection
         prepare_constant_projection(model)
+        from .native_row_field_families import prepare as prepare_row_families
+        prepare_row_families(model)
         from .native_typed_continuations import prepare as prepare_continuations
         prepare_continuations(model)
         from .native_source_state import prepare as prepare_source_state
@@ -5242,6 +5264,9 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     if getattr(model,'owned_list_repetition',False):
         from .native_owned_local_lists import RUNTIME as owned_list_runtime
         pieces.append(owned_list_runtime)
+    if getattr(getattr(model,'row_field_families',None),'families',None):
+        from .native_row_field_families import runtime as row_family_runtime
+        pieces.append(row_family_runtime(model))
     from .native_class_calls import entry_result
     entry=("scope.control.borrow_mut().depth=1;let result=class_function_0(scope.clone());"if entry_result(model,model.module)
            else "let result=class_execute(scope.clone(),class_function_0(scope.clone()));")

@@ -8,6 +8,9 @@ def rust_type(emitter,name,kind):
     from .native_scalar_data_results import local_type
     projected=local_type(emitter,name)
     if projected is not None:return projected
+    from .native_row_field_families import local_family,physical_type as family_type
+    family=local_family(emitter,name)
+    if family is not None:return family_type(emitter,family)
     matrix=emitter.owned_matrices.get(name)
     if matrix is not None:
         from .native_owned_matrix_places import physical_type

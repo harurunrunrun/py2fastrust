@@ -45,6 +45,8 @@ class Proof:
         model=emitter.model;name=model.resolved_name(emitter.plan,node)
         if name in getattr(emitter,'owned_matrices',{}):return False
         if name in getattr(emitter,'owned_local_lists',{}):return False
+        from .native_row_field_families import local_family
+        if local_family(emitter,name)is not None:return False
         if name in getattr(emitter,'record_places',{}):return False
         field=model.lexical.field_for(node)
         if field is not None:
@@ -69,6 +71,8 @@ class Proof:
         model=emitter.model;name=model.resolved_name(emitter.plan,node)
         if name in getattr(emitter,'owned_matrices',{})or name in getattr(emitter,'owned_local_lists',{}):return False
         if name in getattr(emitter,'record_places',{}):return False
+        from .native_row_field_families import local_family
+        if local_family(emitter,name)is not None:return False
         if model.lexical.field_for(node)is not None or model.namespace.owns(emitter.plan,node):return False
         stored=model.namespace.local_kind(emitter.plan,name)
         if stored is not None and stored!=kind:return False

@@ -82,6 +82,9 @@ def _levels(emitter, node):
         current = current.value
     if not isinstance(current, ast.Name) or not isinstance(current.ctx, ast.Load):
         return None
+    from .native_row_field_families import local_family
+    if local_family(emitter, emitter.model.resolved_name(emitter.plan, current)) is not None:
+        return None
     levels.reverse()
     if type(_kind(emitter, current)) is not ListType:
         return None
