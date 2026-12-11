@@ -624,7 +624,11 @@ def runtime(source,model,emitter):
                 actual=model.callable_cells.reference_expression(BuiltinIdentity(model.callable_cells.spelling(name)))
                 fallback=emitter.coerce(actual,kind,model.module.node)
                 loaded=f"Ok(scope.globals.borrow().value_{index}.clone().unwrap_or_else(||{fallback}))"
-        else:loaded=f"scope.globals.borrow().value_{index}.clone().ok_or_else(||{error}.to_owned())"
+        else:
+            # Only the value clone runs while this read is live (no source
+            # code), so no mutable borrow can start; skip the count write.
+            loaded=(f'unsafe{{scope.globals.try_borrow_unguarded()}}.expect("already mutably borrowed")'
+                    f".value_{index}.clone().ok_or_else(||{error}.to_owned())")
         declaration+=(f"fn class_global_get_{index}(scope:&ClassScope)->Result<{emitter.rust_type(kind)},String>{{{loaded}}}\n")
     from .native_global_callable_payload import runtime as payload_runtime
     declaration+=payload_runtime(model)

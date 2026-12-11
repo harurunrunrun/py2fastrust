@@ -2787,6 +2787,9 @@ class Emitter:
         from .native_list_access_regions import read as region_read
         optimized=region_read(self,node)
         if optimized is not None:return optimized
+        from .native_borrowed_list_rows import read as borrowed_rows
+        optimized=borrowed_rows(self,node)
+        if optimized is not None:return optimized
         from .native_tuple_projection import read as tuple_projection,read_list_item as list_tuple_projection
         projected=tuple_projection(self,node) or list_tuple_projection(self,node)
         if projected is not None:return projected
@@ -3995,10 +3998,21 @@ class Emitter:
             else:
                 raise ClassUnsupported(target)
             return setup+"".join(pieces)
-        setup,reference = self.reference(target)
+        special=self.special_reference(target)
+        if special is None:
+            from .native_borrowed_list_rows import store as borrowed_row_store
+            stored=borrowed_row_store(self,target,value)
+            if stored is not None:return stored
+            special=self.generic_reference(target)
+        setup,reference = special
         return setup+self.store_reference(reference,value,target)
 
     def reference(self, target):
+        special=self.special_reference(target)
+        return special if special is not None else self.generic_reference(target)
+
+    def special_reference(self, target):
+        """A dedicated physical place for ``target``, else None."""
         from .native_module_data import reference as module_data_reference
         module_data=module_data_reference(self,target)
         if module_data is not None:return module_data
@@ -4038,6 +4052,9 @@ class Emitter:
         from .native_field_list_items import reference as field_item_reference
         field_item=field_item_reference(self,target)
         if field_item is not None:return field_item
+        return None
+
+    def generic_reference(self, target):
         if isinstance(target,ast.Name):
             return "",("name",target)
         if isinstance(target,ast.Attribute):
@@ -4798,6 +4815,10 @@ def _class_layouts(model,emitter):
                 getter='Ok('+packed_raw(receiver,i)+')'if packed else load(model,owner,receiver,i)+f'.ok_or_else(||{message}.to_owned())'
                 from .native_scalar_heap_constants import getter as constant_getter
                 getter=constant_getter(emitter,owner,i,getter)
+            if not(unboxed or owned_object or copied):
+                # A getter only clones the field, which runs no source code, so
+                # no mutable borrow can start; skip the shared-borrow count write.
+                getter=getter.replace(f'({receiver}).borrow()',f'unsafe{{({receiver}).try_borrow_unguarded()}}.expect("already mutably borrowed")')
             result.append(f"fn class_get_{owner.index}_{i}(value:{argument})->Result<{emitter.rust_type(shape(value.cell))},String>{{{getter}}}")
             if shape(value.cell)=='bytes':
                 from .native_bytes_field_views import getter as bytes_view
@@ -5267,6 +5288,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     result=apply_single_execution_metadata(result,model)
     from .native_scope_views import apply as apply_scope_views
     result=apply_scope_views(result,model)
+    from .native_scope_module_skips import apply as apply_scope_module_skips
+    result=apply_scope_module_skips(result,model)
     from .native_scope_common import apply as apply_scope_common
     result=apply_scope_common(result,model)
     if prune_output:

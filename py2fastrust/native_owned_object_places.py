@@ -14,7 +14,7 @@ class Unproved(Exception):
 
 class Registry:
     def __init__(self,model):
-        self.model=model;self.selected=set();self.reasons={};self.locals={};self.receivers={}
+        self.model=model;self.selected=set();self.reasons={};self.locals={};self.receivers={};self.listed=set()
         self.values=model.value_classes
         self.parents=self.values.parents
         if model.unit is None:
@@ -35,7 +35,12 @@ class Registry:
             from .native_copy_scalar_fields import selected
             if selected(model,owner):continue
             try:local,receivers=self.prove(owner)
-            except Unproved as error:self.reasons[owner.index]=str(error)
+            except Unproved as error:
+                try:receivers=self.prove_list(owner)
+                except Unproved as listed:
+                    self.reasons[owner.index]=str(error)+'; list owner: '+str(listed)
+                    continue
+                self.selected.add(owner.index);self.listed.add(owner.index);self.receivers.update(receivers)
             else:
                 self.selected.add(owner.index);self.locals.update(local);self.receivers.update(receivers)
 
@@ -56,11 +61,10 @@ class Registry:
         return method is not None and bool(targets)and all(
             index in self.plans and self.source(self.plans[index])is self.source(method)for index in targets)
 
-    def prove(self,owner):
-        from .native_classes import InstanceType,shape
-        from .native_module_linking import ClassReferenceType
-        from .native_class_calls import synchronous
-        model=self.model;kind=InstanceType(model.class_key(owner))
+    def plain(self,owner):
+        """Class construction, lookup and fields that an owned layout can keep."""
+        from .native_classes import shape
+        model=self.model
         if (owner.node.bases or getattr(owner,'subclassed',False)) or owner.node.keywords or owner.node.decorator_list or owner.node.type_params:
             raise Unproved('class construction/lookup is not plain')
         if any(name in owner.methods for name in ('__new__','__del__','__getattribute__','__getattr__','__setattr__','__delattr__')):
@@ -83,6 +87,13 @@ class Registry:
         for (number,_),info in getattr(model.owned_class_lists,'fields',{}).items():
             if number==owner.index and record_selected(model,info)is not None:
                 raise Unproved('record-field mutable receiver projection is not selected yet')
+
+    def prove(self,owner):
+        from .native_classes import InstanceType,shape
+        from .native_module_linking import ClassReferenceType
+        from .native_class_calls import synchronous
+        model=self.model;kind=InstanceType(model.class_key(owner))
+        self.plain(owner)
         local={};receivers={};constructors=0
         for plan in self.plans.values():
             if self.contains(shape(plan.result),owner):raise Unproved('an object escapes through a source return')
@@ -156,6 +167,135 @@ class Registry:
                        and self.values.constructor(plan,parent.value,owner)):
                     raise Unproved('an owner binding has a non-constructor producer')
         return local,receivers
+
+    def receiver_use(self,plan,node,owner):
+        """``self.field`` or a canonical ``self.method(...)`` on a receiver."""
+        from .native_classes import shape
+        model=self.model
+        parent=self.parents.get(id(node))
+        if not isinstance(parent,ast.Attribute)or parent.value is not node:
+            raise Unproved('whole-object alias, identity or escaping value use')
+        attribute=model.resolved_name(plan,parent)
+        if attribute in owner.methods:
+            call=self.parents.get(id(parent))
+            if not isinstance(call,ast.Call)or call.func is not parent or not self.canonical_method(plan,call,owner):
+                raise Unproved('a method reference escapes or needs dynamic binding')
+            if attribute=='__init__':raise Unproved('explicit initializer reentry')
+        elif attribute in owner.fields:
+            if isinstance(parent.ctx,ast.Load)and self.kind(plan,parent)!=shape(owner.fields[attribute].cell):
+                raise Unproved('point field type requires another physical projection')
+        else:raise Unproved('an instance protocol/unknown attribute is observed')
+
+    def prove_list(self,owner):
+        """Every instance lives in exactly one exact list slot for its whole life.
+
+        Instances are only created as the argument of ``rows.append(C(...))``
+        and only used as ``rows[i].method(...)`` (or through the receiver
+        inside methods). Lists holding them are only appended to, measured,
+        indexed for such calls, rebound or passed whole, so an element keeps
+        its slot and identity. Methods and everything they reach never touch
+        such a list, so the slot's mutable loan cannot overlap another one.
+        """
+        from .native_classes import InstanceType,shape
+        from .native_types import ListType
+        from .native_class_calls import synchronous
+        model=self.model;kind=InstanceType(model.class_key(owner));rows=ListType(kind)
+        self.plain(owner)
+        if any(self.contains(shape(field.cell),owner)for field in owner.fields.values()):
+            raise Unproved('an instance field holds instances of its own class')
+        receivers={};constructors=0
+        methods={method.index for method in owner.methods.values()}
+        for plan in self.plans.values():
+            result=shape(plan.result)
+            if self.contains(result,owner)and result!=rows:raise Unproved('an object escapes through a source return')
+            for name,cell in plan.arguments.items():
+                argument=shape(cell)
+                if not self.contains(argument,owner)or argument==rows:continue
+                if(plan.owner is not owner or not plan.runtime_parameters or name!=plan.runtime_parameters[0]
+                        or argument!=kind or not synchronous(model,plan)):
+                    raise Unproved('an object crosses a non-receiver parameter')
+                receivers[plan.index,name]=owner.index
+        for plan in self.plans.values():
+            for node in self.values.own_nodes(plan):
+                if not isinstance(node,ast.expr):continue
+                current=self.kind(plan,node)
+                if current is None or not self.contains(current,owner):continue
+                if current not in(kind,rows):raise Unproved('instances are nested in another container')
+                parent=self.parents.get(id(node))
+                if current==kind:
+                    if isinstance(node,ast.Name):
+                        if(plan.index,model.resolved_name(plan,node))not in receivers or not isinstance(node.ctx,ast.Load):
+                            raise Unproved('an instance is bound outside its list slot')
+                        self.receiver_use(plan,node,owner)
+                    elif isinstance(node,ast.Call)and self.values.constructor(plan,node,owner):
+                        call=parent
+                        if not(isinstance(call,ast.Call)and call.args==[node]and not call.keywords
+                               and isinstance(call.func,ast.Attribute)and call.func.attr=='append'
+                               and self.kind(plan,call.func.value)==rows
+                               and (plan.index,id(call))not in model.callable_cells.sites
+                               and not model.call_edges_by_site.get((plan.index,id(call)))):
+                            raise Unproved('construction does not append one fresh list element')
+                        constructors+=1
+                    elif isinstance(node,ast.Subscript)and isinstance(node.ctx,ast.Load)and not isinstance(node.slice,ast.Slice):
+                        call=self.parents.get(id(parent))
+                        if not(isinstance(parent,ast.Attribute)and parent.value is node
+                               and isinstance(call,ast.Call)and call.func is parent
+                               and model.resolved_name(plan,parent)in owner.methods
+                               and model.resolved_name(plan,parent)!='__init__'
+                               and self.canonical_method(plan,call,owner)):
+                            raise Unproved('a list element is used other than as a method receiver')
+                        if self.contains(self.kind(plan,node.slice),owner):
+                            raise Unproved('an element index observes instances')
+                    else:raise Unproved('an instance value has no list slot')
+                    continue
+                # A whole list keeps every element in place.
+                if isinstance(node,ast.List):
+                    if node.elts:raise Unproved('a list display holds instances')
+                    continue
+                if isinstance(node,ast.Name)and isinstance(node.ctx,ast.Store):
+                    if not isinstance(parent,(ast.Assign,ast.AnnAssign)):raise Unproved('a list binding has another producer')
+                    continue
+                if isinstance(node,ast.Attribute)and isinstance(node.ctx,ast.Store):
+                    if not isinstance(parent,(ast.Assign,ast.AnnAssign)):raise Unproved('a list field has another producer')
+                    continue
+                if not isinstance(node,(ast.Name,ast.Attribute))or not isinstance(node.ctx,ast.Load):
+                    raise Unproved('a list of instances is produced by an expression')
+                if isinstance(parent,(ast.Assign,ast.AnnAssign,ast.Return))and parent.value is node:continue
+                if isinstance(parent,ast.Subscript)and parent.value is node:continue
+                if isinstance(parent,ast.Attribute)and parent.value is node and parent.attr=='append':
+                    call=self.parents.get(id(parent))
+                    if(isinstance(call,ast.Call)and call.func is parent and len(call.args)==1
+                            and self.values.constructor(plan,call.args[0],owner)):continue
+                    raise Unproved('a list of instances is mutated other than by fresh appends')
+                if isinstance(parent,ast.Call)and node in parent.args and not parent.keywords:
+                    if 'len'in self.values.builtin(plan,parent)and len(parent.args)==1:continue
+                    targets=model.call_edges_by_site.get((plan.index,id(parent)),())
+                    site=model.callable_cells.sites.get((plan.index,id(parent)))
+                    if targets and all(index in self.plans for index in targets)and(
+                            site is None or not(site.builtins or site.members)):
+                        continue
+                raise Unproved('a list of instances can expose its elements')
+        if not constructors:raise Unproved('no fresh list element construction')
+        # No list of instances is reachable while a method holds its slot.
+        reached=set(methods);stack=list(methods)
+        while stack:
+            index=stack.pop()
+            for target in model.call_edges.get(index,()):
+                if target not in reached:reached.add(target);stack.append(target)
+        for index in reached:
+            plan=self.plans.get(index)
+            if plan is None:continue
+            if not synchronous(model,plan):raise Unproved('a method reaches a suspended frame')
+            for node in self.values.own_nodes(plan):
+                if isinstance(node,ast.expr)and self.kind(plan,node)==rows:
+                    raise Unproved('a method can reach a list of its own instances')
+                if isinstance(node,ast.Subscript)and self.kind(plan,node)==kind:
+                    raise Unproved('a method can reach a list of its own instances')
+                if isinstance(node,ast.Call)and (plan.index,id(node))in model.callable_cells.sites:
+                    site=model.callable_cells.sites[(plan.index,id(node))]
+                    if site.targets or site.members:
+                        raise Unproved('a method makes a dynamic call')
+        return receivers
 
 
 def prepare(model):model.owned_object_places=Registry(model)
@@ -292,8 +432,52 @@ def initialize(emitter,node):
     return '{let '+captured+'='+value.code+';'+root.check()+root.mutable()+'.field_'+str(info.index)+'='+wrap(emitter.model,info.owner,info.index,captured)+';}'
 
 
+def listed(model,owner):return owner.index in getattr(getattr(model,'owned_object_places',None),'listed',())
+
+
+def _slot_receiver(emitter,node,callee):
+    """``rows[i].method(...)``: the element is lent in place for the call.
+
+    The list and index are evaluated and checked first (as Python fetches the
+    receiver first); the loan is taken inside the call expression, after every
+    argument has been evaluated, and ends with the call. Lists of such
+    instances only grow, so the checked slot still holds that element.
+    """
+    from .native_classes import Expression,InstanceType
+    subscript=node.func.value
+    if not isinstance(subscript,ast.Subscript)or isinstance(subscript.slice,ast.Slice):return None
+    kind=emitter.kind(subscript)
+    if not isinstance(kind,InstanceType):return None
+    owner=emitter.model.classes.get(kind.name)
+    if owner is None or not listed(emitter.model,owner):return None
+    registry=emitter.model.owned_object_places
+    if not registry.canonical_method(emitter.plan,node,owner):return None
+    setup,rows=emitter.capture(emitter.expression(subscript.value))
+    more,index=emitter.capture(emitter.expression(subscript.slice))
+    offset=emitter.fresh()
+    read=f'unsafe{{{rows.code}.try_borrow_unguarded()}}.expect("already mutably borrowed")'
+    checked=emitter.at(f'class_index(&({emitter.number(index)}),{read}.len())',subscript)
+    setup+=more+f'let {offset}={checked};'
+    module=None
+    from .native_private_module_demands import module_unused
+    from .native_call_context_effects import incoming_module
+    if (getattr(emitter.model,'module_linker',None)is not None
+            and incoming_module(emitter.model,callee)
+            and not module_unused(emitter,node,callee)):
+        module=emitter.fresh()
+        setup+='let '+module+'={'+read+'['+offset+'].class_definition.module.clone()};'
+    # RefCell rejects the loan if any borrow of the list is outstanding; the
+    # proof keeps every list of these instances out of the method's reach, so
+    # the element place stays exclusive for the whole call.
+    lent=(f'(unsafe{{&mut (&mut *{{drop({rows.code}.try_borrow_mut().expect("already borrowed"));'
+          f'{rows.code}.as_ptr()}})[{offset}]}})')
+    return setup,Expression(lent,kind),module
+
+
 def call_receiver(emitter,node,callee):
     if not isinstance(node.func,ast.Attribute):return None
+    slot=_slot_receiver(emitter,node,callee)
+    if slot is not None:return slot
     root=place(emitter,node.func.value)
     if root is None:return None
     registry=emitter.model.owned_object_places

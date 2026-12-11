@@ -702,7 +702,7 @@ class LinkedEmitter(Emitter):
                 return Expression("{"+before+code+"}",wanted)
         return super().expression(node)
 
-    def reference(self,target):
+    def special_reference(self,target):
         from .native_function_defaults import write_reference
         default=write_reference(self,target)
         if default is not None:return default
@@ -718,7 +718,7 @@ class LinkedEmitter(Emitter):
             if self.model.module_linker.module_receiver_kinds(kind,target.attr):
                 setup,owner=self.capture(self.expression(target.value))
                 return setup,('module',owner,target.attr)
-        return super().reference(target)
+        return super().special_reference(target)
 
     def load_reference(self,reference,node,kind=None):
         if reference[0]=='field':

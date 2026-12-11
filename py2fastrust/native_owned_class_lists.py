@@ -116,6 +116,14 @@ class Registry:
                     kinds=[base.argument_kind(plan,value)for value in values]
                     if isinstance(node.func,ast.Attribute):kinds.append(self.kind(plan,node.func.value))
                     observed=any(base.contains(kind,owner)for kind in kinds)
+                    # Appending the owner to an exact builtin list only stores
+                    # its handle and runs no source code; the embedded field
+                    # stays inside that identity-preserving owner.
+                    if (observed and isinstance(node.func,ast.Attribute)and node.func.attr=='append'
+                            and len(node.args)==1 and not node.keywords
+                            and type(self.kind(plan,node.func.value))is ListType
+                            and not names):
+                        observed=False
                     if observed:
                         callee=self.kind(plan,node.func)
                         if getattr(callee,'members',()):raise Unproved('the owner reaches an opaque module protocol')

@@ -148,7 +148,9 @@ fn class_slice_get_mut<'a,T>(values:&'a mut[T],index:&NativeInt)->Result<&'a mut
 }
 #[inline(always)]
 fn class_list_get<T:Clone>(values:&ClassList<T>,index:&NativeInt)->Result<T,String> {
-    let values=values.borrow();
+    // Only the element clone runs while this read is live; it runs no source
+    // code, so no mutable borrow can start. Skip the shared-borrow count write.
+    let values=unsafe{values.try_borrow_unguarded()}.expect("already mutably borrowed");
     if let Some(value)=class_fast_offset(index).and_then(|offset|values.get(offset)){return Ok(value.clone());}
     class_slice_get(&values,index).cloned()
 }
