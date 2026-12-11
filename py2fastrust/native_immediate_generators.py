@@ -147,8 +147,22 @@ class Generators:
         if retained is not None and(emitter.plan.index,id(node))in retained.sites:return retained.construct(emitter,node)
         record=self.sites[(emitter.plan.index,id(node))]
         setup,first=emitter.capture(emitter.expression(node.generators[0].iter))
+        if self.direct_next_range(record):
+            return Expression('{'+setup+first.code+'}',record.kind)
         outer=self.model.iterators.construct(emitter,node,first,kind=record.outer)
         return Expression('{'+setup+outer.code+'}',record.kind)
+
+    def direct_next_range(self,record):
+        from .native_classes import shape
+        parent=self.parents.get(id(record.node))
+        if (self.model.integer!='bigint' or len(record.node.generators)!=1
+                or shape(record.outer.record.source)!='range'
+                or record.outer.record.operation!='source'
+                or not isinstance(parent,ast.Call) or parent.keywords
+                or len(parent.args)!=2 or parent.args[0] is not record.node
+                or isinstance(parent.args[1],ast.Starred)):
+            return False
+        return self.model.builtin_identity(record.plan,parent.func,{})==BuiltinIdentity('next')
 
     @contextmanager
     def context(self,emitter,scope,binding_scope):
@@ -246,10 +260,18 @@ class Generators:
                     ending=(e.coerce(arguments[1],kind,node)if len(arguments)==2 else stop_iteration(e,node,kind))+'}'
                 else:ending=str(name=='all').lower()+'}'
             return f'{stage}=false;'+ending
+        direct_range=self.direct_next_range(record)
         with self.context(emitter,'<genexpr>',generator_binding):
-            pulled=self.model.iterators.pull(emitter,record.node.generators[0].iter,Expression(value.code,record.outer))
+            source=Expression(value.code,record.outer)
+            setup=''
+            if direct_range:
+                before=self.model.iterators.construct(emitter,record.node,Expression(value.code,'range'),kind=record.outer)
+                setup,source=emitter.capture(before)
+            pulled=self.model.iterators.pull(emitter,record.node.generators[0].iter,source)
             first=_Iterator('',pulled.kind,pulled.code)
             body=emit(emitter,record.node,collector=Collector(initialize,append,finish),first=first,wanted=wanted).code
+            if direct_range:
+                body=self.next_range(emitter,node,record,value,arguments[1],wanted,stage,setup+body)
         result=emitter.fresh();guard=emitter.fresh()
         invoke=('(||{Ok::<'+emitter.rust_type(wanted)+',NativeError>('+body+')})()'if entry_result(self.model,emitter.plan)
                 else '(async{Ok::<'+emitter.rust_type(wanted)+',NativeError>('+body+')}).await')
@@ -264,6 +286,35 @@ class Generators:
             from .native_exception_values import is_stop
             catch=catch.replace('error.message=="StopIteration"||error.message.starts_with("StopIteration:")',is_stop(emitter,'error'))
         return Expression('{'+f'let {guard}=class_generator_enter(&class_scope,{node.lineno},{caller_location})?;let mut {stage}=true;let {result}={catch};{result}'+'}',wanted)
+
+    def next_range(self,emitter,node,record,value,default,wanted,stage,ordinary):
+        from .native_classes import Expression,shape
+        from .native_retained_generators import bit_selection
+
+        source=value.code
+        absent=emitter.coerce(default,wanted,node)
+        clause,=record.node.generators
+        selected=bit_selection(emitter,clause,record.node.elt) if shape(record.element)=='int' else None
+        scan=''
+        if selected is not None:
+            owner,shift=map(emitter.expression,selected)
+            present=emitter.coerce(Expression('class_from_usize(index)','int'),wanted,node)
+            self.model.immediate_bit_scan=True
+            scan=(
+                'else if let Ok(Some(result))=(||->ClassResult<Option<_>>{'
+                f'if {source}.step.to_usize()!=Some(1){{return Ok(None);}}'
+                f'let (Some(start),Some(stop))=({source}.start.to_usize(),{source}.stop.to_usize())'
+                'else{return Ok(None);};'
+                f'let values={owner.code};let bit={shift.code};'
+                'let Ok(values)=values.try_borrow()else{return Ok(None);};'
+                'Ok(class_scan_bit_span(&values,start,stop,&bit).map(|item|item.map(|offset|start+offset)))'
+                '})(){'+stage+'=false;match result{Some(index)=>'
+                +present+',None=>'+absent+'}}'
+            )
+        return (
+            f'{{if {source}.step.to_usize()==Some(1)&&{source}.start>={source}.stop'
+            f'{{{stage}=false;{absent}}}{scan}else{{{ordinary}}}}}'
+        )
 
     def runtime(self,source):
         if not any(record.consumed for record in self.records):return source

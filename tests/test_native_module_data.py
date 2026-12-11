@@ -168,6 +168,33 @@ init(4)
 data[0] += change_value()
 print(data[0])
 ''',
+    'late_append': '''def init(n):
+    global data, other
+    data = [1] * n
+    other = [2] * n
+def put(i):
+    data.append(other[i])
+def read(i):
+    return data[i] + other[i]
+try:
+    put(10)
+except NameError as error:
+    print(error)
+for n in (2, 4):
+    init(n)
+    put(-1)
+    print(len(data), len(other), data[-1], read(-1))
+''',
+    'effectful_append_keeps_selected_list': '''def init(n):
+    global data
+    data = [n]
+def change_value():
+    init(9)
+    return 8
+init(4)
+data.append(change_value())
+print(len(data), data[0])
+''',
     'function_initialized_alias': '''def init(n):
     global data
     data = [n]
@@ -230,6 +257,15 @@ class NativeModuleDataTests(unittest.TestCase):
                 self.assertTrue(result.success, result.diagnostics)
                 self.assertIn('ClassDataCell<Vec<[NativeInt;3]>>', result.rust_source)
 
+    def test_resizable_list_uses_separate_direct_storage(self):
+        for mode in ('i64', 'i128'):
+            with self.subTest(mode=mode):
+                result = transpile(CASES['late_append'], TranspileOptions(integer=mode))
+                self.assertTrue(result.success, result.diagnostics)
+                self.assertIn('class_data_push_', result.rust_source)
+                self.assertIn('class_data_bound_', result.rust_source)
+                self.assertNotIn('class_data_pack_', result.rust_source)
+
     def test_unrelated_lists_keep_separate_storage(self):
         for name in ('different_sizes', 'unrelated_columns'):
             with self.subTest(name=name):
@@ -240,7 +276,7 @@ class NativeModuleDataTests(unittest.TestCase):
 
     def test_effectful_access_and_alias_keep_shared_handles(self):
         for name in ('effectful_index_keeps_selected_list', 'effectful_update_keeps_selected_list',
-                     'function_initialized_alias'):
+                     'effectful_append_keeps_selected_list', 'function_initialized_alias'):
             with self.subTest(name=name):
                 result = transpile(CASES[name], TranspileOptions(integer='i64'))
                 self.assertTrue(result.success, result.diagnostics)

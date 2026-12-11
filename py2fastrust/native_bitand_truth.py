@@ -15,6 +15,10 @@ def emit_class(emitter, node):
     if emitter.model.integer != 'bigint':return None
     if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitAnd)):return None
     if any(domain(emitter.kind(part)) != 'int' for part in (node.left, node.right, node)):return None
+    from .native_integer_windows import frame
+    window = frame(emitter, node)
+    if window is not None:
+        return Expression(f'!({window.code}).is_zero()', 'bool')
     setup, first, second = _operands(emitter, node)
     return Expression('{' + setup + first + '.bitand_truth(&' + second + ')}', 'bool')
 

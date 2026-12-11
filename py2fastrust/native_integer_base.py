@@ -1,4 +1,5 @@
 """Explicit-base integer conversions over original captured call arguments."""
+import ast
 from .native_types import alternatives
 from .references import BuiltinIdentity
 
@@ -78,16 +79,76 @@ def emit(emitter,node,arguments,keywords,wanted):
     return Expression('{'+prefix+result+'}',wanted)
 
 
+def borrowed_reversed_binary(emitter, node, fallback):
+    """Parse an immediate reverse view over a borrowed input line."""
+    model = emitter.model
+    if (model.integer != 'bigint' or model.string_mode != 'ascii' or fallback.kind != 'int'
+            or len(node.args) != 2 or node.keywords
+            or model.builtin_identity(emitter.plan, node.func, {}) != BuiltinIdentity('int')):
+        return fallback
+    text, base = node.args
+    if not isinstance(base, ast.Constant) or type(base.value) is not int or base.value != 2:
+        return fallback
+    default_zero = False
+    if (isinstance(text, ast.BoolOp) and isinstance(text.op, ast.Or) and len(text.values) == 2
+            and isinstance(text.values[1], ast.Constant) and text.values[1].value == '0'):
+        text = text.values[0]
+        default_zero = True
+    if not isinstance(text, ast.Subscript) or not isinstance(text.slice, ast.Slice):
+        return fallback
+    window = text.slice
+    step = window.step
+    if (window.lower is not None or window.upper is not None
+            or not isinstance(step, ast.UnaryOp) or not isinstance(step.op, ast.USub)
+            or not isinstance(step.operand, ast.Constant) or type(step.operand.value) is not int
+            or step.operand.value != 1):
+        return fallback
+    stripped = text.value
+    if (not isinstance(stripped, ast.Call) or stripped.args or stripped.keywords
+            or not isinstance(stripped.func, ast.Attribute) or stripped.func.attr != 'strip'):
+        return fallback
+    read = stripped.func.value
+    if (not isinstance(read, ast.Call) or read.args or read.keywords
+            or model.builtin_identity(emitter.plan, read.func, {}) != BuiltinIdentity('input')):
+        return fallback
+    from .native_classes import Expression
+    model.borrowed_reversed_binary = True
+    code = emitter.at(f'class_try_reversed_binary_line(&class_scope,{str(default_zero).lower()})', read)
+    return Expression(f'if let Some(value)={code}{{value}}else{{{fallback.code}}}', fallback.kind)
+
+
 def runtime(model):
     if not getattr(model,'explicit_radix_used',False):return ''
     if model.integer=='bigint':
         text=('Int::parse(value,base)'if model.string_mode=='unicode'else'Int::parse_ascii(value.as_bytes(),base)')
+        helper = BINARY_LINE if getattr(model, 'borrowed_reversed_binary', False) else ''
         return ('fn native_radix_parse_text(value:&str,base:u32)->Result<NativeInt,String>{'+text+'}\n'
-                'fn native_radix_parse_bytes(value:&[u8],base:u32)->Result<NativeInt,String>{Int::parse_ascii(value,base)}\n')
+                'fn native_radix_parse_bytes(value:&[u8],base:u32)->Result<NativeInt,String>{Int::parse_ascii(value,base)}\n'
+                + helper)
     text=(r'''native_fixed_parse_radix(value.trim_matches(native_fixed_text_space).chars(),base,|character|
         native_fixed_decimal_digit(character as u32).map(|digit|digit as u32).or_else(||character.to_digit(36)))'''
           if model.string_mode=='unicode'else'native_radix_parse_bytes(value.as_bytes(),base)')
     return FIXED+'\nfn native_radix_parse_text(value:&str,base:u32)->Result<NativeInt,String>{'+text+'}\n'
+
+
+BINARY_LINE = r'''
+fn class_try_reversed_binary_line(scope:&ClassScope,default_zero:bool)->Result<Option<NativeInt>,String> {
+    let mut io=scope.io.borrow_mut();
+    if !io.output.is_empty(){native_flush_output(&mut io.output)?;}
+    let input=&mut io.input;
+    if input.position==input.decoded.len() && !input.fill_text().map_err(StandardInputError::native_message)? {
+        return Err("EOFError: EOF when reading a line".into());
+    }
+    let available=&input.decoded[input.position..];
+    let Some(end)=available.find('\n') else {return Ok(None);};
+    let text=available[..end].trim_matches(native_text_whitespace);
+    let value=if default_zero && text.is_empty(){Some(Int::from_i128(0))}
+              else if text.is_empty(){None}
+              else{Int::parse_reversed_plain_binary(text.as_bytes())};
+    if value.is_some(){input.position+=end+1;}
+    Ok(value)
+}
+'''
 
 
 FIXED=r'''

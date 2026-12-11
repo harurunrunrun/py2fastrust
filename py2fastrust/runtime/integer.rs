@@ -183,6 +183,11 @@ impl Int {
         if base == 10 {
             return self.to_string().trim_start_matches('-').to_string();
         }
+        if base == 2 {
+            if let IntRepr::Big { digits, .. } = &self.0 {
+                return Self::binary_words(digits);
+            }
+        }
         let step = match base {
             2 => 1,
             8 => 3,
@@ -212,6 +217,38 @@ impl Int {
             output.push(alphabet[digit as usize] as char);
         }
         output
+    }
+
+    fn binary_words(digits: &[u32]) -> String {
+        const BYTES: [[u8; 8]; 256] = {
+            let mut result = [[b'0'; 8]; 256];
+            let mut value = 0;
+            while value < result.len() {
+                let mut bit = 0;
+                while bit < 8 {
+                    result[value][7 - bit] += ((value >> bit) & 1) as u8;
+                    bit += 1;
+                }
+                value += 1;
+            }
+            result
+        };
+        let (&top, lower) = digits.split_last().expect("nonzero integer");
+        let skipped = top.leading_zeros() as usize;
+        let mut ascii = Vec::with_capacity(digits.len() * 32 - skipped);
+        let leading = top.to_be_bytes();
+        let first = skipped / 8;
+        ascii.extend_from_slice(&BYTES[leading[first] as usize][skipped % 8..]);
+        for &byte in &leading[first + 1..] {
+            ascii.extend_from_slice(&BYTES[byte as usize]);
+        }
+        for word in lower.iter().rev() {
+            for byte in word.to_be_bytes() {
+                ascii.extend_from_slice(&BYTES[byte as usize]);
+            }
+        }
+        // SAFETY: Every byte is selected from BYTES, which contains only ASCII digits.
+        unsafe { String::from_utf8_unchecked(ascii) }
     }
 
     fn radix(&self, base: u32, upper: bool) -> String {
@@ -1764,6 +1801,65 @@ impl Int {
             .exact_add(&Self::exact_small(-1))
             .normalized()
     }
+    #[inline(always)]
+    fn bit_in_limb(&self, limb: usize, mask: u32) -> bool {
+        match &self.0 {
+            IntRepr::Small(value) if limb < 4 => ((*value >> (limb * 32)) as u32) & mask != 0,
+            IntRepr::Small(value) => *value < 0,
+            IntRepr::Big { negative, digits } => {
+                let Some(&word) = digits.get(limb) else { return *negative; };
+                let word = if *negative {
+                    let borrow = digits[..limb].iter().all(|digit| *digit == 0);
+                    !word.wrapping_sub(u32::from(borrow))
+                } else {
+                    word
+                };
+                word & mask != 0
+            }
+        }
+    }
+    #[inline]
+    fn or_shifted_bit(&mut self, bit: bool, position: &Self) -> Result<(), String> {
+        if position.is_negative() {
+            return Err("ValueError: negative shift count".into());
+        }
+        if !bit { return Ok(()); }
+        let position = position.to_usize()
+            .filter(|index| index.checked_add(32).is_some())
+            .ok_or_else(|| "OverflowError: too many digits in integer".to_string())?;
+        if self.is_negative() {
+            let mask = Self::from_i128(1).shl(&Self::from_i128(position as i128))?;
+            self.bitop_assign(&mask, 1);
+            return Ok(());
+        }
+        let index = position / 32;
+        let mask = 1_u32 << (position % 32);
+        if let IntRepr::Small(value) = &mut self.0 {
+            if position < 127 {
+                *value |= 1_i128 << position;
+                return Ok(());
+            }
+            let value = *value as u128;
+            let mut words = Vec::new();
+            words.try_reserve_exact(index + 1).map_err(|_| "MemoryError: integer is too large".to_string())?;
+            words.extend((0..4).map(|limb| (value >> (limb * 32)) as u32));
+            words.resize(index + 1, 0);
+            words[index] |= mask;
+            *self = Self::exact_parts(false, words);
+        } else if let IntRepr::Big { digits, .. } = &mut self.0 {
+            if digits.get(index).is_some_and(|word| word & mask != 0) {
+                return Ok(());
+            }
+            let words = std::rc::Rc::make_mut(digits);
+            if index >= words.len() {
+                let extra = index + 1 - words.len();
+                words.try_reserve(extra).map_err(|_| "MemoryError: integer is too large".to_string())?;
+                words.resize(index + 1, 0);
+            }
+            words[index] |= mask;
+        }
+        Ok(())
+    }
     fn shr_mask(&self, shift: &Self, mask: u128) -> Result<Self, String> {
         if shift.is_negative() {
             return Err("ValueError: negative shift count".into());
@@ -1773,6 +1869,9 @@ impl Int {
             let start = bits / 32;
             if start >= digits.len() { return Ok(Self::from_i128(0)); }
             let within = bits % 32;
+            if mask == 1 {
+                return Ok(Self::from_i128(((digits[start] >> within) & 1) as i128));
+            }
             let mut low = 0u128;
             for limb in 0..4 {
                 let index = start + limb;
@@ -1991,8 +2090,52 @@ impl Int {
         let mut last = text.len();
         while first < last && space(text[first]) { first += 1; }
         while last > first && space(text[last - 1]) { last -= 1; }
-        Self::parse_digits(text[first..last].iter().map(|&byte| byte as char), base,
+        let digits = &text[first..last];
+        if base == 2 && !digits.is_empty() {
+            if let Some(value) = Self::parse_plain_binary(digits) { return Ok(value); }
+        }
+        Self::parse_digits(digits.iter().map(|&byte| byte as char), base,
                            |character| character.to_digit(36))
+    }
+    fn parse_plain_binary(digits: &[u8]) -> Option<Self> {
+        if INT_BITS != 0 || digits.len() < 128 {
+            let mut value = 0u128;
+            for &byte in digits {
+                if byte & !1 != b'0' { return None; }
+                value = (value << 1) | (byte & 1) as u128;
+            }
+            return Some(Self::from_i128(value as i128));
+        }
+        let mut magnitude = Vec::with_capacity(digits.len().div_ceil(32));
+        for chunk in digits.rchunks(32) {
+            let mut limb = 0u32;
+            for &byte in chunk {
+                if byte & !1 != b'0' { return None; }
+                limb = (limb << 1) | (byte & 1) as u32;
+            }
+            magnitude.push(limb);
+        }
+        Some(Self::parts(false, magnitude))
+    }
+    fn parse_reversed_plain_binary(digits: &[u8]) -> Option<Self> {
+        if digits.len() < 128 {
+            let mut value = 0u128;
+            for (bit, &byte) in digits.iter().enumerate() {
+                if byte & !1 != b'0' { return None; }
+                value |= ((byte & 1) as u128) << bit;
+            }
+            return Some(Self::from_i128(value as i128));
+        }
+        let mut magnitude = Vec::with_capacity(digits.len().div_ceil(32));
+        for chunk in digits.chunks(32) {
+            let mut limb = 0u32;
+            for (bit, &byte) in chunk.iter().enumerate() {
+                if byte & !1 != b'0' { return None; }
+                limb |= ((byte & 1) as u32) << bit;
+            }
+            magnitude.push(limb);
+        }
+        Some(Self::parts(false, magnitude))
     }
     fn parse_digits<I, D>(characters: I, mut base: u32, digit: D) -> Result<Self, String>
     where I: Iterator<Item = char>, D: Fn(char) -> Option<u32> {

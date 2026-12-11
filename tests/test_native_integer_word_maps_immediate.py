@@ -116,10 +116,44 @@ CASES.update({'captured_list_alias': 'collect=list\n'
                                        'collect(map(int,source().split()))\n'
                                        'print(Box().run())\n'})
 
+CASES.update({
+    'integer_comprehension': '''class Box:
+    def run(self, text):
+        return [int(word) for word in text.rsplit(b",")]
+print(Box().run(b"2,-7,1_000"))
+''',
+    'integer_comprehension_error': '''class Box:
+    def run(self, text):
+        return [
+            int(word)
+            for word in text.split()
+        ]
+print(Box().run(b"2 invalid"))
+''',
+    'filtered_integer_comprehension': '''class Box:
+    def run(self, text):
+        return [int(word) for word in text.split() if word != b"skip"]
+print(Box().run(b"2 skip 4"))
+''',
+})
+
 @unittest.skipUnless(shutil.which("rustc"),"rustc required")
 class ImmediateIntegerWords(unittest.TestCase):
     cases=CASES
     check=iterator_tests.IteratorExecutionTests.check
+
+    def test_integer_comprehension(self):
+        from py2fastrust import TranspileOptions, transpile
+        result=transpile(self.cases['integer_comprehension'],TranspileOptions(license='none',compact=False))
+        self.assertTrue(result.success,result.diagnostics)
+        self.assertIn('cannot allocate integers',result.rust_source)
+        self.check('integer_comprehension')
+
+    def test_integer_comprehension_error(self):
+        self.check('integer_comprehension_error')
+
+    def test_filtered_integer_comprehension(self):
+        self.check('filtered_integer_comprehension')
 
     def test_frame_list_text(self):
         self.check('frame_list_text')

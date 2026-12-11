@@ -55,12 +55,49 @@ class BorrowedBytesIndex(unittest.TestCase):
         self.compare('3\n0110100\n1\n1001110011\n', 'bigint')
         self.compare('3\n0110100\n1\n10\n', 'bigint')
 
-    def compare(self, data, integer='i64', program=PROGRAM):
-        result = transpile(program, TranspileOptions(license='none', arithmetic='python', integer=integer))
+    def test_borrowed_bytes_and_text_arguments(self):
+        program = """class Marker:
+    pass
+
+def lookup(text, raw, offset):
+    print(len(text), len(raw))
+    print(text[offset], raw[offset + 1], text[-1], raw[-2])
+
+offset = int(input())
+lookup("abcde", b"vwxyz", offset)
+"""
+        self.compare('1\n', program=program, parameter=True)
+        self.compare('4\n', program=program, parameter=True)
+        self.compare('1\n', program=program.replace('"abcde"', '"aé🙂𐀀e"'),
+                     parameter=True, string_mode='unicode')
+
+    def test_integer_conversion_of_a_borrowed_bytes_slice(self):
+        program = """class Marker:
+    pass
+
+def parse(text, start, stop):
+    return int(text[start:stop:1])
+
+first, last = map(int, input().split())
+print(parse(b"  -1234  ", first, last))
+"""
+        for data in ('1 7\n','-7 99\n','100 100\n','4 3\n'):
+            self.compare(data, program=program, decimal_slice=True)
+
+    def compare(self, data, integer='i64', program=PROGRAM, parameter=False, string_mode='ascii',
+                decimal_slice=False):
+        result = transpile(program, TranspileOptions(license='none', arithmetic='python', integer=integer,
+                                                     string_mode=string_mode))
         self.assertTrue(result.success, result.diagnostics)
         if program is PROGRAM:
             self.assertNotIn('ClassScope', result.rust_source)
             self.assertRegex(result.rust_source, r'=&native_var_[0-9]+;')
+        elif parameter:
+            self.assertRegex(result.rust_source, r':&Vec<u8>=&\(class_argument_\d+\)')
+            self.assertRegex(result.rust_source, r':&(?:String|NativeText)=&\(class_argument_\d+\)')
+            self.assertRegex(result.rust_source, r'\(&\(class_argument_\d+\)\)\.len\(\)')
+        elif decimal_slice:
+            self.assertRegex(result.rust_source, r'class_parse_bytes\(&class_temp_\d+\[')
         else:
             self.assertIn(':&Vec<u8>=native_at(', result.rust_source)
         expected = subprocess.run([sys.executable, '-c', program], input=data, capture_output=True, text=True, timeout=60)

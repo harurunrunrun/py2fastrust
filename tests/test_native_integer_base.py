@@ -24,6 +24,10 @@ CASES = {'all_radices': 'for base in range(2,37):\n print(int("10",base),int("-1
                     ' return value\n'
                     'int(mark("first","1"),mark("base",2),bad=mark("bad",3))\n',
  'bytes_and_keywords': 'print(int(b" \\t-1_f\\r\\n",16),int("10101",base=2),int(b"ZZ",base=36))\n',
+ 'binary_words': 'for n in [1, 31, 32, 33, 127, 128, 129, 257]:\n'
+                 ' text = "1" + "0" * (n - 1)\n'
+                 ' print(int(text, 2), int(("0" * n + text).encode(), 2), int("0" * n, 2))\n'
+                 'print(int("-0b101", 2), int(b"+1_0_1", 2))\n',
  'captured_callback': 'def parse(operation,text,base):return operation(text,base)\n'
                       'print(parse(int,"101",2),parse(int,b"ff",16))\n',
  'class_field': 'class Parse:\n'
@@ -223,6 +227,30 @@ class IntegerBaseWidthTests(unittest.TestCase):
     tearDownClass=classmethod(width_execution.NativeIteratorReductionTests.tearDownClass.__func__)
     compile=width_execution.NativeIteratorReductionTests.compile
     compare=width_execution.NativeIteratorReductionTests.compare
+
+    def test_binary_words(self):
+        for mode in ('i64','i128','bigint'):
+            for optimized in (False,True):
+                self.compare(self.compile(CASES['binary_words'],mode,optimized),mode=mode,wrapping=True)
+
+    def test_borrowed_reversed_binary_line_preserves_input_errors(self):
+        source = """for i in range(10):
+    print(i, flush=True)
+    try:
+        if i == 1:
+            result = int(input().strip()[::-1], 2)
+        else:
+            result = int(input().strip()[::-1] or "0", 2)
+        print(result.bit_length(), result.bit_count(), result & 4095)
+    except ValueError:
+        print("invalid")
+    except EOFError:
+        print("eof")
+"""
+        data = "  011\r\n\n\t\n1_0\n10-\n102\n" + "01" * 4500 + "\n1000"
+        compiled = self.compile(source, 'bigint')
+        self.assertIn('class_try_reversed_binary_line', compiled[2])
+        self.compare(compiled, data, mode='bigint')
 
     def test_result_normalization_after_long_integral_text(self):
         values=[('1'+'0'*16,16),('-8000000000000000',16),('z'*800,36),('1'+'0'*128,2)]

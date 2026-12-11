@@ -98,11 +98,42 @@ class Proof:
         if isinstance(node,ast.Compare):return self.expression(node.left)and all(self.expression(value)for value in node.comparators)
         if isinstance(node,ast.IfExp):return all(self.expression(value)for value in(node.test,node.body,node.orelse))
         if isinstance(node,ast.Call)and not node.keywords:
+            if (isinstance(node.func,ast.Attribute) and node.func.attr in {'bit_length','bit_count'}
+                    and not node.args and self.kind(node.func.value)=='int'):
+                return self.expression(node.func.value)
             name=self.builtin(node)
             if name=='len':return len(node.args)==1 and self.owner(node.args[0])
             if name in {'int','bool','abs'}:return len(node.args)==1 and all(self.expression(value)for value in node.args)
             if name in {'min','max'}:return len(node.args)>=2 and all(self.expression(value)for value in node.args)
+            if isinstance(node.func,ast.Name) and self.kind(node) in SCALARS and all(
+                    self.kind(value) in SCALARS and self.expression(value) for value in node.args):
+                targets=self.emitter.model.scalar_data_locals.targets(self.emitter.plan,node)
+                return bool(targets) and all(self.pure_scalar_callee(target) for target in targets)
         return False
+
+    def pure_scalar_callee(self,plan):
+        from .native_class_calls import synchronous
+        from .native_classes import shape
+        from .native_scalar_effects import scalar_rhs
+
+        model=self.emitter.model
+        if not isinstance(plan.node,ast.FunctionDef) or not synchronous(model,plan):
+            return False
+        if any(shape(plan.arguments[name]) not in SCALARS for name in plan.runtime_parameters):
+            return False
+
+        def kind(expression):
+            cell=model.records.get((plan.index,id(expression)))
+            return None if cell is None else shape(cell)
+
+        def closed(statement):
+            if isinstance(statement,ast.If):
+                return scalar_rhs(statement.test,kind) and all(
+                    closed(child) for child in (*statement.body,*statement.orelse))
+            return (isinstance(statement,ast.Pass) or isinstance(statement,ast.Return)
+                    and statement.value is not None and scalar_rhs(statement.value,kind))
+
+        return all(closed(statement) for statement in plan.node.body)
 
     def target(self,node):
         if isinstance(node,ast.Name):
@@ -130,6 +161,21 @@ class Proof:
                     and self.target(node.target)and self.statements(node.body)and self.statements(node.orelse))
         if isinstance(node,ast.Return):return node.value is None or self.expression(node.value)
         return isinstance(node,(ast.Pass,ast.Break,ast.Continue))
+
+
+def stable_iteration(emitter, loop):
+    """The loop cannot mutate a shared list through a captured name or an alias."""
+    proof = Proof(emitter)
+    if not proof.target(loop.target) or not proof.statements(loop.body) or proof.mutable:
+        return False
+    for root in (loop.target, *loop.body):
+        for node in ast.walk(root):
+            if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+                return False
+            if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+                    and emitter.model.namespace.owns(emitter.plan, node)):
+                return False
+    return True
 
 
 @dataclass(frozen=True)

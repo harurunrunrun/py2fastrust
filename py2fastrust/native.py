@@ -227,7 +227,9 @@ fn native_divmod(a: NativeInt, b: NativeInt) -> Result<(NativeInt, NativeInt), S
     if a >= 0 && b > 0 && (NativeInt::BITS == 64 || ((a | b) as u128) >> 64 == 0) {
         // Floor and truncating division agree for non-negative operands.
         let (x, y) = (a as u64, b as u64);
-        let quotient = native_fast_quotient(x, y);
+        // An i64 division already fits a native word. Avoid cache traffic
+        // on changing divisors; keep the reciprocal path for narrowed i128.
+        let quotient = if NativeInt::BITS == 64 { x / y } else { native_fast_quotient(x, y) };
         return Ok((quotient as NativeInt, (x - quotient * y) as NativeInt));
     }
     if a == NativeInt::MIN && b == -1 { return Ok((NativeInt::MIN, 0)); }
@@ -494,6 +496,12 @@ class _Generator:
     def __init__(self, bits, functions=None, function=None, function_input=False, constructors=None, specializations=None,
                  string_mode="ascii"):
         self.bits = bits
+        self.has_multiply_add_spans = False
+        self.has_scaled_add_spans = False
+        self.has_single_scaled_add_spans = False
+        self.has_copy_spans = False
+        self.has_mod_reduce_spans = False
+        self.has_add_scalar_spans = False
         self.string_mode = string_mode
         self.bindings = {}
         self.counter = 0
@@ -2610,7 +2618,7 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
             generator.union_types.update(local.union_types)
             generator.text_predicates.update(local.text_predicates)
         for local in specializations.generators:
-            for flag in ("needs_integer_runtime", "has_fixed_parsing", "has_input", "has_borrowed_word_input", "has_lists", "has_dicts", "has_mapping_delete", "has_sets", "has_deques", "has_scalar_union", "has_extended_scalars", "has_iterator_frames", "has_callback_frames", "has_slices", "has_text_methods", "has_stdio", "has_tuples", "has_typed_lists", "has_native_modules", "has_key_containers", "has_native_words", "has_empty_type", "uses_int_text", "has_float_powers"):
+            for flag in ("needs_integer_runtime", "has_fixed_parsing", "has_input", "has_borrowed_word_input", "has_lists", "has_dicts", "has_mapping_delete", "has_sets", "has_deques", "has_scalar_union", "has_extended_scalars", "has_iterator_frames", "has_callback_frames", "has_slices", "has_text_methods", "has_stdio", "has_tuples", "has_typed_lists", "has_native_modules", "has_key_containers", "has_native_words", "has_empty_type", "uses_int_text", "has_float_powers", "has_multiply_add_spans", "has_scaled_add_spans", "has_single_scaled_add_spans", "has_copy_spans", "has_mod_reduce_spans", "has_add_scalar_spans"):
                 setattr(generator, flag, getattr(generator, flag) or getattr(local, flag))
         if wrapper:
             body = f"'native_entrypoint: {{\n{body}\n}}"
@@ -2664,6 +2672,26 @@ def try_generate_native(source: str, filename: str, integer: str, *, trusted_imp
             # tuples, so its Unicode notice must be present in that case too.
             notice=files("py2fastrust").joinpath("stdlib","UNICODE_LICENSE.txt").read_text(encoding="utf-8")
             result.append("\n".join("// "+line for line in notice.splitlines())+"\n")
+    if generator.has_add_scalar_spans:
+        from .native_bitwise_span_loops import ADD_SCALAR_KERNEL
+        result.append(ADD_SCALAR_KERNEL)
+    if generator.has_mod_reduce_spans:
+        from .native_bitwise_span_loops import MOD_REDUCE_KERNEL
+        result.append(MOD_REDUCE_KERNEL)
+    if generator.has_copy_spans:
+        from .native_bitwise_span_loops import COPY_KERNEL
+        result.append(COPY_KERNEL)
+    if generator.has_multiply_add_spans or generator.has_scaled_add_spans or generator.has_single_scaled_add_spans:
+        from .native_bitwise_span_loops import (
+            MULTIPLY_ADD_KERNEL, SCALED_ADD_KERNEL, SINGLE_SCALED_ADD_KERNEL, THREE_SPAN_RUNTIME,
+        )
+        result.append(THREE_SPAN_RUNTIME)
+        if generator.has_multiply_add_spans:
+            result.append(MULTIPLY_ADD_KERNEL)
+        if generator.has_scaled_add_spans:
+            result.append(SCALED_ADD_KERNEL)
+        if generator.has_single_scaled_add_spans:
+            result.append(SINGLE_SCALED_ADD_KERNEL)
     if generator.has_typed_lists:
         from .native_typed_lists import HELPERS as TYPED_LIST_HELPERS
         result.append(TYPED_LIST_HELPERS)

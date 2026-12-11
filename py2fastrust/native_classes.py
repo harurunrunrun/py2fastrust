@@ -2808,6 +2808,9 @@ class Emitter:
         if isinstance(node,ast.GeneratorExp):return self.model.generators.construct(self,node)
         if isinstance(node,ast.Lambda):return self.model.lambda_cells.emit_value(self,node)
         if isinstance(node,ast.ListComp):
+            from .native_integer_word_maps import emit_comprehension as integer_comprehension
+            integers=integer_comprehension(self,node,wanted)
+            if integers is not None:return integers
             from .native_class_comprehensions import emit
             return emit(self,node)
         if isinstance(node,ast.Constant):
@@ -3024,8 +3027,8 @@ class Emitter:
             if field_item is not None:
                 return Expression('{'+field_item[0]+field_item_load(self,field_item[1],node,wanted).code+'}',wanted)
             loaded=self.expression(node.value)
-            from .native_stdio import borrowed_class_bytes_item
-            item=borrowed_class_bytes_item(self,node,loaded,wanted)
+            from .native_stdio import borrowed_class_text_item
+            item=borrowed_class_text_item(self,node,loaded,wanted)
             if item is not None:return item
             borrowed=self.readonly_list_place(node.value,loaded)
             setup,owner = self.capture(loaded)
@@ -3715,6 +3718,9 @@ class Emitter:
         return self.encoded("{"+"".join(lines)+f"let {temporary}={result.code};"+exported+temporary+"}",result.kind,self.kind(node),node)
 
     def call(self, node):
+        from .native_stdio import borrowed_class_text_call
+        text_call=borrowed_class_text_call(self,node)
+        if text_call is not None:return text_call
         from .native_self_containers import emit_call as recursive_call
         recursive=recursive_call(self,node)
         if recursive is not None:return recursive
@@ -3885,7 +3891,11 @@ class Emitter:
         from .native_class_builtins import SUPPORTED,emit as emit_builtin
         if name in SUPPORTED or name in {"reader_text","reader_bytes","read_text","read_bytes","write_text","flush_text","write_error","flush_error"}:
             result=emit_builtin(self,node,BuiltinIdentity(name),arguments,keywords,wanted,raw_kind)
-            return Expression("{"+"\n".join(setup)+"let class_value="+result.code+";class_value}",wanted,result.constant)
+            call=Expression("{"+"\n".join(setup)+"let class_value="+result.code+";class_value}",wanted,result.constant)
+            if name=="int":
+                from .native_integer_base import borrowed_reversed_binary
+                return borrowed_reversed_binary(self,node,call)
+            return call
         elif receiver is not None:
             if getattr(receiver.kind,'_native_topology_sorter',False):
                 from .native_graphlib import emit_method
@@ -4360,6 +4370,9 @@ class Emitter:
             try:setup,reference=self.reference(node.target)
             finally:self.augmented_target=None
             old_kind=shape(self.model.augmented[(self.plan.index,id(node))])
+            from .native_integer_windows import emit_unit_or
+            fused=emit_unit_or(self,node,reference,old_kind)
+            if fused is not None:return fused
             from .native_owned_list_augassign import emit as owned_list_update
             fused=owned_list_update(self,node,setup,reference,old_kind)
             if fused is not None:return fused
@@ -4480,6 +4493,8 @@ class Emitter:
         from .native_list_access_regions import scope as access_scope
         with scope(self,node)as cache,access_scope(self,node)as access:
             body=self.statements(node.body)
+            from .native_bitwise_span_loops import emit as bitwise_span
+            span=bitwise_span(self,node,source)
         cache+=access
         setup+=cache
         self.loops.pop()
@@ -4490,18 +4505,40 @@ class Emitter:
             prefix=f"'{label}:loop{{let Some({current})=({pulled.code}) else{{break;}};"
             item=Expression(current,pulled.kind)
         elif domain(source.kind)=="list":
-            index=self.fresh()
-            setup+=f"let mut {index}=0_usize;"
-            advance=self.at(f"{index}.checked_add(1).ok_or_else(||\"OverflowError: list iterator index overflow\".to_owned())",node)
-            owner=source.code if owned is not None else source.code+'.borrow()'
-            prefix=f"'{label}:loop{{let {current}={{{owner}.get({index}).cloned()}};let Some({current})={current} else{{break;}};{index}={advance};"
+            from .native_list_access_regions import stable_iteration
+            if (owned is None and not enumerated and not any(self.list_access_regions)
+                    and stable_iteration(self,node)):
+                prefix=f"'{label}:for {current} in {source.code}.borrow().iter().cloned(){{"
+            else:
+                index=self.fresh()
+                setup+=f"let mut {index}=0_usize;"
+                advance=self.at(f"{index}.checked_add(1).ok_or_else(||\"OverflowError: list iterator index overflow\".to_owned())",node)
+                owner=source.code if owned is not None else source.code+'.borrow()'
+                prefix=f"'{label}:loop{{let {current}={{{owner}.get({index}).cloned()}};let Some({current})={current} else{{break;}};{index}={advance};"
             item=Expression(current,source.kind.element)
         elif domain(source.kind)=="tuple_sequence":
             prefix=f"'{label}:for {current} in {source.code}.iter().cloned(){{"
             item=Expression(current,source.kind.element)
         elif domain(source.kind)=="range":
-            iterator=self.fresh();setup+=f"let mut {iterator}={source.code}.iter();"
-            prefix=f"'{label}:while let Some({current})={iterator}.next(){{"
+            fixed_syntax = (self.model.integer in {'i64','i128'} and isinstance(source_node,ast.Call)
+                            and isinstance(source_node.func,ast.Name) and not source_node.keywords
+                            and not any(isinstance(arg,ast.Starred) for arg in source_node.args)
+                            and self.model.builtin_identity(self.plan,source_node.func,{})==BuiltinIdentity("range"))
+            unit_step = fixed_syntax and (len(source_node.args) in {1,2} or (
+                len(source_node.args)==3 and isinstance(source_node.args[2],ast.Constant)
+                and type(source_node.args[2].value) is int and source_node.args[2].value==1))
+            reverse_step = fixed_syntax and len(source_node.args)==3 and (
+                isinstance(source_node.args[2],ast.UnaryOp) and isinstance(source_node.args[2].op,ast.USub)
+                and isinstance(source_node.args[2].operand,ast.Constant)
+                and type(source_node.args[2].operand.value) is int and source_node.args[2].operand.value==1)
+            if unit_step:
+                prefix=f"'{label}:for {current} in {source.code}.start..{source.code}.stop{{"
+            elif reverse_step:
+                bounds=f'({source.code}.start>{source.code}.stop).then(|| {source.code}.stop+1..={source.code}.start)'
+                prefix=f"'{label}:for {current} in ({bounds}).into_iter().flatten().rev(){{"
+            else:
+                iterator=self.fresh();setup+=f"let mut {iterator}={source.code}.iter();"
+                prefix=f"'{label}:while let Some({current})={iterator}.next(){{"
             item=Expression(current,'int')
         elif domain(source.kind)=="tuple":
             kind=None
@@ -4525,7 +4562,11 @@ class Emitter:
         binding=self.assign(node.target,item)
         from .native_list_access_regions import tail_scope
         with tail_scope(self,node):tail=leave(self,node,label)
-        return "{"+setup+prefix+before+binding+body+"}"+tail+"}"
+        loop=prefix+before+binding+body+"}"
+        if span is not None:
+            guard,final_binding=span
+            loop="if "+guard+"{"+final_binding+"}else{"+loop+"}"
+        return "{"+setup+loop+tail+"}"
 
     def declaration(self):
         from .native_value_classes import borrowed_self
@@ -5143,6 +5184,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
                    _text_helpers(runtime),_structural_helpers(integer),class_runtime,layouts,*bodies])
     from .native_integer_list_places import runtime as integer_place_runtime
     pieces.append(integer_place_runtime(model))
+    from .native_bitwise_span_loops import runtime as bitwise_span_runtime
+    pieces.append(bitwise_span_runtime(model))
     from .native_integer_word_maps import runtime as input_line_runtime
     pieces.append(input_line_runtime(model))
     from .native_source_lengths import runtime as source_length_runtime

@@ -3,6 +3,8 @@ from pathlib import Path
 import shutil,tempfile,unittest
 from unittest.mock import patch
 from py2fastrust import transpile,TranspileOptions
+from py2fastrust.frontend import parse_source
+from py2fastrust.native_constant_divisors import settled_module_function
 from py2fastrust.native_global_callable_payload import read
 from tests import test_native_module_linking as _modules
 
@@ -12,6 +14,18 @@ PROJECTS={'binding_error_after_argument': {'helpers.py': 'def calc(value):return
                                              " print('argument')\n"
                                              ' return 7\n'
                                              'calc(argument(),argument())\n'},
+ 'settled_after_effect': {'main.py': 'class Marker:pass\n'
+                                     'print("before")\n'
+                                     'def calc(value):return value+1\n'
+                                     'def run(value):return calc(value)\n'
+                                     'print(run(7))\n'},
+ 'unbound_before_definition': {'main.py': 'class Marker:pass\n'
+                                           'def argument():\n'
+                                           ' print("argument")\n'
+                                           ' return 7\n'
+                                           'def run():return deferred_calculation(argument())\n'
+                                           'run()\n'
+                                           'def deferred_calculation(value):return value+1\n'},
  'body_exception_frames': {'helpers.py': 'def calc(value):return 19//value\n',
                            'main.py': 'from helpers import calc\n'
                                       'def run(value):return calc(value)\n'
@@ -208,9 +222,25 @@ class GlobalPayloadProofs(unittest.TestCase):
    # A call-only value may have no private module/environment fields. Its
    # normal exact namespace read still checks existence before arguments.
    self.assertRegex(result.rust_source,r"fn class_global_(?:get|payload)_[^\n]*NameError: name 'later' is not defined")
+ def test_late_definition_direct_call_uses_original_statement_order(self):
+  unit=parse_source(PROJECTS['settled_after_effect']['main.py'])
+  definition,caller=unit.tree.body[2:4]
+  callee=caller.body[0].value.func
+  self.assertIsNone(settled_module_function(unit,callee))
+  self.assertIs(settled_module_function(unit,callee,caller),definition)
+  unit=parse_source(PROJECTS['unbound_before_definition']['main.py'])
+  caller=unit.tree.body[2]
+  self.assertIsNone(settled_module_function(unit,caller.body[0].value.func,caller))
+  for mode in ('i64','i128','bigint'):
+   missing,_,_=self.compile_pair('unbound_before_definition',mode)
+   self.assertTrue(missing.success,missing.diagnostics)
+   self.assertRegex(missing.rust_source,r"fn class_global_(?:get|payload)_[^\n]*NameError: name 'deferred_calculation' is not defined")
 @unittest.skipUnless(shutil.which('rustc'),'rustc required')
 class GlobalPayloadExecution(unittest.TestCase):
  def exercise(self,name):_modules.NativeLinkedModuleTests.exercise(self,PROJECTS[name])
+ def test_main_module_definition_order(self):
+  for name in ('settled_after_effect','unbound_before_definition'):
+   with self.subTest(name=name):self.exercise(name)
  def test_actual_environment_rebinding_and_defaults(self):
   for name in ('global_closure_rebinding','global_lambda_instances','repeated_definition','mutable_default_argument_effect'):
    with self.subTest(name=name):self.exercise(name)

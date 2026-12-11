@@ -10,6 +10,17 @@ from tests import test_native_heapq as _heap
 
 
 CASES={
+ 'global_numeric_arrays':('''def update():
+ global FIRST, SECOND
+ FIRST=[0]*9
+ SECOND=[0]*9
+ for i in range(8):
+  FIRST[i+1]=SECOND[FIRST[i]]
+  SECOND[i+1]=FIRST[SECOND[i]]
+if __name__=='__main__':
+ update()
+print(FIRST[-1],SECOND[-1])
+''',('',)),
  'counter':('''COUNT=0
 def tick(amount):
  global COUNT
@@ -98,6 +109,14 @@ print(tick(),tick(),COUNT)
 
 
 class FrameRequirementProofTests(unittest.TestCase):
+    def test_direct_module_write_selects_frames_before_symbolic_container_expansion(self):
+        source=CASES['global_numeric_arrays'][0]
+        unit=build_program(source,'module_writes.py').main
+        with patch('py2fastrust.native_frame_selection.analyze',side_effect=AssertionError('expanded source graph')):
+            selection=select_frames(unit)
+            self.assertEqual(selection.reasons,('module binding writes',))
+            self.assertTrue(transpile(source).success)
+
     def test_canonical_requirements_precede_either_emitter(self):
         for name,(source,_)in CASES.items():
             with self.subTest(name=name):

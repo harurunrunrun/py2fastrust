@@ -853,9 +853,12 @@ def try_for_loop(generator, node, environment):
     loop = region.emit(stream,assignments + "\n" + body,
                        TraceContext(g.scope_name(), g.expression_trace_id), g.line_code(node),
                        continue_label)
+    from .native_fused_list_loops import multiply_add_prefix, product_sum_prefix
+    prefix = (product_sum_prefix(g, node, stream, environment, widened, remaining)
+              or multiply_add_prefix(g, node, stream, environment, widened))
     code = (stream.construct() + "\n" + refinement + "\n" + "\n".join(optional_initializers) + "\n" + header_initializers + "\n" + initialization
             + (f"\nlet mut {broken} = false;" if broken else "")
-            + f"\n'{break_label}: {{\n{loop}\n}}")
+            + f"\n'{break_label}: {{\n{prefix}{loop}\n}}")
     if not node.orelse:
         return code, joined
     otherwise, otherwise_environment = g.statements(node.orelse, joined)

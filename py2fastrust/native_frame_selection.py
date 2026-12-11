@@ -115,6 +115,38 @@ def _semantic_requirements(unit,analysis,targets):
     return (('module binding writes',)if writes else())+(('definition-time defaults',)if defaults else())+(('module data binding reads',)if reads else())
 
 
+def _direct_module_writers(unit):
+    """Select typed module storage before expanding symbolic container paths."""
+    writers={binding.scope for binding in unit.bindings
+             if binding.owner==0 and binding.scope!=0 and binding.role in {'store','delete'}}
+    if not writers:return False
+    from .native import _main_guard
+    definitions=set()
+    module_producers={}
+    for binding in unit.bindings:
+        if binding.owner==0 and binding.role not in {'load','parameter'}:
+            module_producers.setdefault(binding.name,[]).append(binding)
+
+    def calls(node):
+        if not isinstance(node,ast.Call):return False
+        if isinstance(node.func,ast.Name) and node.func.id in definitions:return True
+        return any(calls(arg) for arg in node.args) or any(calls(arg.value) for arg in node.keywords)
+
+    for statement in unit.tree.body:
+        if isinstance(statement,ast.FunctionDef) and not statement.decorator_list:
+            producers=module_producers.get(statement.name,())
+            if len(producers)==1 and unit.scope_for(statement).ordinal in writers:
+                definitions.add(statement.name)
+        elif not definitions:
+            continue
+        elif isinstance(statement,(ast.Expr,ast.Assign,ast.AnnAssign)) and calls(statement.value):
+            return True
+        elif _main_guard(statement) and '__name__' not in module_producers:
+            if any(isinstance(node,ast.Expr) and calls(node.value) for node in statement.body):
+                return True
+    return False
+
+
 def select_frames(unit,*,integer="i64"):
     if any(isinstance(node,(ast.Yield,ast.YieldFrom))for node in ast.walk(unit.tree)):
         return FrameSelection(True,('source generator suspension',),None,frozenset(),MappingProxyType({}))
@@ -122,6 +154,8 @@ def select_frames(unit,*,integer="i64"):
         return FrameSelection(True,('class objects',),None,frozenset(),MappingProxyType({}))
     if any(isinstance(node,(ast.Try,getattr(ast,'TryStar',ast.Try)))for node in ast.walk(unit.tree)):
         return FrameSelection(True,('exception handler regions',),None,frozenset(),MappingProxyType({}))
+    if _direct_module_writers(unit):
+        return FrameSelection(True,('module binding writes',),None,frozenset(),MappingProxyType({}))
     from .native_undefined_names import requires_frames as undefined_name_frames
     if undefined_name_frames(unit):
         return FrameSelection(True,('runtime NameError for unbound global names',),None,frozenset(),MappingProxyType({}))

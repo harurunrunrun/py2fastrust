@@ -376,21 +376,85 @@ def _borrowed_bytes(generator,node,environment):
     return _Expression('&'+value.code,'bytes',owned=False)
 
 
-def borrowed_class_bytes_item(emitter,node,loaded,wanted):
-    """``name[index]`` on a bytes local of a class-scope function, read in place.
-
-    The ordinary read clones the whole buffer out of its optional local slot.
-    The same slot is borrowed instead when the index cannot rebind the name.
-    """
+def immutable_text_place(emitter,node,loaded):
+    """Recover the checked reference of a builtin string or bytes binding."""
     import re
-    from .native_classes import Expression,domain
-    if not isinstance(node.value,ast.Name) or loaded.kind!='bytes' or domain(wanted) not in {'int'}:return None
-    if not all(isinstance(part,_PLAIN_INDEX)for part in ast.walk(node.slice)):return None
+    from .native_primitive_parameter_places import reference
+    if not isinstance(node,ast.Name) or loaded.kind not in {'str','bytes'}:return None
+    place=reference(emitter,node)
+    if place is not None:return place
     match=re.fullmatch(r'native_at\((class_local_\d+)\.clone\(\)(\.ok_or_else\(.*\)),(\d+),(.*)\)\?',loaded.code,re.S)
     if match is None:return None
-    owner,offset=emitter.fresh(),emitter.fresh()
-    setup='let '+owner+':&Vec<u8>=native_at('+match[1]+'.as_ref()'+match[2]+','+match[3]+','+match[4]+')?;'
+    return 'native_at('+match[1]+'.as_ref()'+match[2]+','+match[3]+','+match[4]+')?'
+
+
+def borrowed_class_text_item(emitter,node,loaded,wanted):
+    """Index immutable text without cloning the buffer."""
+    from .native_classes import Expression,domain,shape
+    if domain(wanted)!=('int' if loaded.kind=='bytes' else 'str'):return None
+    index_type=emitter.model.records.get((emitter.plan.index,id(node.slice)))
+    if index_type is None or shape(index_type) not in {'int','bool','int_bool'}:return None
+    if not all(isinstance(part,_PLAIN_INDEX)for part in ast.walk(node.slice)):return None
+    place=immutable_text_place(emitter,node.value,loaded)
+    if place is None:return None
+    owner=emitter.fresh()
+    rust_type=emitter.rust_type(loaded.kind)
+    setup=f'let {owner}:&{rust_type}={place};'
     index_setup,index=emitter.capture(emitter.expression(node.slice))
-    position=emitter.at(f'class_index(&({emitter.number(index)}),{owner}.len()).map_err(|error|class_index_error(error,"IndexError: index out of range"))',node)
-    code=f"class_from_usize({owner}[{position}] as usize)"
-    return Expression('{'+setup+index_setup+'let '+offset+'='+code+';'+offset+'}','int')
+    if loaded.kind=='bytes':
+        position=emitter.at(f'class_index(&({emitter.number(index)}),{owner}.len()).map_err(|error|class_index_error(error,"IndexError: index out of range"))',node)
+        code=f'class_from_usize({owner}[{position}] as usize)'
+    else:
+        code=emitter.at(f'class_string_get({owner},&({emitter.number(index)}))',node)
+    return Expression('{'+setup+index_setup+code+'}',wanted)
+
+
+def borrowed_class_text_call(emitter,node):
+    from .native_physical_list_builtins import static_builtin
+    function=node.func
+    if (not isinstance(function,ast.Name) or function.id not in {'int','len'} or len(node.args)!=1 or node.keywords
+            or (emitter.plan.index,id(function)) in emitter.model.records
+            or not static_builtin(emitter.model,emitter.plan,function,function.id)):
+        return None
+    value=node.args[0]
+    if function.id=='int':
+        return borrowed_decimal_slice(emitter,node,value)
+    if not isinstance(value,ast.Name) or emitter.kind(value) not in {'str','bytes'}:return None
+    loaded=emitter.expression(value)
+    place=immutable_text_place(emitter,value,loaded)
+    if place is None:return None
+    operation='codepoint_len' if loaded.kind=='str' and emitter.model.string_mode=='unicode' else 'len'
+    return emitter.encoded(f'class_from_usize(({place}).{operation}())','int',emitter.kind(node),node)
+
+
+def borrowed_decimal_slice(emitter,node,value):
+    """Parse a contiguous bytes slice using its original buffer."""
+    if not (isinstance(value,ast.Subscript) and isinstance(value.slice,ast.Slice)
+            and isinstance(value.value,ast.Name) and emitter.kind(value.value)=='bytes'):
+        return None
+    bounds=value.slice
+    if bounds.step is not None and not (isinstance(bounds.step,ast.Constant)
+            and (bounds.step.value is None or type(bounds.step.value) is int and bounds.step.value==1)):
+        return None
+    if not simple_slice(value):
+        return None
+    loaded=emitter.expression(value.value)
+    place=immutable_text_place(emitter,value.value,loaded)
+    if place is None:return None
+    from .native_frame_slices import capture_bounds,convert_bounds
+    emitter.model.native_frame_slices_required=True
+    owner,indices,start=(emitter.fresh()for _ in range(3))
+    setup=f'let {owner}:&Vec<u8>={place};'
+    captured,bounds=capture_bounds(emitter,value)
+    converted,names=convert_bounds(emitter,value,bounds)
+    setup+=captured+converted
+    setup+=f'let {indices}='+emitter.at(f'native_slice_indices({owner}.len(),{",".join(names)})',value)+';'
+    setup+=f'let {start}={indices}.cursor as usize;'
+    result=emitter.at(f'class_parse_bytes(&{owner}[{start}..{start}+{indices}.remaining])',node)
+    return emitter.encoded('{'+setup+result+'}','int',emitter.kind(node),node)
+
+
+def simple_slice(value):
+    return (isinstance(value.slice,ast.Slice)
+            and all(bound is None or all(isinstance(part,_PLAIN_INDEX)for part in ast.walk(bound))
+                    for bound in (value.slice.lower,value.slice.upper,value.slice.step)))

@@ -42,5 +42,33 @@ class FormatSpecEdges(unittest.TestCase):
                 self.assertEqual(actual.stdout, expected.stdout)
 
 
+    @unittest.skipUnless(shutil.which('rustc'), 'rustc is required')
+    def test_fixed_width_radix(self):
+        source = """n = int(input())
+print(format(n, 'X'), format(n, '08x'), f'{n:05o}', f'{n:04b}')
+"""
+        for integer in ('i64', 'i128'):
+            bits = int(integer[1:])
+            with self.subTest(integer=integer), tempfile.TemporaryDirectory() as directory:
+                opts = TranspileOptions(license='none', integer=integer, compact=False)
+                result = transpile(source, opts)
+                self.assertTrue(result.success, result.diagnostics)
+                self.assertIn('.unsigned_abs()', result.rust_source)
+                self.assertNotIn('fn native_format_integer(', result.rust_source)
+                (Path(directory) / 'main.rs').write_text(result.rust_source)
+                built = subprocess.run(['rustc', '--edition=2021', '-O', 'main.rs', '-o', 'main'], cwd=directory,
+                                       capture_output=True, text=True, timeout=600)
+                self.assertEqual(built.returncode, 0, built.stderr[-3000:])
+                for value in (0, 7, -7, 255, -255, 1 << (bits - 2), -(1 << (bits - 1))):
+                    with self.subTest(value=value):
+                        stdin = str(value) + '\n'
+                        expected = subprocess.run([sys.executable, '-c', source], input=stdin, capture_output=True,
+                                                  text=True, timeout=60)
+                        actual = subprocess.run([str(Path(directory) / 'main')], input=stdin,
+                                                capture_output=True, text=True, timeout=60)
+                        self.assertEqual(actual.returncode, expected.returncode)
+                        self.assertEqual(actual.stdout, expected.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

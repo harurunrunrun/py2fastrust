@@ -76,7 +76,7 @@ def module_constant(unit, node):
         cached = (unit, *_module_constants(unit))
         _MODULE_CONSTANTS.clear()
         _MODULE_CONSTANTS[id(unit)] = cached
-    _, table, reads, _, _ = cached
+    table, reads = cached[1:3]
     try:ordinal = unit.ordinal(node)
     except (KeyError, AttributeError):return None
     if reads.get(ordinal) != 0:return None
@@ -94,22 +94,31 @@ def prelude_length(unit):
     return cached[4]
 
 
-def settled_module_function(unit, node):
+def settled_module_function(unit, node, caller=None):
     """The top-level ``def`` that a module-global read of ``node`` must observe.
 
-    The name has exactly one binding, an undecorated main-module ``def``, and
-    no statement up to and including it can run user code, so no function body
-    can read the name before it is bound and nothing can rebind it later.
+    The name has exactly one binding, an undecorated main-module definition.
+    It is present during the prelude or when invoked from a function introduced
+    by a later top-level statement of the same module.
     """
     if unit is None or not hasattr(unit, 'bindings'):return None
     module_constant(unit, node)
     cached = _MODULE_CONSTANTS.get(id(unit))
     if cached is None or cached[0] is not unit:return None
-    _, _, reads, functions, _ = cached
+    reads, functions, _, definitions, positions = cached[2:]
     try:ordinal = unit.ordinal(node)
     except (KeyError, AttributeError):return None
     if reads.get(ordinal) != 0:return None
-    return functions.get(_binding_name(unit, node))
+    name = _binding_name(unit, node)
+    early = functions.get(name)
+    if early is not None:
+        return early
+    if not isinstance(caller,ast.FunctionDef) or caller not in positions:
+        return None
+    definition = definitions.get(name)
+    if definition is not None and positions[definition] < positions[caller]:
+        return definition
+    return None
 
 
 def _binding_name(unit, node):
@@ -135,7 +144,7 @@ def _module_constants(unit):
                     or isinstance(node, (ast.Import, ast.ImportFrom)) and any(
                         alias.name == '__main__' for alias in node.names)
                     or isinstance(node, ast.ImportFrom) and node.module == '__main__'):
-                return {}, {binding.node: binding.owner for binding in unit.bindings if binding.role == 'load'}, {}, 0
+                return {}, {binding.node: binding.owner for binding in unit.bindings if binding.role == 'load'}, {}, 0, {}, {}
         for binding in unit.bindings:
             if binding.owner == 0 and binding.role not in {'load', 'parameter'}:
                 stores.setdefault(binding.name, []).append(binding)
@@ -162,7 +171,18 @@ def _module_constants(unit):
                 if len(found) == 1 and found[0].role == 'definition' and found[0].node == unit.ordinal(statement):
                     functions[name] = statement
         reads = {binding.node: binding.owner for binding in unit.bindings if binding.role == 'load'}
-        return table, reads, functions, count
+        positions={}
+        definitions={}
+        if not getattr(unit,'exec_units',()) and len(getattr(unit,'executable_source_units',(unit,)))==1:
+            positions={statement:i for i,statement in enumerate(unit.tree.body)}
+            for statement in positions:
+                if not isinstance(statement,ast.FunctionDef) or statement.decorator_list:
+                    continue
+                name=_binding_name(unit,statement)
+                found=stores.get(name,())
+                if len(found)==1 and found[0].role=='definition' and found[0].node==unit.ordinal(statement):
+                    definitions[name]=statement
+        return table, reads, functions, count, definitions, positions
 
 
 def _inert(node):

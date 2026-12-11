@@ -104,8 +104,6 @@ def emit_call(emitter,node):
 def parse_immediate(emitter,node,count=None,*,consumer=None,shared=False):
     """Fuse a proved immediate map_int source without allocating text words."""
     from .native_classes import domain
-    from .native_types import ListType
-    from .call_semantics import normalize_call
     if not isinstance(node,ast.Call)or len(node.args)!=2:return None
     kind=emitter.kind(node)
     if domain(kind)!='map_int':
@@ -114,14 +112,18 @@ def parse_immediate(emitter,node,count=None,*,consumer=None,shared=False):
         record=kind.record
         if not isinstance(getattr(record,'adapter',None),IntegerWordMap)or record.node is not node:return None
     if any(keyword.arg!='strict'for keyword in node.keywords):return None
-    source=node.args[1]
+    return parse_split(emitter,node.args[1],consumer or node,count,shared,(node.func,node.args[0]),node.keywords)
+
+
+def parse_split(emitter,source,consumer,count,shared,bindings,options):
+    from .call_semantics import normalize_call
+    from .native_types import ListType
     if not isinstance(source,ast.Call)or not isinstance(source.func,ast.Attribute):return None
     if (emitter.plan.index,id(source))not in getattr(emitter.model,'text_split_sites',{}):return None
     receiver_kind=emitter.kind(source.func.value)
     if receiver_kind not in {'str','bytes'}:return None
-    consumer=consumer or node
     setup=''
-    for expression in (node.func,node.args[0]):
+    for expression in bindings:
         if (emitter.plan.index,id(expression))in emitter.model.records:
             setup+='let _='+emitter.expression(expression).code+';'
     previous=getattr(emitter,'text_view_receiver',None),getattr(emitter,'text_view_static',False)
@@ -140,7 +142,7 @@ def parse_immediate(emitter,node,count=None,*,consumer=None,shared=False):
     stack=count is not None and count<=32 and not shared
     def map_options():
         code=''
-        for keyword in node.keywords:
+        for keyword in options:
             before,value=emitter.capture(emitter.expression(keyword.value));code+=before
             code+='let _='+emitter.truth(value)+';'
         return code
@@ -204,6 +206,28 @@ def parse_immediate(emitter,node,count=None,*,consumer=None,shared=False):
         result_rust_type=f'[NativeInt;{count}]'if stack else None if shared else 'Vec<NativeInt>')
     code='{'+setup+result.code+'}'
     return code
+
+
+def emit_comprehension(emitter,node,wanted):
+    """Use the same borrowed word stream for a canonical integer comprehension."""
+    from .native_classes import Expression
+    from .native_physical_list_builtins import static_builtin
+    from .native_types import ListType
+    if wanted!=ListType('int') or len(node.generators)!=1:return None
+    generator,=node.generators
+    call=node.elt
+    if (generator.is_async or generator.ifs or not isinstance(generator.target,ast.Name)
+            or not isinstance(call,ast.Call) or not isinstance(call.func,ast.Name)
+            or call.func.id!='int' or len(call.args)!=1 or call.keywords
+            or not isinstance(call.args[0],ast.Name) or call.args[0].id!=generator.target.id
+            or (emitter.plan.index,id(call.func))in emitter.model.records
+            or not static_builtin(emitter.model,emitter.plan,call.func,'int')):
+        return None
+    model=emitter.model
+    if model.resolved_name(emitter.plan,call.args[0])!=model.resolved_name(emitter.plan,generator.target):
+        return None
+    result=parse_split(emitter,generator.iter,call,None,True,(),())
+    return None if result is None else Expression(result,wanted)
 
 
 def emit_unpack_assignment(emitter,node):

@@ -46,6 +46,77 @@ class NativeListAccessRegionTests(unittest.TestCase):
     tearDownClass=classmethod(helpers.NativeLambdaCallbackTests.tearDownClass.__func__)
     exercise=helpers.NativeLambdaCallbackTests.exercise
 
+    def test_scalar_call_and_reverse_unit_range_keep_loop_semantics(self):
+        from py2fastrust import TranspileOptions, transpile
+
+        source = """class Values:
+    def __init__(self):
+        self.items = [5, 7, 13]
+
+def index(i, size):
+    if i < 0:
+        return size + i
+    return i
+
+def total(values, start, stop):
+    combined = 0
+    items = values.items
+    i = -88
+    for i in range(start, stop, -1):
+        combined = combined * 10 + items[index(i, len(items))]
+    else:
+        combined += 1000
+    return combined, i
+
+values = Values()
+print(total(values, 2, -2))
+print(total(values, 9223372036854775807, 9223372036854775807))
+print(total(values, -9223372036854775808, -9223372036854775807))
+try:
+    print(total(values, 3, 1))
+except IndexError:
+    print("index")
+"""
+        result = transpile(source, TranspileOptions(integer="i64", compact=False, license="none"))
+        self.assertTrue(result.success, result.diagnostics)
+        self.assertIn(".into_iter().flatten().rev()", result.rust_source)
+        self.assertIn("Some(owner)=>Some(owner.borrow())", result.rust_source)
+        self.exercise(source)
+
+    def test_stable_list_and_unit_range_use_native_iterators(self):
+        from py2fastrust import TranspileOptions, transpile
+
+        source = """class Box:
+    def __init__(self):
+        self.items = [2, 5, 9]
+
+def count(box, start, stop):
+    total = 0
+    for i in range(start, stop, 1):
+        if i == 3:
+            continue
+        total += i
+    else:
+        total += 90
+    for value in box.items:
+        if value == 9:
+            break
+        total += value
+    return total
+
+box = Box()
+print(count(box, 2, 5), count(box, 5, 2))
+for value in box.items:
+    if value == 5:
+        box.items.append(12)
+print(value, box.items)
+"""
+        result = transpile(source, TranspileOptions(integer='i64', compact=False, license='none'))
+        self.assertTrue(result.success, result.diagnostics)
+        self.assertIn('.borrow().iter().cloned()', result.rust_source)
+        self.assertIn('.start..', result.rust_source)
+        self.exercise(source)
+
 
 def install_case(name,source):
     def test(self):

@@ -200,6 +200,9 @@ fn class_string_get(value:&NativeText,index:&NativeInt)->Result<NativeText,Strin
         let start=usize::try_from(indices.cursor).expect("validated slice index");
         return native_text_from_range(&text.as_str()[start..start+indices.remaining]);
     }
+    if indices.step == -1 {
+        return native_text_reverse_bytes(text, indices);
+    }
     let mut result=String::new();
     result.try_reserve(indices.len()).map_err(|_|"MemoryError: string is too large".to_string())?;
     for index in indices{result.push(text.as_bytes()[index]as char);}
@@ -215,6 +218,21 @@ fn native_text_from_range(part:&str)->Result<NativeText,String> {
 }
 ''',
 }
+
+
+_ASCII_REVERSE = r'''
+fn native_text_reverse_bytes(text:&NativeText,indices:NativeSlice)->Result<NativeText,String> {
+    let stop = usize::try_from(indices.cursor).expect("validated slice index")+1;
+    let source = &text.as_bytes()[stop-indices.remaining..stop];
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(source.len()).map_err(|_|"MemoryError: string is too large".to_string())?;
+    bytes.extend_from_slice(source);
+    bytes.reverse();
+    let result = String::from_utf8(bytes)
+        .unwrap_or_else(|error| error.into_bytes().into_iter().map(char::from).collect());
+    Ok(NativeText::from(result))
+}
+'''
 
 
 def _text_kernel(string_mode):
@@ -247,6 +265,8 @@ def apply_cached_text(source,string_mode,*,class_repr=True):
     for start,end,replacement in reversed(edits):source=source[:start]+replacement+source[end:]
     kernel=_text_kernel(string_mode)
     helpers=_ASCII_HELPERS if string_mode=='ascii'else HELPERS
+    if string_mode=='ascii' and 'native_text_slice' in identifiers:
+        helpers+=_ASCII_REVERSE
     if "native_big_text_codepoint"in identifiers:
         helpers+=r'''fn native_big_text_codepoint(value:&NativeText,index:&Int)->Result<u32,String> {
     let index=index.to_i128().ok_or_else(||"IndexError: string index out of range".to_string())?;

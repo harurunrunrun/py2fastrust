@@ -193,6 +193,18 @@ def format_value(emitter,node,value,specification,*,identity=None):
         return conversion(emitter,node,value,115)
     if tag=='complex'and specification.constant!='':
         raise ClassUnsupported(node,'complex formatting with a nonempty or dynamic specification requires its numeric format protocol; this native complex carrier currently supports str/repr and empty format specifications',types=(('value',value.kind),),proof='complex numeric format specification')
+    if tag == 'int' and emitter.model.integer in {'i64', 'i128'} and isinstance(specification.constant, str):
+        radix = re.fullmatch(r'(?:0([1-9][0-9]?))?([boxX])', specification.constant)
+        if radix is not None:
+            width = int(radix[1] or 1)
+            presentation = radix[2]
+            rendered = (
+                f'{{let padded_integer={emitter.number(value)};let _=&({spec});'
+                'let magnitude=padded_integer.unsigned_abs();'
+                f'NativeText::from(if padded_integer<0{{format!("-{{:0{width - 1}{presentation}}}",magnitude)}}'
+                f'else{{format!("{{:0{width}{presentation}}}",magnitude)}})}}'
+            )
+            return Expression(rendered, 'str')
     _display_protocol(emitter,node,value.kind,False,set())
     emitter.model.formatting_required=True
     if tag in {'int','bool','int_bool'}:

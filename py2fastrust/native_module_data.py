@@ -164,6 +164,7 @@ def prepare(model):
     if not candidates:return model.native_module_data
     names = {model.display_name(name) for name in candidates}
     row_accesses = {}
+    resizable = set()
     for plan in plans:
         parents = _parents(plan.node)
         for node in _own_nodes(plan):
@@ -187,6 +188,10 @@ def prepare(model):
                     allowed = _scalar_access(model, plan, parent.slice)
                     if allowed and isinstance(grandparent, ast.AugAssign):
                         allowed = _scalar_access(model, plan, grandparent.value)
+                elif isinstance(parent, ast.Attribute):
+                    allowed = _scalar_access(model, plan, grandparent.args[0])
+                    if allowed:
+                        resizable.add(resolved)
                 else:
                     allowed = isinstance(parent, ast.Call)
             if not allowed:
@@ -199,15 +204,16 @@ def prepare(model):
     for index, (resolved, (statement, kind, raw, array, position)) in enumerate(candidates.items()):
         if resolved in rejected:continue
         model.native_module_data[resolved] = Global(resolved, index, kind, raw, statement, array, position is None)
-    model.native_module_data_groups = _packed_groups(model, plans, row_accesses.values())
+    model.native_module_data_groups = _packed_groups(model, plans, row_accesses.values(), resizable)
     return model.native_module_data
 
 
-def _packed_groups(model, plans, row_accesses):
+def _packed_groups(model, plans, row_accesses, resizable):
     """Find consecutive, equally sized lists with related row accesses."""
     from .native_classes import shape
 
-    items = {item.initializer:item for item in model.native_module_data.values() if item.late}
+    items = {item.initializer:item for item in model.native_module_data.values()
+             if item.late and item.name not in resizable}
     if len(items) < 2:return {}
     owners = {}
     for plan in plans:
@@ -356,7 +362,8 @@ def read(emitter, node):
         if item is None:return None
         before, value = emitter.capture(emitter.expression(node.args[0]))
         stored = _store_value(emitter, item, value, node)
-        return Expression('{' + before + f'class_data_push_{item.index}({stored})' + '}', 'none')
+        binding = _check_binding(emitter, item, node.func.value)
+        return Expression('{' + binding + before + f'class_data_push_{item.index}({stored})' + '}', 'none')
     item = selected(emitter, node.args[0])
     if item is None or emitter.model.builtin_identity(emitter.plan, node.func, {}) != BuiltinIdentity('len'):return None
     before = _check_binding(emitter, item, node.args[0])

@@ -268,9 +268,34 @@ class Registry:
             result=emitter.expression(expression.node.elt)
             from .native_statement_lifetimes import unbraced_expression
             body+='return Ok(Some('+unbraced_expression(emitter.coerce(result,shape(expression.iterator.element),expression.node.elt))+'));}'
+            body=self.bit_scan(emitter,expression)+body
         layout='struct ClassRetainedExpressionFrame_'+i+'{'+','.join(fields)+'}'
         if not body:return layout
         return layout+'\nfn class_retained_expression_resume_'+i+'(frame:&mut ClassRetainedExpressionFrame_'+i+')->ClassResult<Option<'+emitter.rust_type(shape(expression.iterator.element))+'>>{let class_scope=frame.scope.clone();'+body+'}'
+
+    def bit_scan(self,emitter,expression):
+        from .native_classes import shape
+        clause,=expression.node.generators
+        # A finite union of outer cursors has no single record to scan.
+        source=getattr(expression.outer,'record',None)
+        if (source is None or self.model.integer!='bigint' or source.operation!='source'
+                or shape(source.source)!='range' or shape(expression.iterator.element)!='int'):
+            return ''
+        selected=bit_selection(emitter,clause,expression.node.elt)
+        if selected is None:
+            return ''
+        owner,shift=map(emitter.expression,selected)
+        self.model.retained_bit_scan=True
+        # These two name reads and the typed slice are free of user callbacks.
+        # A failed guard leaves the cursor untouched for the ordinary resume.
+        return (
+            'if let Ok(Some(found))=(||->ClassResult<Option<Option<NativeInt>>>{'
+            f'let values={owner.code};let bit={shift.code};'
+            'let Ok(values)=values.try_borrow()else{return Ok(None);};'
+            'let Ok(mut outer)=frame.outer.try_borrow_mut()else{return Ok(None);};'
+            'Ok(class_retained_bit_scan(&mut outer.source,&values,&bit))'
+            '})(){return Ok(found);}'
+        )
 
     def generate_nested(self,emitter,expression,fields,bindings):
         from .native_classes import Expression,shape,ClassUnsupported
@@ -352,7 +377,62 @@ class Registry:
         for kind in(expression.outer,*expression.inners,shape(expression.iterator.element),*(kind for _,kind in self.bindings(expression))):check(kind)
         environment(expression.scope)
 
-    def runtime(self):return '\n'.join(record.helper for record in self.records if record.emitted and record.helper is not None)
+    def runtime(self):
+        functions=[record.helper for record in self.records if record.emitted and record.helper is not None]
+        if getattr(self.model,'retained_bit_scan',False):
+            functions.append(BIT_SCAN)
+        return '\n'.join(functions)
+
+
+def bit_selection(emitter,clause,result):
+    from .native_classes import shape
+    from .native_integer_windows import split
+    from .native_types import ListType
+
+    target=clause.target
+    if (not isinstance(target,ast.Name) or not isinstance(result,ast.Name)
+            or result.id!=target.id or len(clause.ifs)!=1):
+        return None
+    window=split(clause.ifs[0])
+    if window is None:
+        return None
+    shifted,mask=window
+    item,bit=shifted.left,shifted.right
+    if (mask!=1 or not isinstance(item,ast.Subscript) or not isinstance(item.value,ast.Name)
+            or not isinstance(item.slice,ast.Name) or item.slice.id!=target.id
+            or item.value.id==target.id or not isinstance(bit,(ast.Name,ast.Constant))
+            or isinstance(bit,ast.Name) and bit.id==target.id):
+        return None
+    records=emitter.model.records
+    receiver=records.get((emitter.plan.index,id(item.value)))
+    shift=records.get((emitter.plan.index,id(bit)))
+    if receiver is None or shift is None or shape(receiver)!=ListType('int') or shape(shift)!='int':
+        return None
+    return item.value,bit
+
+
+BIT_SCAN = """
+fn class_retained_bit_scan(cursor:&mut NativeRange,values:&[NativeInt],bit:&NativeInt)
+        ->Option<Option<NativeInt>> {
+    if !cursor.ascending || cursor.step.to_usize()!=Some(1) {return None;}
+    if cursor.cursor>=cursor.stop {return Some(None);}
+    let (start,stop)=(cursor.cursor.to_usize()?,cursor.stop.to_usize()?);
+    let found=class_scan_bit_span(values,start,stop,bit)?;
+    cursor.cursor=class_from_usize(found.map_or(stop,|offset|start+offset+1));
+    Some(found.map(|offset|class_from_usize(start+offset)))
+}
+"""
+
+BIT_SCAN_SPAN = """
+fn class_scan_bit_span(values:&[NativeInt],start:usize,stop:usize,bit:&NativeInt)
+        ->Option<Option<usize>> {
+    let bit=bit.to_usize()?;
+    let span=values.get(start..stop)?;
+    let limb=bit/32;
+    let mask=1_u32<<(bit%32);
+    Some(span.iter().position(|value|value.bit_in_limb(limb,mask)))
+}
+"""
 
 
 class Adapter:
@@ -389,7 +469,10 @@ ADAPTER=Adapter()
 
 def runtime(model):
     value=getattr(model,'retained_generators',None)
-    return ''if value is None else value.runtime()
+    body=''if value is None else value.runtime()
+    if getattr(model,'retained_bit_scan',False) or getattr(model,'immediate_bit_scan',False):
+        body+='\n'+BIT_SCAN_SPAN
+    return body
 
 
 def analyze_method(model,plan,node,owner,arguments,keywords,environment):

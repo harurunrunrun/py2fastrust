@@ -105,7 +105,7 @@ def _settled(emitter,node,plan,layout):
     if layout.environment_type is not None:return False
     from .native_constant_divisors import settled_module_function
     unit=emitter.model.unit
-    if settled_module_function(unit,node)is not plan.node:return False
+    if settled_module_function(unit,node,emitter.plan.node)is not plan.node:return False
     origin=getattr(unit,'original_unit',None)
     if origin is None:return True
     try:return origin(node).name==unit.main.name

@@ -4,7 +4,7 @@ import ast
 
 def emit(emitter,node,setup,reference,old_kind):
     from .native_scalar_effects import scalar_rhs
-    if reference[0]!='index' or old_kind!='int':return None
+    if reference[0] not in {'index','list_region'} or old_kind!='int':return None
     _,owner,index,stored=reference
     operators={ast.BitAnd:0,ast.BitOr:1,ast.BitXor:2}
     opcode=operators.get(type(node.op))
@@ -14,12 +14,19 @@ def emit(emitter,node,setup,reference,old_kind):
             or not isinstance(right.value,ast.Name)
             or not scalar_rhs(right.slice,emitter.kind)):
         return None
-    # Physical vector/record/region places have their own storage contracts.
-    # Only the shared typed-list representation can use these Rc loans.
     rhs_setup,rhs_reference=emitter.reference(right)
-    if rhs_reference[0]!='index' or rhs_reference[3]!='int':return None
+    if rhs_reference[0]!=reference[0] or rhs_reference[3]!='int':return None
     _,rhs_owner,rhs_index,_=rhs_reference
     left_offset,right_offset=emitter.fresh(),emitter.fresh()
+    if reference[0]=='list_region':
+        if owner.guard!=rhs_owner.guard or not owner.mutable:return None
+        storage=owner.storage()
+        left_check=emitter.at(f'class_index(&({emitter.number(index)}),{storage}.len())',node.target)
+        right_check=emitter.at(f'class_index(&({emitter.number(rhs_index)}),{storage}.len())',right)
+        emitter.model.integer_list_bitplaces=True
+        return ('{'+setup+f'let {left_offset}={left_check};'+rhs_setup
+                +f'let {right_offset}={right_check};'
+                +f'class_slice_integer_bitop(&mut {owner.storage(True)}[..],{left_offset},{right_offset},{opcode});'+'}')
     left_check=emitter.at(f'class_index(&({emitter.number(index)}),{owner.code}.borrow().len())',node.target)
     right_check=emitter.at(f'class_index(&({emitter.number(rhs_index)}),{rhs_owner.code}.borrow().len())',right)
     # The old LHS get must succeed before the RHS owner or index is evaluated.
@@ -40,12 +47,15 @@ def runtime(model):
 #[inline]
 fn class_integer_bitop_assign(left:&mut NativeInt,right:&NativeInt,operation:u8){'''+update+'''}
 #[inline]
+fn class_slice_integer_bitop(values:&mut [NativeInt],i:usize,j:usize,operation:u8){
+    if i==j {if operation==2 {values[i]='''+zero+''';} return;}
+    if i<j {let (a,b)=values.split_at_mut(j);class_integer_bitop_assign(&mut a[i],&b[0],operation);}
+    else {let (a,b)=values.split_at_mut(i);class_integer_bitop_assign(&mut b[0],&a[j],operation);}
+}
+#[inline]
 fn class_list_integer_bitop(left:&ClassList<NativeInt>,i:usize,right:&ClassList<NativeInt>,j:usize,operation:u8){
     if Rc::ptr_eq(left,right){
-        let mut values=left.borrow_mut();
-        if i==j {if operation==2 {values[i]='''+zero+''';} return;}
-        if i<j {let (a,b)=values.split_at_mut(j);class_integer_bitop_assign(&mut a[i],&b[0],operation);}
-        else {let (a,b)=values.split_at_mut(i);class_integer_bitop_assign(&mut b[0],&a[j],operation);}
+        class_slice_integer_bitop(&mut left.borrow_mut(),i,j,operation);
     }else{
         let right=right.borrow();let mut left=left.borrow_mut();
         class_integer_bitop_assign(&mut left[i],&right[j],operation);
