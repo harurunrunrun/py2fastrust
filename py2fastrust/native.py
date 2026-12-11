@@ -1848,6 +1848,10 @@ class _Generator:
                 zero = test.constant is not None and not bool(test.constant)
                 initialization, body, joined = self.finish_loop(node, environment, widened, context, body, remaining,
                                                                nonempty, not zero, zero)
+                if nonempty and not any(kind == "break" for _, kind, _ in context["edges"]):
+                    # An always-true test without a reached break never exits
+                    # normally; `loop` keeps that divergence visible to Rust.
+                    return f"{refinement}\n{header_initializers}\n{initialization}\n'{label}: loop {{\n{body}\n}}", None
                 return f"{refinement}\n{header_initializers}\n{initialization}\n'{label}: while {self.truth(test)} {{\n{body}\n}}", joined
             is_range = isinstance(node.iter, ast.Call) and isinstance(node.iter.func, ast.Name) and node.iter.func.id == "range"
             list_name = None

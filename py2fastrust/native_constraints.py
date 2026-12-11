@@ -1234,9 +1234,16 @@ class Solver:
                         self.iteration_access.incomplete()
                         header={name:UNKNOWN for name in header}
                 self.headers[(context,operation.site)]=header
-                otherwise=(yield Request(self._block,(operation.blocks[1],header,globals,locals,context)))
-                flow.normal=merge([otherwise.normal,*body.breaks]);flow.breaks+=otherwise.breaks;flow.continues+=otherwise.continues
-                flow.returns=flow.returns.join(body.returns).join(otherwise.returns)
+                from .native_assertions import literal_truth
+                if op=="while"and literal_truth(self.graph.nodes[operation.site].test) is True:
+                    # An always-true test has no exhaustion edge: the else
+                    # block never runs and only breaks leave the loop.
+                    flow.normal=merge(body.breaks)
+                    flow.returns=flow.returns.join(body.returns)
+                else:
+                    otherwise=(yield Request(self._block,(operation.blocks[1],header,globals,locals,context)))
+                    flow.normal=merge([otherwise.normal,*body.breaks]);flow.breaks+=otherwise.breaks;flow.continues+=otherwise.continues
+                    flow.returns=flow.returns.join(body.returns).join(otherwise.returns)
             elif op=="return":flow.returns=flow.returns.join((yield evaluate(args[0])) if args else value("none"));flow.normal=None
             elif op=="break":flow.breaks.append(state.copy());flow.normal=None
             elif op=="continue":flow.continues.append(state.copy());flow.normal=None
