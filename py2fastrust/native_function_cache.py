@@ -205,6 +205,9 @@ SCALARS = frozenset({'int','bool','int_bool','str','none'})
 def _key_kind(kind):
     from .native_types import alternatives
     if isinstance(kind,TupleType)and not getattr(kind,'_native_named_tuple',False):return all(_key_kind(field)for field in kind.fields)
+    from .native_types import TupleSequenceType
+    # A runtime-length tuple keys by its items in order, like a fixed tuple.
+    if type(kind)is TupleSequenceType:return _key_kind(kind.element)
     if kind in SCALARS:return True
     choices=alternatives(kind)
     if len(choices)>1 and set(choices)<=SCALARS:return True
@@ -221,6 +224,8 @@ def _key_type(emitter,kind):
     """Hash-table key layout: equal ints and bools (True == 1) share one integer key; unions are
     (tag, integer, text) with tag 0 for None, 1 for integers and booleans, 2 for str."""
     if isinstance(kind,TupleType):return '('+''.join(_key_type(emitter,field)+','for field in kind.fields)+')'
+    from .native_types import TupleSequenceType
+    if type(kind)is TupleSequenceType:return 'Vec<'+_key_type(emitter,kind.element)+'>'
     if kind in {'int','bool','int_bool'}:return emitter.rust_type('int')
     if kind in SCALARS:return emitter.rust_type(kind)
     from .native_types import alternatives
@@ -236,6 +241,11 @@ def _key_value(emitter,kind,code):
         held=emitter.fresh()
         fields=''.join(_key_value(emitter,field,'('+held+').'+str(index)+'.clone()')+','for index,field in enumerate(kind.fields))
         return '{let '+held+'='+code+';('+fields+')}'
+    from .native_types import TupleSequenceType
+    if type(kind)is TupleSequenceType:
+        held,item=emitter.fresh(),emitter.fresh()
+        value=_key_value(emitter,kind.element,'('+item+').clone()')
+        return '{let '+held+'='+code+';'+held+'.as_slice().iter().map(|'+item+'|'+value+').collect::<Vec<_>>()}'
     if kind in {'bool','int_bool'}:return emitter.number(Expression('('+code+')',kind))
     if kind in SCALARS:return code
     from .native_types import alternatives
@@ -263,7 +273,20 @@ def _value_kind(kind):
     if isinstance(kind,TupleType)and not getattr(kind,'_native_named_tuple',False):return all(_value_kind(field)for field in kind.fields)
     # A runtime-length tuple is a shared Rc: every hit returns the same tuple object.
     if type(kind)is TupleSequenceType:return _value_kind(kind.element)
-    return kind in {'int','bool','str','none','float'}
+    from .native_types import UnionType,NullableType
+    # A union of immutable values (int ** int is int or float) is a copied value too.
+    if isinstance(kind,UnionType):return all(_value_kind(choice)for choice in kind.alternatives)
+    if isinstance(kind,NullableType):return _value_kind(kind.value)
+    return kind in {'int','bool','int_bool','str','none','float'}
+
+
+def _shared_handle(emitter,kind):
+    """A builtin list stored as one Rc handle (ClassList): every hit clones the
+    handle, so all callers share the cached object as with CPython's cache."""
+    from .native_classes import domain
+    from .native_types import alternatives
+    if len(alternatives(kind))!=1 or domain(kind)!='list':return False
+    return emitter.rust_type(kind).startswith('ClassList<')
 
 
 def wrap(emitter,node,record,callee,parameters,arguments,call):
@@ -279,8 +302,8 @@ def wrap(emitter,node,record,callee,parameters,arguments,call):
     result=shape(callee.result)
     if not all(_key_kind(kind)for kind in kinds):
         raise _unsupported(node,'this cache key needs Python hash/equality for its argument types (for example float or mixed int/bool keys that compare equal); only exact int, bool, str, None and tuples of them are implemented')
-    if not _value_kind(result):
-        raise _unsupported(node,'the cached result is a mutable or identity-bearing object that every hit must share; only immutable scalar and tuple results are implemented')
+    if not _value_kind(result)and not _shared_handle(emitter,result):
+        raise _unsupported(node,'the cached result is a mutable or identity-bearing object that every hit must share; only immutable scalar and tuple results and shared list handles are implemented')
     # _make_key: the call shape (positional count and keyword order) is part of the key,
     # so f(3), f(3, 0) and f(3, bias=0) are distinct entries even when defaults agree.
     if record.shapes is None:record.shapes={}

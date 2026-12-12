@@ -6,7 +6,7 @@ from .native_types import alternatives
 
 TAILMATCH=frozenset({'startswith','endswith'})
 NAMES=frozenset({'find','rfind','index','rindex','count'}) | TAILMATCH
-BYTEARRAY_SEARCHES=TAILMATCH | {'count'}
+BYTEARRAY_SEARCHES=TAILMATCH | {'count','find','rfind','index','rindex'}
 SIGNATURE=FunctionSignature.declaration(('sub','start','end'),positional_only=('sub','start','end'),default_names=('start','end'))
 
 
@@ -165,7 +165,7 @@ def emit_search(emitter,node,name,receiver,arguments,keywords,wanted):
             return '{let '+counted+'='+result+';'+value+'}'
         function='native_frame_text_search'if kind=='str'else'native_frame_bytes_rsearch'if reverse else'native_frame_bytes_search'
         found,index=(emitter.fresh()for _ in range(2))
-        result=emitter.at(function+'(&('+owner+'),'+needle+','+start+','+stop+(','+str(reverse).lower()if kind=='str'else'')+')',node)
+        result=emitter.at(function+'('+view+','+needle+','+start+','+stop+(','+str(reverse).lower()if kind=='str'else'')+')',node)
         absent=(_error(emitter,node,'int','"ValueError: '+('substring'if kind=='str'else'subsection')+' not found".to_owned()').code
                 if raising else emitter.literal(-1))
         code='{let '+found+'='+result+';match '+found+'{Some('+index+')=>class_from_usize('+index+'),None=>'+absent+'}}'

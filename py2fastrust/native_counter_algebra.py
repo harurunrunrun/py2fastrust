@@ -27,7 +27,8 @@ def _counter_kinds(value):
 
 def analyze(model, plan, node, operator, left, right, identity):
     from .native_classes import Cell
-    if isinstance(node, ast.AugAssign) and isinstance(operator, ast.Sub):
+    if isinstance(node, ast.AugAssign) and isinstance(operator, (ast.Sub, ast.Add)):
+        # __iadd__/__isub__: update self[elem] for every item of other, then _keep_positive().
         return _analyze_inplace_subtract(model, plan, node, left, right)
     if not isinstance(node, ast.BinOp) or not isinstance(operator, OPERATORS):
         return None
@@ -65,7 +66,7 @@ def _analyze_inplace_subtract(model, plan, node, left, right):
         for operand in operands:
             kind = shape(operand.record.value)
             if kind not in {'int', 'bool', 'int_bool'} and not isinstance(kind, EmptyType):
-                raise ClassUnsupported(node, 'in-place Counter subtraction supports integral counts; other numeric/count comparison protocols are not implemented',
+                raise ClassUnsupported(node, 'in-place Counter addition and subtraction support integral counts; other numeric/count comparison protocols are not implemented',
                                        types=(('count', kind),), proof='in-place Counter count protocol')
     for target in targets:
         for source in sources:
@@ -147,7 +148,7 @@ def _combine(emitter, node, operator, result, left, right):
 def emit(emitter, operator, left, right, node, wanted):
     from .native_classes import Expression
     from .native_unions import project, union_kind
-    if isinstance(node, ast.AugAssign) and isinstance(operator, ast.Sub):
+    if isinstance(node, ast.AugAssign) and isinstance(operator, (ast.Sub, ast.Add)):
         return _emit_inplace_subtract(emitter, operator, left, right, node, wanted)
     if not isinstance(node, ast.BinOp) or not isinstance(operator, OPERATORS):
         return None

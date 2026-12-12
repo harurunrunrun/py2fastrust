@@ -452,7 +452,8 @@ class Builder:
     def statement(self,node):
         from .native_classes import Expression,shape,domain
         if isinstance(node,(ast.Pass,ast.Global,ast.Nonlocal)):return
-        if isinstance(node,(ast.Assign,ast.AnnAssign,ast.AugAssign,ast.Expr,ast.Assert))and not self.has_call(node):
+        deletes=isinstance(node,ast.Delete)and all(isinstance(target,(ast.Subscript,ast.Attribute))for target in node.targets)
+        if (isinstance(node,(ast.Assign,ast.AnnAssign,ast.AugAssign,ast.Expr,ast.Assert))or deletes)and not self.has_call(node):
             # Reuse complete established statement semantics for atomic native
             # regions: e.g. list *= mutates in place, map unpack is a fused
             # parser, and annotation-only targets still evaluate their inputs.

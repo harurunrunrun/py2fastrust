@@ -706,6 +706,13 @@ class Model:
                 self.register_function(node, node.name)
                 names.add(node.name)
             elif isinstance(node, ast.Import):
+                if (effects and [(value.name,value.asname)for value in node.names]==[("sys",None)]
+                        and "sys" in self.trusted_imports and isinstance(self.global_symbols.get("sys"),Cell)
+                        and self.global_symbols["sys"].tag=="sys"
+                        and not any(isinstance(value,ast.Name)and value.id=="sys"and not isinstance(value.ctx,ast.Load)
+                                    for value in ast.walk(self.tree))):
+                    # Rebinding the same sys module object after other statements.
+                    continue
                 if effects or any(value.name != "sys" for value in node.names) or "sys" not in self.trusted_imports:
                     raise ClassUnsupported(node)
                 for value in node.names:
@@ -1529,10 +1536,14 @@ class Model:
                 and self.builtin_identity(plan,node.args[0],environment)==BuiltinIdentity("int")
                 and self.iterators.immediate_integer_map(plan,node,environment)):
             words = self.expression(plan,node.args[1],environment)
-            member = self.item(words,node).root()
+            # The eager word parser reads a list of words; a text source maps
+            # its characters through the ordinary lazy map below.
+            if words.root().tag is None and not self.final:
+                return self.cell(plan,node)
+            member = self.item(words,node).root() if words.root().tag=="list" else Cell()
             if member.tag in {"str","bytes"}:
                 return self.cell(plan,node,"map_int",(words,))
-            if member.tag is None and not self.final:
+            if member.tag is None and words.root().tag=="list" and not self.final:
                 return self.cell(plan,node)
         receiver = None
         if isinstance(function,ast.Attribute):
@@ -1699,6 +1710,9 @@ class Model:
                 if len(arguments) != (1 if function.attr == "setrecursionlimit" else 0):
                     raise ClassUnsupported(node)
                 return self.cell(plan,node,"none" if arguments else "int")
+            from .native_stream_writelines import analyze as analyze_writelines
+            written=analyze_writelines(self,plan,node,receiver.tag,function.attr,arguments,keywords,environment)
+            if written is not None:return written
             from .native_class_stdio import member as reader_member,analyze as analyze_reader
             intrinsic=reader_member(receiver.tag,function.attr)
             if intrinsic is not None:
@@ -1793,6 +1807,9 @@ class Model:
         if method is not None:return method
         from .native_int_bit_methods import acquire as acquire_bit_method
         method=acquire_bit_method(self,plan,node,receiver)
+        if method is not None:return method
+        from .native_int_operator_methods import acquire as acquire_operator_method
+        method=acquire_operator_method(self,plan,node,receiver)
         if method is not None:return method
         from .native_class_text_predicates import acquire as acquire_text_predicate
         method=acquire_text_predicate(self,plan,node,receiver)
@@ -1942,6 +1959,8 @@ class Model:
                 from .native_list_slice_assignment import analyze as analyze_slice_store
                 if analyze_slice_store(self,plan,node,owner,value,environment):return
             index=self.expression(plan,node.slice,environment)
+            from .native_list_slice_assignment import analyze_object as slice_object_store
+            if slice_object_store(self,plan,node,owner,index,value,environment):return
             from .native_self_containers import analyze_item as recursive_item
             if recursive_item(self,plan,node,owner,index,value) is not None:return
             if array_slice_store(self,plan,node,owner,environment,index=index):return
@@ -2094,10 +2113,11 @@ class Model:
                         and len(node.targets)==1 and isinstance(node.targets[0],(ast.Tuple,ast.List))
                         and not any(isinstance(item,ast.Starred)for item in node.targets[0].elts)):
                     words = self.expression(plan,node.value.args[1],environment)
-                    member = self.item(words,node.value).root()
-                    if member.tag in {"str","bytes"}:
+                    # Only a list of words takes the eager parser (see call analysis).
+                    member = self.item(words,node.value).root() if words.root().tag in {"list",None} else Cell()
+                    if member.tag in {"str","bytes"} and words.root().tag=="list":
                         value = self.cell(plan,node.value,"map_int",(words,))
-                    elif member.tag is None and not self.final:
+                    elif member.tag is None and words.root().tag in {"list",None} and not self.final:
                         value = self.cell(plan,node.value)
                     else:
                         value = self.expression(plan,node.value,environment)
@@ -2132,7 +2152,9 @@ class Model:
                 from .native_assertions import analyze
                 analyze(self,plan,node,environment)
             elif isinstance(node,ast.Raise):
-                self.exceptions.analyze_raise(plan,node,environment)
+                from .native_exit import analyze_raise as analyze_exit_raise
+                if not analyze_exit_raise(self,plan,node,environment):
+                    self.exceptions.analyze_raise(plan,node,environment)
                 environment=None
             elif isinstance(node,ast.AugAssign):
                 left = self.expression(plan,node.target,environment)
@@ -2936,6 +2958,9 @@ class Emitter:
             from .native_int_bit_methods import read as read_bit_method
             method=read_bit_method(self,node,wanted)
             if method is not None:return method
+            from .native_int_operator_methods import read as read_operator_method
+            method=read_operator_method(self,node,wanted)
+            if method is not None:return method
             from .native_class_text_predicates import read as read_text_predicate
             method=read_text_predicate(self,node,wanted)
             if method is not None:return method
@@ -3406,6 +3431,9 @@ class Emitter:
                for attr in ('_native_partial', '_native_wraps_factory')) and isinstance(operator,(ast.Is,ast.IsNot,ast.Eq,ast.NotEq)):
             equal='Rc::ptr_eq(&('+left.code+'),&('+right.code+'))' if left.kind==right.kind else 'false'
             return '!('+equal+')' if isinstance(operator,(ast.IsNot,ast.NotEq)) else equal
+        from .native_int_operator_methods import compare as compare_operator_methods
+        operator_comparison=compare_operator_methods(operator,left,right,node)
+        if operator_comparison is not None:return operator_comparison
         from .native_int_bit_methods import compare as compare_bit_methods
         bit_comparison=compare_bit_methods(operator,left,right,node)
         if bit_comparison is not None:return bit_comparison
@@ -3433,6 +3461,10 @@ class Emitter:
                         code=f"{{let {held}=({number.code}).clone();{held}.imag==0.0&&{real}}}"
                     else:code="false"
                 return "!("+code+")"if isinstance(operator,ast.NotEq)else code
+            if isinstance(operator,(ast.Is,ast.IsNot))and a!=b:
+                # A complex object is never the same object as a value of another type.
+                code=f"{{let _=&({left.code});let _=&({right.code});{'true'if isinstance(operator,ast.IsNot)else'false'}}}"
+                return code
             raise ClassUnsupported(node,"complex comparison operators require native numeric comparison support",types=(("left",left.kind),("right",right.kind)),proof="complex comparison observer")
         if isinstance(operator,(ast.Is,ast.IsNot)):
             if a==b=='array':
@@ -3864,7 +3896,12 @@ class Emitter:
             if wanted.element == 'int_bool':
                 values = f"({values}).into_iter().map(NativeScalar::Int).collect::<Vec<_>>()"
             elif wanted.element != 'int':
-                raise ClassUnsupported(node)
+                # Later stores widened the element (for example to int | float):
+                # each parsed integer is stored as that element representation.
+                parsed,item,widened=self.fresh(),self.fresh(),self.fresh()
+                converted=self.coerce(Expression(item,'int'),wanted.element,node)
+                values=(f"{{let {parsed}={values};let mut {widened}=Vec::with_capacity({parsed}.len());"
+                        f"for {item} in {parsed}{{{widened}.push({converted});}}{widened}}}")
             return Expression(f"class_list({values})",wanted)
         setup,arguments = [],[]
         alias=self.model.records.get((self.plan.index,id(function)))
@@ -3887,6 +3924,10 @@ class Emitter:
         alias_kind = self.model.records.get((self.plan.index,id(function)))
         if alias_kind is not None and alias_kind.root().tag in self.model.STREAM_CALLABLES:
             name = alias_kind.root().tag
+        if receiver is not None and isinstance(function,ast.Attribute):
+            from .native_stream_writelines import emit as emit_writelines
+            written=emit_writelines(self,node,domain(receiver.kind),function.attr,arguments,list(keywords.items()),wanted)
+            if written is not None:return Expression("{"+"\n".join(setup)+written.code+"}",wanted)
         from .native_class_stdio import CALLABLES,member as reader_member,emit as emit_reader
         reader=name if name in CALLABLES else reader_member(domain(receiver.kind),function.attr)if receiver is not None else None
         if reader is not None:
@@ -4326,7 +4367,11 @@ class Emitter:
         from .native_owned_class_lists import initialize as initialize_owned_field
         initialized=initialize_owned_field(self,node)
         if initialized is not None:return initialized
-        if isinstance(node,ast.Raise):return self.model.exceptions.emit_raise(self,node)
+        if isinstance(node,ast.Raise):
+            from .native_exit import emit_raise as emit_exit_raise
+            exited=emit_exit_raise(self,node)
+            if exited is not None:return exited
+            return self.model.exceptions.emit_raise(self,node)
         from .native_context_managers import control_statement
         control=control_statement(self,node)
         if control is not None:return control
@@ -4777,6 +4822,7 @@ def _class_layouts(model,emitter):
     from .native_class_calls import synchronous
     result=[]
     for owner in model.classes.values():
+        from .native_dataclasses import slots_guard;slots_guard(model,owner)
         if not owner.used:continue
         from .native_copy_scalar_fields import selected,load
         copied=selected(model,owner)

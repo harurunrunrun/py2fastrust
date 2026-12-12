@@ -10,8 +10,11 @@ NAMES = frozenset({'count', 'index'})
 
 
 def _tuple_kind(kind):
-    from .native_types import TupleType, TupleSequenceType
-    return isinstance(kind, (TupleType, TupleSequenceType))
+    from .native_types import TupleType, TupleSequenceType, alternatives
+    # A union of tuple layouts (for example two runtime-length tuple
+    # allocations) dispatches per alternative.
+    choices = alternatives(kind)
+    return bool(choices) and all(isinstance(choice, (TupleType, TupleSequenceType)) for choice in choices)
 
 
 def requires_frames(unit, analysis):
@@ -50,6 +53,11 @@ def emit(emitter, node, receiver, arguments, wanted):
     from .native import _string
     if (emitter.plan.index, id(node)) not in getattr(emitter.model, 'tuple_method_sites', ()) or not _tuple_kind(receiver.kind):
         return None
+    from .native_unions import project, union_kind
+    if union_kind(receiver.kind):
+        code = project(receiver.kind, receiver.code,
+                       lambda kind, text: emit(emitter, node, Expression(text, kind), arguments, wanted).code)
+        return Expression(code, wanted)
     before, target = emitter.capture(arguments[0])
     holder = emitter.fresh()
     if isinstance(receiver.kind, TupleType):

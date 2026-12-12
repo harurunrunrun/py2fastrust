@@ -51,6 +51,50 @@ def analyze(model,plan,node,identity,arguments,keywords,*,factory):
     return factory(EMPTY)
 
 
+def raised_exit(model,plan,node,environment):
+    """``raise SystemExit`` / ``raise SystemExit(code)`` is what sys.exit(code) raises.
+
+    Returns the argument nodes (none or one) for the builtin class, else None.
+    """
+    import ast
+    exc=node.exc
+    if node.cause is not None or exc is None:return None
+    call=isinstance(exc,ast.Call)
+    name=exc.func if call else exc
+    if not isinstance(name,ast.Name)or name.id!='SystemExit':return None
+    from .references import UnboundReference
+    identity=model.builtin_identity(plan,name,environment)
+    # SystemExit is not in the core builtin table: a name with no program
+    # binding at all falls through to the builtins module.
+    unbound=(isinstance(identity,UnboundReference)and not identity.local and 'SystemExit' not in model.global_written_names)
+    if identity!=BuiltinIdentity('SystemExit')and not unbound:return None
+    if call and(exc.keywords or len(exc.args)>1 or any(isinstance(arg,ast.Starred)for arg in exc.args)):return None
+    return list(exc.args)if call else[]
+
+
+def analyze_raise(model,plan,node,environment):
+    arguments=raised_exit(model,plan,node,environment)
+    if arguments is None:return False
+    values=[model.expression(plan,argument,environment)for argument in arguments]
+    analyze(model,plan,node,BuiltinRef('sys','exit'),values,[],factory=lambda tag:model.cell(plan,node,tag))
+    return True
+
+
+def emit_raise(emitter,node):
+    from .native_types import EMPTY
+    if not getattr(emitter.model,'native_exit_used',False):return None
+    exc=node.exc
+    import ast
+    if not(isinstance(exc,ast.Name)and exc.id=='SystemExit'or isinstance(exc,ast.Call)and isinstance(exc.func,ast.Name)and exc.func.id=='SystemExit'):return None
+    if (emitter.plan.index,id(node))not in emitter.model.node_cells:return None
+    setup='';arguments=[]
+    for argument in (exc.args if isinstance(exc,ast.Call)else[]):
+        before,value=emitter.capture(emitter.expression(argument))
+        setup+=before;arguments.append(value)
+    result=emit(emitter,node,BuiltinRef('sys','exit'),arguments,[],EMPTY)
+    return '{'+setup+'let _='+result.code+';}'
+
+
 def never_returns(model,plan,node):
     """Only a completely resolved explicit call proves this abrupt edge."""
     import ast

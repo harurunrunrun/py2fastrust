@@ -336,6 +336,8 @@ class CallableCells:
             if round_descriptor(shape(owner),function.attr):return True
             from .native_int_bit_methods import captures_call as captures_bit_method
             if captures_bit_method(shape(owner),function.attr):return True
+            from .native_int_operator_methods import captures_call as captures_operator_method
+            if captures_operator_method(shape(owner),function.attr):return True
             from .native_class_text_predicates import descriptor_candidate
             if descriptor_candidate(shape(owner),function.attr):return True
             from .native_list_method_callables import supports as sequence_item_method
@@ -591,6 +593,10 @@ def analyze_values(provider,plan,node,callee,arguments,positional,keywords,envir
         from .native_round_descriptors import RoundMethod,analyze_call as analyze_round_method
         if isinstance(branch,RoundMethod):
             value=analyze_round_method(self.model,plan,node,branch,positional,keywords,environment)
+            if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
+        from .native_int_operator_methods import OperatorMethod,analyze_call as analyze_operator_method
+        if isinstance(branch,OperatorMethod):
+            value=analyze_operator_method(self.model,plan,node,branch,positional,keywords)
             if not self.model.namespace.contribute(result,value,node,force=True):self.model.contribute(result,value,node)
         from .native_int_bit_methods import BitMethod,analyze_call as analyze_bit_method
         if isinstance(branch,BitMethod):
@@ -872,6 +878,8 @@ def emit_values(emitter,node,site,callee,positional,keywords,wanted,*,source_cal
         if is_list_bound_method(kind):return emit_list_bound_method(emitter,node,kind,site.mapping_methods[kind],code,positional,keywords,wanted).code
         from .native_round_descriptors import RoundMethod,emit_call as emit_round_method
         if isinstance(kind,RoundMethod):return emit_round_method(emitter,node,kind,code,positional,keywords,wanted)
+        from .native_int_operator_methods import OperatorMethod,emit_call as emit_operator_method
+        if isinstance(kind,OperatorMethod):return emit_operator_method(emitter,node,kind,code,positional,keywords,wanted)
         from .native_int_bit_methods import BitMethod,emit_call as emit_bit_method
         if isinstance(kind,BitMethod):return emit_bit_method(emitter,node,kind,code,positional,keywords,wanted)
         from .native_class_text_predicates import is_method as is_text_predicate,emit_call as emit_text_predicate

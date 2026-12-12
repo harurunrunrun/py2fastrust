@@ -18,8 +18,10 @@ def _sites(model):
 def analyze(model, plan, node, receiver, arguments, keywords, environment):
     from .native_set_algebra import _set_kinds
     from .native_classes import ClassUnsupported, Cell, shape
-    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ('difference', 'difference_update')):return None
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ('difference', 'difference_update', 'isdisjoint', 'union')):return None
     name = node.func.attr
+    if name == 'isdisjoint':return _analyze_disjoint(model, plan, node, receiver, arguments, keywords, environment)
+    if name == 'union':return _analyze_union(model, plan, node, receiver, arguments, keywords, environment)
     receivers = _set_kinds(receiver, frozen=False)
     if receivers is None:return None
     if keywords or any(isinstance(argument, ast.Starred) for argument in node.args):return None
@@ -45,12 +47,98 @@ def analyze(model, plan, node, receiver, arguments, keywords, environment):
     return model.cell(plan, node, record.kind if record is not None else 'none')
 
 
+def _analyze_disjoint(model, plan, node, receiver, arguments, keywords, environment):
+    """set_isdisjoint with a non-set argument: iterate it, stop at the first member."""
+    from .native_set_algebra import _set_kinds
+    from .native_classes import ClassUnsupported, Cell, shape
+    receivers = _set_kinds(receiver, frozen=True)
+    if receivers is None or keywords or len(arguments) != 1 or isinstance(node.args[0], ast.Starred):return None
+    if arguments[0].root().tag is None and not model.final:return model.cell(plan, node)
+    if _set_kinds(arguments[0], frozen=True) is not None:return None
+    if len(receivers) != 1:
+        raise ClassUnsupported(node, 'set.isdisjoint over a union of sets needs per-alternative tables', types=(('receiver', shape(receiver)),), proof='set isdisjoint operand protocol')
+    source = model.iterators.source(plan, node, arguments[0], ('set_isdisjoint', 0), environment=environment)
+    model.iterators.demand(plan, node, Cell(source), environment)
+    _sites(model)[(plan.index, id(node))] = ('isdisjoint', None, [source])
+    return model.cell(plan, node, 'bool')
+
+
+def _analyze_union(model, plan, node, receiver, arguments, keywords, environment):
+    """set.union(*others): copy the receiver, then add every item of each operand in order."""
+    from .native_set_algebra import _set_kinds
+    from .native_classes import ClassUnsupported, Cell, shape
+    receivers = _set_kinds(receiver, frozen=False)
+    if receivers is None or keywords or any(isinstance(argument, ast.Starred) for argument in node.args):return None
+    if any(argument.root().tag is None for argument in arguments) and not model.final:return model.cell(plan, node)
+    plans = [None if _set_kinds(argument, frozen=True) is not None else 'iterable' for argument in arguments]
+    if all(item is None for item in plans) and len(arguments) == 1:return None
+    if len(receivers) != 1:
+        raise ClassUnsupported(node, 'set.union over a union of sets needs per-alternative tables', types=(('receiver', shape(receiver)),), proof='set union operand protocol')
+    record = model.mappings.record(plan, node, 'set', 'union_copy')
+    model.mappings.contribute_key(record, receivers[0].record.key, node)
+    for index, argument in enumerate(arguments):
+        if plans[index] is None:
+            for kind in _set_kinds(argument, frozen=True):model.mappings.contribute_key(record, kind.record.key, node)
+            continue
+        source = model.iterators.source(plan, node, argument, ('set_union', index), environment=environment)
+        model.mappings.contribute_key(record, model.iterators.demand(plan, node, Cell(source), environment), node)
+        plans[index] = source
+    _sites(model)[(plan.index, id(node))] = ('union', record, plans)
+    return model.cell(plan, node, record.kind)
+
+
+def _emit_union(emitter, node, record, plans):
+    from .native_classes import Expression
+    sets = emitter.model.mappings.cpython_sets
+    before, receiver = emitter.capture(emitter.expression(node.func.value))
+    values = []
+    for argument in node.args:
+        more, value = emitter.capture(emitter.expression(argument))
+        before += more
+        values.append(value)
+    record.emitted = True
+    target = Expression(emitter.fresh(), record.kind)
+    code = 'let ' + target.code + '=' + sets.new(emitter, record) + ';' + sets.merge(emitter, node, target, receiver)
+    for value, source in zip(values, plans):
+        if source is None:
+            code += sets.merge(emitter, node, target, value)
+            continue
+        cursor = emitter.model.iterators.construct(emitter, node, value, kind=source)
+        setup, cursor = emitter.capture(cursor)
+        pulled = emitter.model.iterators.pull(emitter, node, cursor)
+        item = emitter.fresh()
+        code += '{' + setup + 'while let Some(' + item + ')=(' + pulled.code + '){' + sets.insert(emitter, node, target, Expression(item, pulled.kind)) + '}}'
+    wanted = emitter.kind(node)
+    return Expression('{' + before + code + emitter.coerce(Expression(target.code, record.kind), wanted, node) + '}', wanted)
+
+
+def _emit_disjoint(emitter, node, source):
+    from .native_classes import Expression
+    before, receiver = emitter.capture(emitter.expression(node.func.value))
+    more, value = emitter.capture(emitter.expression(node.args[0]))
+    target = Expression(emitter.fresh(), receiver.kind)
+    cursor = emitter.model.iterators.construct(emitter, node, value, kind=source)
+    setup, cursor = emitter.capture(cursor)
+    pulled = emitter.model.iterators.pull(emitter, node, cursor)
+    item, found = emitter.fresh(), emitter.fresh()
+    from .native_unions import project
+    # The membership test raises CPython's unhashable-key TypeError.
+    member = project(pulled.kind, item, lambda kind, code: emitter.model.mappings.comparison(
+        emitter, ast.In(), Expression('(' + code + ').clone()', kind), target, node))
+    code = (before + more + 'let ' + target.code + '=(' + receiver.code + ').clone();' + setup + 'let mut ' + found + '=false;'
+            'while let Some(' + item + ')=(' + pulled.code + '){if ' + member + '{' + found + '=true;break;}}')
+    wanted = emitter.kind(node)
+    return Expression('{' + code + emitter.coerce(Expression('!' + found, 'bool'), wanted, node) + '}', wanted)
+
+
 def emit(emitter, node):
     from .native_classes import Expression, shape
     from .native_set_algebra import _inplace
     site = _sites(emitter.model).get((emitter.plan.index, id(node)))
     if site is None:return None
     name, record, plans = site
+    if name == 'isdisjoint':return _emit_disjoint(emitter, node, plans[0])
+    if name == 'union':return _emit_union(emitter, node, record, plans)
     sets = emitter.model.mappings.cpython_sets
     before, receiver = emitter.capture(emitter.expression(node.func.value))
     values = []

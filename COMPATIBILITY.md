@@ -3021,6 +3021,46 @@ positioned diagnostics.
 - Modules: a module that defines `__getattr__` still exports the names it
   always binds.
 
+Bound binary special methods of integers (`bit.__and__`, `n.__rsub__` and
+the other arithmetic, shift and bitwise forms) are stored values. A call
+with one integer argument is the corresponding operator; a non-integer
+argument (NotImplemented) receives a positioned diagnostic. A runtime-length
+tuple's bound `__getitem__` indexes the tuple with tuple index errors.
+
+Direct `sys.stdout.writelines` and `sys.stderr.writelines` calls write each
+item of any iterable through `write()`, so items before a non-string item
+stay written. `raise SystemExit` and `raise SystemExit(code)` of the builtin
+class terminate like `sys.exit(code)`. A repeated plain `import sys` after
+other statements rebinds the same module.
+
+`yield from` delegates to source generators, generator expressions and
+builtin iterators as well as lists. A delegate with `finally` blocks, and a
+generator delegate of a generator that is thrown into or closed, receive a
+positioned diagnostic, as does a recursive generator (unbounded recursive
+resume). Source generators accept `del` of items, slices and attributes.
+
+`@dataclass(slots=True)` is accepted. Attribute creation outside the fields
+and `__dict__`, `__slots__`, `__weakref__`, `vars`, `setattr`, `delattr`
+and `__getstate__` reflection receive a positioned diagnostic.
+
+Calls with one starred argument: `complex(*values)` exhausts the iterable,
+then binds zero to two numbers; `itertools.chain(*values)` snapshots the
+expanded argument at the call. Starred items in list displays accept any
+iterator, iterable or generator.
+
+`set.isdisjoint` and `set.union` accept dictionaries and other iterables;
+`isdisjoint` stops at the first member and raises the unhashable-key error.
+`bytearray.find`, `rfind`, `index` and `rindex` share the bytes search.
+`random.choice` accepts `str` and `bytes`. `Counter += mapping` updates in
+place and keeps positive counts. `tuple.count` and `tuple.index` accept a
+union of tuple layouts. A list store through a stored slice object uses
+slice assignment. Comprehensions iterate runtime-length tuples.
+
+`functools.cache` and `lru_cache` accept results that are unions or
+optionals of immutable scalars, runtime-length tuple keys of exact scalars,
+and builtin list results, which every hit shares. Dictionary and set
+results keep the positioned diagnostic.
+
 ## Retained internal runtime implementation
 
 The following inventory describes code and regression coverage retained for

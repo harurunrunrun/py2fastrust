@@ -77,7 +77,9 @@ def analyze(model, plan, node, identity, captured_arg_cells, kw_pairs, environme
     if binding_error(identity.name, captured_arg_cells, kw_pairs) is None:
         for index, value in enumerate(captured_arg_cells):
             kind = shape(value)
-            if kind is None and not model.final:
+            from .native_types import EmptyType
+            # An element with no producer yet (EmptyType) is provisional until the final pass.
+            if (kind is None or isinstance(kind, EmptyType)) and not model.final:
                 continue
             if identity.name == 'dist':
                 if not all(isinstance(choice, TupleType) and all(_real_kind(field) for field in choice.fields) for choice in alternatives(kind)):

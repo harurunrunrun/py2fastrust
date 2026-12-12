@@ -225,7 +225,8 @@ for _name in tuple(vars(iterator_tests.IteratorExecutionTests)):
 
 class SourceGeneratorGuards(unittest.TestCase):
  def test_unsupported_suspension_protocols_are_diagnosed(self):
-  cases=(('yield from (1,)','delegat'),('x=yield 1','send'),('try:\n yield 1\nfinally:\n yield 2','cleanup'))
+  # yield from a non-list iterable converts now (#593, tests/test_native_source_yield_from_iterators.py).
+  cases=(('x=yield 1','send'),('try:\n yield 1\nfinally:\n yield 2','cleanup'))
   for body,fragment in cases:
    src='def values():\n '+body.replace('\n','\n ')+'\nprint(list(values()))\n'
    with self.subTest(src=src):

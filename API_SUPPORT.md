@@ -377,6 +377,10 @@ prevents resizing until it is released.
 bounds using builtin integer or buffer patterns. It borrows the live
 receiver and scans single-byte patterns without an allocation.
 
+`bytearray.find()`, `rfind()`, `index()` and `rindex()` use the same
+bytes search over the live buffer, with optional bounds, integer or
+buffer patterns and the `subsection not found` error.
+
 Bytes and bytearray `decode()` accept literal UTF-8 aliases with
 `strict`, `ignore` or `replace`, and literal ASCII aliases with
 `strict`. Bytearray decoding reads the live buffer at invocation.

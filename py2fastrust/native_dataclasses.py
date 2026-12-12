@@ -41,6 +41,7 @@ class Record:
     validated: bool = False
     user_methods: frozenset = frozenset()
     frozen: bool = False
+    slots: bool = False
 
     def generates(self, name):return name not in self.user_methods
 
@@ -63,7 +64,7 @@ def options(node):
     for keyword in node.keywords:
         value = keyword.value
         if keyword.arg is None or not (isinstance(value, ast.Constant) and type(value.value) is bool):return None
-        if keyword.arg == 'frozen':result['frozen'] = value.value
+        if keyword.arg in ('frozen', 'slots'):result[keyword.arg] = value.value
         elif OPTION_DEFAULTS.get(keyword.arg, not value.value) != value.value:return None
     return result
 
@@ -142,12 +143,32 @@ def plan(model, owner):
             if any(isinstance(item, ast.Attribute) and item.attr in names for target in targets for item in ast.walk(target)) or isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and child.func.id == 'setattr':
                 raise _unsupported(child, 'assigning a field of a frozen dataclass raises dataclasses.FrozenInstanceError; that error path is not implemented', 'frozen dataclass assignment')
     signature = FunctionSignature.declaration(('self',) + names, default_names=tuple(item.name for item, flag in zip(fields, defaulted) if flag))
-    record = Record(owner, fields, signature, user_methods=frozenset(user), frozen=frozen)
+    slots = options(node.decorator_list[0]).get('slots', False)
+    if slots:
+        # __slots__ only changes reflection and attribute creation; programs
+        # that could observe either are rejected here or in slots_guard.
+        for child in ast.walk(model.tree):
+            name = (child.id if isinstance(child, ast.Name) else child.attr if isinstance(child, ast.Attribute)
+                    else child.value if isinstance(child, ast.Constant) and isinstance(child.value, str) else None)
+            if name in {'__dict__', '__slots__', '__weakref__', 'vars', 'setattr', 'delattr', '__getstate__', '__setstate__'}:
+                raise _unsupported(child, 'a slotted dataclass changes __dict__, __slots__, weak references and attribute creation; '
+                                   'programs that reach these protocols are not implemented', 'slotted dataclass reflection')
+    record = Record(owner, fields, signature, user_methods=frozenset(user), frozen=frozen, slots=slots)
     registry(model)[owner.index] = record
     from .native_classes import Field as ClassField
     for item in fields:
         owner.fields.setdefault(item.name, ClassField(item.name)).written = True
     return record
+
+
+def slots_guard(model, owner):
+    """A slotted instance cannot gain attributes that are not fields."""
+    record = record_of(model, owner)
+    if record is None or not record.slots:return
+    names = {item.name for item in record.fields}
+    extra = sorted(name for name, value in owner.fields.items() if name not in names and getattr(value, 'written', False))
+    if extra:
+        raise _unsupported(owner.node, 'assigning attribute ' + repr(extra[0]) + ' on a slotted dataclass raises AttributeError; that error path is not implemented', 'slotted dataclass attribute creation')
 
 
 def registry(model):

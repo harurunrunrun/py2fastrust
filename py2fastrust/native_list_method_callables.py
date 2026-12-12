@@ -1,4 +1,4 @@
-"""Captured builtin sequence ``__getitem__`` methods with receiver identity.
+"""Captured builtin sequence ``__getitem__`` methods (list, array, tuple) with receiver identity.
 
 The bound method keeps the same list or array object: a later item store is seen by a
 later call, exactly as CPython's method-wrapper does. Its value is the list
@@ -43,9 +43,10 @@ def is_method(kind):return isinstance(kind, SequenceItemMethod)
 
 def supports(receiver, name):
     from .native_arrays import ArrayType
+    from .native_types import TupleSequenceType
     kinds = alternatives(receiver)
     return (name == '__getitem__' and bool(kinds)
-            and all(type(kind) is ListType or isinstance(kind, ArrayType) for kind in kinds))
+            and all(type(kind) in (ListType, TupleSequenceType) or isinstance(kind, ArrayType) for kind in kinds))
 
 
 def acquire(model, plan, node, receiver):
@@ -102,8 +103,17 @@ def emit_call(emitter, node, kind, record, callee, positional, keywords, wanted)
     from .native_list_positions import project_element
     from .native_unions import project
 
+    from .native_types import TupleSequenceType
+
     def select(index_kind, code):
         index = Expression('(' + code + ').clone()', index_kind)
+        if type(kind.receiver) is TupleSequenceType:
+            if index_kind not in _INTEGRAL_INDICES:
+                name = _type_name(emitter, index, node)
+                return _error(emitter, node, wanted, f'format!("TypeError: tuple indices must be integers or slices, not {{}}",{name})').code
+            offset = emitter.at(f'class_index(&({emitter.number(index)}),({callee}).len()).map_err(|error|class_index_error(error,"IndexError: tuple index out of range"))', node)
+            item = Expression(f'({callee}).as_slice()[{offset}].clone()', kind.receiver.element)
+            return emitter.coerce(item, wanted, node)
         if type(kind.receiver) is not ListType:
             if index_kind not in _INTEGRAL_INDICES:
                 message = _string('TypeError: array indices must be integers') + '.to_owned()'

@@ -348,7 +348,7 @@ def analyze_method(model,plan,node,owner,arguments,keywords,environment):
  from .native_class_text_search import supports
  if name in {'decode','replace'}or supports(BYTEARRAY,name):return None
  if name not in {'append','extend','clear','copy','reverse','pop','insert','remove','resize'}:
-  raise ClassUnsupported(node,'bytearray method '+repr(name)+' is not implemented; native methods currently implement append, extend, clear, copy, reverse, pop, insert, remove, resize, replace, count, startswith, endswith and decode',proof='native bytearray method '+name)
+  raise ClassUnsupported(node,'bytearray method '+repr(name)+' is not implemented; native methods currently implement append, extend, clear, copy, reverse, pop, insert, remove, resize, replace, count, find, rfind, index, rindex, startswith, endswith and decode',proof='native bytearray method '+name)
  error=None
  if keywords:error='TypeError: bytearray.'+name+'() takes no keyword arguments'
  elif name=='pop':

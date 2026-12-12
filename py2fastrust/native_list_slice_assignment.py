@@ -10,6 +10,7 @@ class Site:
     source:object=None
     iterator:object=None
     immediate:bool=False
+    slice_object:bool=False
 
 
 def sites(model):
@@ -40,11 +41,23 @@ def _supported(model,owner):
     return all(domain(kind)in {'list','tuple','tuple_sequence','str','bytes','int','bool','int_bool','float','none'}for kind in kinds)
 
 
-def analyze(model,plan,node,owner,value,environment,*,bounds=None,captured=False):
+def analyze_object(model,plan,node,owner,index,value,environment):
+    """``a[s] = values`` with a stored slice object uses the object's three optional bounds."""
+    from .native_classes import domain,shape
+    from .native_slice_objects import SLICE
+    from .native_types import NullableType,alternatives
+    if shape(index)!=SLICE or not alternatives(shape(owner))or not all(domain(kind)=='list'for kind in alternatives(shape(owner))):return False
+    bound=model.cell_for_kind(NullableType('int'))
+    if not analyze(model,plan,node,owner,value,environment,bounds=[bound,bound,bound],slice_object=True):return False
+    sites(model)[plan.index,id(node),'write'].slice_object=True
+    return True
+
+
+def analyze(model,plan,node,owner,value,environment,*,bounds=None,captured=False,slice_object=False):
     from .native_classes import Cell,shape,domain,ClassUnsupported
     from .native_types import alternatives
     from .native_frame_slices import INTEGRAL,INVALID_BOUNDS
-    if not isinstance(node.slice,ast.Slice):return False
+    if not isinstance(node.slice,ast.Slice)and not slice_object:return False
     if shape(owner)is None and not model.final:
         from .native_guard_flow import AnalysisPending
         raise AnalysisPending()
@@ -101,9 +114,16 @@ def captured_store(model,plan,node,value,environment):
 
 
 def reference(emitter,node):
-    if not isinstance(node,ast.Subscript)or not isinstance(node.slice,ast.Slice):return None
-    if(emitter.plan.index,id(node),'write')not in sites(emitter.model):return None
+    if not isinstance(node,ast.Subscript):return None
+    site=sites(emitter.model).get((emitter.plan.index,id(node),'write'))
+    if site is None or not(isinstance(node.slice,ast.Slice)or site.slice_object):return None
     setup,owner=emitter.capture(emitter.expression(node.value));bounds=[]
+    if site.slice_object:
+        from .native_classes import Expression
+        from .native_types import NullableType
+        before,value=emitter.capture(emitter.expression(node.slice));setup+=before
+        bounds=[Expression('('+value.code+').'+field+'.clone()',NullableType('int'))for field in('start','stop','step')]
+        return setup,('list_slice',owner,tuple(bounds))
     for expression in(node.slice.lower,node.slice.upper,node.slice.step):
         if expression is None:bounds.append(None)
         else:

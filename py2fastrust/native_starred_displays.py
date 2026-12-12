@@ -3,7 +3,8 @@
 ``[a, *xs, b]`` evaluates its elements left to right and extends the new list
 with every item of each starred operand at its position. Lists, fixed tuples
 and variable-length tuples are read in place; their item kinds join the list's
-element kind. Other iterable kinds keep the positioned diagnostic.
+element kind. Other iterables and generators are consumed through their
+iterator, in order.
 """
 import ast
 
@@ -25,11 +26,47 @@ def analyze(model, plan, node, result, environment):
             tag = _source_tag(source)
             if tag is None and not model.final:continue
             if tag not in SOURCES:
-                raise ClassUnsupported(value, 'a starred list display item needs this iterable kind expanded in order; only lists and tuples are expanded natively', proof='ordered starred iteration')
+                model.contribute(element, _iterated(model, plan, value, source, environment), value)
+                continue
             model.contribute(element, model.item(source, value), value)
         else:
             model.contribute(element, model.expression(plan, value, environment), value)
     return result
+
+
+def _sites(model):
+    return model.__dict__.setdefault('starred_display_sources', {})
+
+
+def _iterated(model, plan, value, source, environment):
+    """Any other iterable is consumed through its iterator, in order."""
+    from .native_classes import Cell, shape
+    from .native_immediate_generators import GeneratorType
+    if isinstance(shape(source), GeneratorType):
+        _sites(model)[(plan.index, id(value))] = shape(source)
+        return model.generators.demand(plan, value, source, environment)
+    kind = model.iterators.source(plan, value, source, ('starred_display', id(value)), environment=environment)
+    _sites(model)[(plan.index, id(value))] = kind
+    return model.iterators.demand(plan, value, Cell(kind), environment)
+
+
+def _emit_iterated(emitter, value, source, values, element):
+    from .native_classes import Expression
+    from .native_immediate_generators import GeneratorType
+    from .native_types import EmptyType
+    kind = _sites(emitter.model)[(emitter.plan.index, id(value))]
+
+    def push(e, item):
+        if isinstance(item.kind, EmptyType):return 'match ' + item.code + '{};'
+        return values + '.push(' + e.coerce(item, element, value) + ');'
+
+    if isinstance(kind, GeneratorType):
+        return emitter.model.generators.consume(emitter, value, 'list', source, [], {}, 'none', append_item=push).code + ';'
+    iterator = emitter.model.iterators.construct(emitter, value, source, kind=kind)
+    setup, iterator = emitter.capture(iterator)
+    pulled = emitter.model.iterators.pull(emitter, value, iterator)
+    item = emitter.fresh()
+    return setup + 'while let Some(' + item + ')=(' + pulled.code + '){' + push(emitter, Expression(item, pulled.kind)) + '}'
 
 
 def emit(emitter, node, wanted):
@@ -55,6 +92,8 @@ def emit(emitter, node, wanted):
         elif tag == 'tuple_sequence':
             converted = emitter.coerce(Expression(item + '.clone()', kind.element), element, value)
             code += f'for {item} in {source.code}.as_slice().iter(){{{values}.push({converted});}}'
+        elif (emitter.plan.index, id(value)) in _sites(emitter.model):
+            code += _emit_iterated(emitter, value, source, values, element)
         else:
             raise ClassUnsupported(value)
     return Expression(code + 'class_list(' + values + ')}', wanted)

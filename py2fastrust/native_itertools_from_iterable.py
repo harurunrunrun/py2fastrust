@@ -16,14 +16,44 @@ def _receiver(model, plan, node, environment):
     return value.tag == 'function' and value.args == (BuiltinRef('itertools', 'chain'),)
 
 
+def _expanded(model, plan, node, environment):
+    """``chain(*values)``: the call expands ``values`` into a tuple first."""
+    from .native_module_calls import BuiltinRef
+    if node.keywords or len(node.args) != 1 or not isinstance(node.args[0], ast.Starred):return False
+    function = node.func
+    # Only a plain name or a module attribute named chain can be the builtin;
+    # other callees (bound methods) keep their own expanded-call lowering.
+    if not (isinstance(function, ast.Name) or isinstance(function, ast.Attribute) and function.attr == 'chain'
+            and isinstance(function.value, ast.Name)):return False
+    value = model.expression(plan, function, environment).root()
+    return value.tag == 'function' and value.args == (BuiltinRef('itertools', 'chain'),)
+
+
+def _analyze_snapshot(model, plan, node, environment):
+    """The expanded argument tuple, as a list cell built at the call."""
+    from .native_classes import Cell, shape
+    from .native_immediate_generators import GeneratorType
+    values = model.expression(plan, node.args[0].value, environment)
+    if isinstance(shape(values), GeneratorType):
+        item = model.generators.demand(plan, node, values, environment)
+        expanded = shape(values)
+    else:
+        expanded = model.iterators.source(plan, node.args[0], values, ('itertools', 'chain_expanded'), environment=environment)
+        item = model.iterators.demand(plan, node.args[0], Cell(expanded), environment)
+    snapshot = model.cell(plan, node.args[0], 'list', (item,), identity=('chain_expanded_snapshot', id(node)))
+    model.__dict__.setdefault('chain_expanded_sources', {})[(plan.index, id(node))] = expanded
+    return snapshot
+
+
 def analyze(model, plan, node, environment):
     from .native_classes import ClassUnsupported
-    if not _receiver(model, plan, node, environment):return None
-    if node.keywords or len(node.args) != 1 or isinstance(node.args[0], ast.Starred):
+    expanded = _expanded(model, plan, node, environment)
+    if not expanded and not _receiver(model, plan, node, environment):return None
+    if not expanded and (node.keywords or len(node.args) != 1 or isinstance(node.args[0], ast.Starred)):
         raise ClassUnsupported(node, 'chain.from_iterable() takes exactly one positional iterable; other bindings are not implemented',
                                proof='chain.from_iterable argument binding')
     registry = model.iterators
-    source = model.expression(plan, node.args[0], environment)
+    source = _analyze_snapshot(model, plan, node, environment) if expanded else model.expression(plan, node.args[0], environment)
     record = registry._record(plan, node, 'itertools_from_iterable')
     from .native_iterator_hints import ABSENT
     record.hint_protocol = ABSENT
@@ -46,9 +76,37 @@ def emit(emitter, node):
     record.emitted = True
     from .native_finite_cursors import mark_emitted
     for source in record.input_types:mark_emitted(emitter.model.iterators, source)
-    setup, source = emitter.capture(emitter.expression(node.args[0]))
+    expanded = getattr(emitter.model, 'chain_expanded_sources', {}).get((emitter.plan.index, id(node)))
+    if expanded is None:
+        setup, source = emitter.capture(emitter.expression(node.args[0]))
+    else:
+        setup, source = _emit_snapshot(emitter, node, expanded, record)
     cursor = emitter.model.iterators.construct(emitter, node, source, kind=record.input_types[0])
     return Expression('{' + setup + f'Rc::new(RefCell::new(ClassIteratorState_{record.index}{{source:Some({cursor.code}),active:None}}))}}', record.kind)
+
+
+def _emit_snapshot(emitter, node, expanded, record):
+    from .native_classes import Expression, shape
+    from .native_immediate_generators import GeneratorType
+    from .native_types import EmptyType
+    snapshot = shape(record.input_values[0])
+    element = snapshot.element
+    values, item = emitter.fresh(), emitter.fresh()
+
+    def push(e, value):
+        if isinstance(value.kind, EmptyType):return 'match ' + value.code + '{};'
+        return values + '.push(' + e.coerce(value, element, node) + ');'
+
+    before, source = emitter.capture(emitter.expression(node.args[0].value))
+    setup = 'let mut ' + values + ':Vec<' + emitter.rust_type(element) + '>=Vec::new();' + before
+    if isinstance(expanded, GeneratorType):
+        setup += emitter.model.generators.consume(emitter, node, 'list', source, [], {}, 'none', append_item=push).code + ';'
+    else:
+        iterator = emitter.model.iterators.construct(emitter, node.args[0], source, kind=expanded)
+        made, iterator = emitter.capture(iterator)
+        pulled = emitter.model.iterators.pull(emitter, node.args[0], iterator)
+        setup += made + 'while let Some(' + item + ')=(' + pulled.code + '){' + push(emitter, Expression(item, pulled.kind)) + '}'
+    return setup, Expression('Rc::new(RefCell::new(' + values + '))', snapshot)
 
 
 class FromIterableState:

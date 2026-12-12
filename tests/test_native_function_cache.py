@@ -94,7 +94,7 @@ class NativeFunctionCacheTests(unittest.TestCase):
             '@cache\ndef f(n):\n    return n\nprint(f(*[1]))\n': ('expanded argument spellings', ':5:7:'),
             'def outer():\n    @cache\n    def f(n):\n        return n\n    return f(2)\nprint(outer())\n': ('top-level module statement', ':3:6:'),
             '@cache\ndef f(x):\n    return x\nprint(f(1.5))\n': ('hash/equality', ':5:7:'),
-            '@cache\ndef f(n):\n    return [n]\nprint(f(1))\n': ('mutable or identity-bearing', ':5:7:'),
+            '@cache\ndef f(n):\n    return {n: n}\nprint(f(1))\n': ('mutable or identity-bearing', ':5:7:'),
             'factory=cache\nprint(factory)\n': ('first-class cache factory', ':2:9:'),
         }
         for body, (reason, position) in boundaries.items():

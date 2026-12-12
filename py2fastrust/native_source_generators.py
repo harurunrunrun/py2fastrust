@@ -28,10 +28,15 @@ def reject_statement(node):
     elif isinstance(node,ast.Raise):
         construct='raise statement';required='explicit raised-exception and exception-chain state'
     elif isinstance(node,ast.Delete):
-        construct='del statement';required='suspended binding-deletion and ownership state'
+        construct='del statement of a name';required='suspended binding-deletion and ownership state'
     else:
         construct='nested class definition '+repr(node.name);required='retained class publication and namespace state'
     raise ClassUnsupported(node,'source generator '+construct+' requires '+required+'; that suspended control protocol is not implemented',operation='source generator '+construct,proof='source generator suspended control protocol')
+
+
+def binding_delete(node):
+    """del of a name changes frame bindings; item and attribute deletion do not."""
+    return isinstance(node,ast.Delete)and not all(isinstance(target,(ast.Subscript,ast.Attribute))for target in node.targets)
 
 
 def own_nodes(node):
@@ -66,7 +71,7 @@ def initialize(model,plan):
     for node in body:
         if isinstance(node,(ast.Try,ast.TryStar)) and not _supported_finally(node):
             reject_statement(node)
-        if isinstance(node,(ast.With,ast.AsyncWith,ast.Delete,ast.ClassDef)):
+        if isinstance(node,(ast.With,ast.AsyncWith,ast.ClassDef))or binding_delete(node):
             reject_statement(node)
     plan.source_generator=SourceGenerator(yields,explicit_raise=any(isinstance(node,ast.Raise) for node in body),
                                           has_finally=any(isinstance(node,ast.Try) for node in body))
@@ -110,8 +115,13 @@ def analyze_yield(model,plan,node,environment):
             return model.cell(plan, node, 'none')
         choices = alternatives(kind)
         if not choices or not all(isinstance(choice, ListType) for choice in choices):
-            raise ClassUnsupported(node, 'yield from currently supports statement delegation to builtin lists; this delegate needs its own suspension, control and exhaustion protocol',
-                                   types=(('delegate', kind),), proof='typed builtin list delegation')
+            # Without send()/throw() on source generators and with the result
+            # discarded, delegation yields exactly the delegate's items in order.
+            _delegate_cleanup(node, kind)
+            source = model.iterators.source(plan, node.value, value, ('generator_yield_from', id(node)), environment=environment)
+            element = model.iterators.demand(plan, node.value, Cell(source), environment)
+            model.iterators._contribute(spec.record.element, element, node)
+            return model.cell(plan, node, 'none')
         if value.root().tag == 'list':
             model.iterators._contribute(spec.record.element, value.root().args[0], node)
         else:
@@ -120,6 +130,18 @@ def analyze_yield(model,plan,node,environment):
     else:
         model.iterators._contribute(spec.record.element,value,node)
     return model.cell(plan,node,'none')
+
+
+def _delegate_cleanup(node, kind):
+    """A delegate with finally blocks would need close() forwarding order."""
+    from .native_classes import ClassUnsupported
+    from .native_types import alternatives
+    for choice in alternatives(kind):
+        plan = getattr(getattr(choice, 'record', None), 'generator_plan', None)
+        spec = getattr(plan, 'source_generator', None)
+        if spec is not None and spec.has_finally:
+            raise ClassUnsupported(node, 'yield from a source generator with finally blocks needs close() forwarding to the delegate; delegation without cleanup is implemented',
+                                   types=(('delegate', kind),), proof='generator delegation cleanup order')
 
 
 def analyze_return(model,plan,node,value):
@@ -288,6 +310,10 @@ class GeneratorBuilder(Builder):
             self.emit('let _=' + source.code + ';')
             self.end(('stop',))
             return
+        from .native_types import ListType, alternatives
+        if not all(isinstance(choice, ListType) for choice in alternatives(source.kind)):
+            self.delegate_iterator(node, source)
+            return
         owner = 'delegated_list_' + str(len(self.extra))
         position = owner + '_position'
         self.extra[owner] = ('Option<' + emitter.rust_type(source.kind) + '>', 'None')
@@ -306,6 +332,32 @@ class GeneratorBuilder(Builder):
 
         retained = f'(*frame.{owner}.as_ref().expect("active yield from list"))'
         self.end(('delegate_list', project(source.kind, retained, pull), owner, position, after, node.lineno))
+        self.resume_states.add(head)
+        self.current = after
+
+    def delegate_iterator(self, node, source):
+        from .native_classes import ClassUnsupported, Expression, shape
+        from .native_types import alternatives
+        emitter = self.emitter
+        if getattr(self.plan.source_generator.record, 'native_throw', False) and any(
+                'generator' in str(getattr(getattr(kind, 'record', None), 'operation', '')) for kind in alternatives(source.kind)):
+            # throw() and close() must reach the delegated generator's frame.
+            raise ClassUnsupported(node, 'yield from a generator in a generator that is thrown into or closed needs throw() forwarding to the delegate; plain iteration is implemented',
+                                   types=(('delegate', source.kind),), proof='generator delegation throw forwarding')
+        original = emitter.model.records[self.plan.index, id(node.value)]
+        kind = emitter.model.iterators.source(self.plan, node.value, original, ('generator_yield_from', id(node)))
+        cursor = 'delegated_cursor_' + str(len(self.extra))
+        self.extra[cursor] = ('Option<' + emitter.rust_type(kind) + '>', 'None')
+        created = emitter.model.iterators.construct(emitter, node.value, source, kind=kind)
+        self.emit('frame.' + cursor + '=Some(' + created.code + ');')
+        head, after = self.new(), self.new()
+        self.end(('jump', head))
+        self.current = head
+        pulled = emitter.model.iterators.pull(emitter, node.value, Expression('frame.' + cursor + '.as_ref().unwrap().clone()', kind),
+                                              demand_node=node.value)
+        value = emitter.fresh()
+        item = emitter.coerce(Expression(value, pulled.kind), shape(self.plan.source_generator.record.element), node)
+        self.end(('delegate_iterator', f'match {pulled.code}{{Some({value})=>Some({item}),None=>None}}', cursor, after, node.lineno))
         self.resume_states.add(head)
         self.current = after
 
@@ -376,7 +428,7 @@ class GeneratorBuilder(Builder):
             self.current=after;return
         if isinstance(node,ast.FunctionDef):
             self.emit(self.emitter.statement(node));return
-        if isinstance(node,(ast.With,ast.AsyncWith,ast.Try,ast.TryStar,ast.Delete,ast.ClassDef)):
+        if isinstance(node,(ast.With,ast.AsyncWith,ast.Try,ast.TryStar,ast.ClassDef))or binding_delete(node):
             reject_statement(node)
         return super().statement(node)
 
@@ -419,6 +471,12 @@ class GeneratorBuilder(Builder):
                 yielded = _complete(self.plan.source_generator, 'Ok(Some(yielded))')
                 tail = (f'if let Some(yielded)={item}{{frame.{position}+=1;frame.pc={index};{trace}'
                         f'return {yielded};}}frame.{owner}=None;' + render(after, stop, active))
+            elif tag == 'delegate_iterator':
+                _, item, cursor, after, line = end
+                trace = f'frame.throw_line={line};' if getattr(self.plan.source_generator.record, 'native_throw', False) else ''
+                yielded = _complete(self.plan.source_generator, 'Ok(Some(yielded))')
+                tail = (f'if let Some(yielded)={item}{{frame.pc={index};{trace}'
+                        f'return {yielded};}}frame.{cursor}=None;' + render(after, stop, active))
             elif tag=='return_value':tail=end[1]
             elif tag=='abort':tail=''
             else:tail='return '+_complete(self.plan.source_generator,'Ok(None)')+';'

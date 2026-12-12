@@ -235,6 +235,12 @@ def _prepare(emitter, producer):
         advance=emitter.at(f'{index}.checked_add(1).ok_or_else(||"OverflowError: list iterator index overflow".to_owned())',node)
         code=f"{{let {current}={{{source.code}.borrow().get({index}).cloned()}};if {current}.is_some(){{{index}={advance};}}{current}}}"
         return _Iterator(setup,source.kind.element,code)
+    if tag=="tuple_sequence":
+        # A runtime-length tuple is immutable: index its shared slice in order.
+        index,current=emitter.fresh(),emitter.fresh()
+        setup+=f"let mut {index}=0_usize;"
+        code=f"{{let {current}={source.code}.as_slice().get({index}).cloned();if {current}.is_some(){{{index}+=1;}}{current}}}"
+        return _Iterator(setup,source.kind.element,code)
     iterator=emitter.fresh()
     if tag=="range":
         return _Iterator(setup+f"let mut {iterator}={source.code}.iter();","int",f"{iterator}.next()",f"{iterator}.size_hint().0")

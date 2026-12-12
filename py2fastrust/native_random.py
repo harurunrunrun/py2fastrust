@@ -287,6 +287,9 @@ def choice_element(kind):
             elements.append(EMPTY if part.element is None else part.element)
         elif isinstance(part,TupleType)and part.fields:elements.append(union_type(*part.fields))
         elif domain(part)=='range':elements.append('int')
+        # seq[randbelow(len(seq))]: a character of a str, an int of bytes.
+        elif part=='str':elements.append('str')
+        elif part=='bytes':elements.append('int')
         # Values without len() raise TypeError at run time.
         elif part in {'none','int','bool','int_bool','float'}:continue
         else:return None
@@ -444,6 +447,20 @@ def choice_value(emitter,node,sequence,wanted,stream):
             value=Expression('{let '+items+'=('+code+').borrow();let '+index+'='+emitter.at('class_random_index('+stream+','+items+'.len())',node)+';'+items+'['+index+'].clone()}',kind.element)
         elif isinstance(kind,TupleSequenceType):
             value=Expression('{let '+index+'='+emitter.at('class_random_index('+stream+',('+code+').len())',node)+';('+code+').as_slice()['+index+'].clone()}',kind.element)
+        elif kind=='str':
+            text=emitter.fresh()
+            if emitter.model.string_mode=='ascii':
+                item=f'NativeText::from({text}.as_bytes()[{index}] as char)'
+                length=f'{text}.len()'
+            else:
+                item=f'NativeText::from({text}.chars().nth({index}).expect("validated text index").to_string())'
+                length=f'{text}.codepoint_len()'
+            draw=emitter.at(f'class_random_index({stream},{length})',node)
+            value=Expression(f'{{let {text}=&({code});let {index}={draw};{item}}}','str')
+        elif kind=='bytes':
+            data=emitter.fresh()
+            draw=emitter.at(f'class_random_index({stream},{data}.len())',node)
+            value=Expression(f'{{let {data}=&({code});let {index}={draw};class_from_usize({data}[{index}] as usize)}}','int')
         elif domain(kind)=='range':
             items=emitter.fresh()
             draw=emitter.at(f'class_random_range_len({items}).and_then(|length|class_random_index({stream},length))',node)
