@@ -203,23 +203,42 @@ from .native_error_support import RUNTIME as _ERROR_HELPERS
 _HELPERS = _ERROR_HELPERS + r'''
 thread_local! {
     static NATIVE_DIVISORS: std::cell::Cell<[(u64, u64); 2]> = const { std::cell::Cell::new([(0, 0); 2]) };
+    static NATIVE_DIVISOR_CANDIDATES: std::cell::Cell<[u64; 2]> = const { std::cell::Cell::new([0; 2]) };
 }
-// Quotient of non-negative 64-bit values by Barrett reduction. The reciprocal
-// floor((2^64-1)/b) of the last two divisors is cached, so repeated division by
-// one runtime modulus costs a wide multiplication instead of a division.
+// Quotient of non-negative 64-bit values by Barrett reduction. The last two
+// repeated divisors keep their reciprocal floor((2^64-1)/b), so repeated
+// division by a runtime modulus costs a wide multiplication instead of a
+// division. A divisor is first divided directly and only becomes one of two
+// candidates; its reciprocal is stored when it repeats. Changing divisors
+// (n // i) thus cost one division each and keep the moduli in use cached.
 #[inline]
 fn native_fast_quotient(a: u64, b: u64) -> u64 {
-    NATIVE_DIVISORS.with(|cache| {
-        let mut entries = cache.get();
-        let magic = if entries[0].0 == b { entries[0].1 }
-            else if entries[1].0 == b { entries.swap(0, 1); cache.set(entries); entries[0].1 }
-            else { let magic = u64::MAX / b; entries[1] = entries[0]; entries[0] = (b, magic); cache.set(entries); magic };
-        // The estimate never exceeds a/b and is below it by at most three.
-        let mut quotient = ((a as u128 * magic as u128) >> 64) as u64;
-        let mut remainder = a - quotient * b;
-        while remainder >= b { quotient += 1; remainder -= b; }
-        quotient
-    })
+    let entries = NATIVE_DIVISORS.with(|cache| cache.get());
+    let magic = if entries[0].0 == b { entries[0].1 } else if entries[1].0 == b { entries[1].1 } else { return native_new_divisor(a, b) };
+    // The estimate never exceeds a/b and is below it by at most three.
+    let mut quotient = ((a as u128 * magic as u128) >> 64) as u64;
+    let mut remainder = a - quotient * b;
+    while remainder >= b { quotient += 1; remainder -= b; }
+    quotient
+}
+#[cold]
+#[inline(never)]
+fn native_new_divisor(a: u64, b: u64) -> u64 {
+    NATIVE_DIVISOR_CANDIDATES.with(|candidates| {
+        let seen = candidates.get();
+        if seen[0] == b || seen[1] == b {
+            NATIVE_DIVISORS.with(|cache| {
+                let entries = cache.get();
+                cache.set([(b, u64::MAX / b), entries[0]]);
+            });
+            candidates.set(if seen[0] == b { [0, seen[1]] } else { [seen[0], 0] });
+        } else {
+            // Two candidates let a repeating divisor be noticed between
+            // divisions by changing values.
+            candidates.set([b, seen[0]]);
+        }
+    });
+    a / b
 }
 #[inline]
 fn native_divmod(a: NativeInt, b: NativeInt) -> Result<(NativeInt, NativeInt), String> {

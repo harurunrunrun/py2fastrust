@@ -156,6 +156,21 @@ class NativeDivmodTests(unittest.TestCase):
         self.cases={**CASES,name:'n=int(input())\nprint([(i*7919%(3+i%5),divmod(i*104729,7+i%3)) for i in range(n)][-3:])\n'}
         self.inputs={name:'200\n'}
         self.check(name)
+        # Repeated, alternating and extreme divisors through the reciprocal
+        # cache, including 1 and divisors near the word size.
+        name='reciprocal_divisors'
+        self.cases[name]=('n=int(input())\n'
+                          'ds=[1,2,3,7,998244353,(1<<62)+1,(1<<63)-1,1<<40]\n'
+                          'xs=[0,1,(1<<63)-1,(1<<63)-2,123456789123456789,1<<62,(1<<40)-1]\n'
+                          'h=0\n'
+                          'for i in range(n):\n'
+                          ' x=xs[i%7]-i if xs[i%7]>=i else xs[i%7]\n'
+                          ' for d in (ds[i%8],ds[i%8],ds[(i*3)%8],i+1,ds[i%8]):\n'
+                          '  q,r=divmod(x,d)\n'
+                          '  h=(h*31+q%1000000007+r%1000000007)%1000000007\n'
+                          'print(h)\n')
+        self.inputs[name]='500\n'
+        self.check(name)
 
 class NativeMixedDivmodTests(unittest.TestCase):
     setUpClass=classmethod(scalar_execution.NativeUnionOrderingTests.setUpClass.__func__)
