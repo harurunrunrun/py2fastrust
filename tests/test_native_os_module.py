@@ -124,6 +124,8 @@ class OsModuleExecution(unittest.TestCase):
                 actual, expected, rust = self.run_both(FASTIO, data, integer)
                 self.assertEqual((actual.returncode, actual.stdout), (expected.returncode, expected.stdout), actual.stderr)
                 self.assertIn('class_view_', rust)
+                # The view borrows the buffer; it must not copy it per read.
+                self.assertNotIn('.map(|value|f(&value))', rust)
 
     def test_bytes_field_items_keep_python_errors_and_order(self):
         actual, expected, _ = self.run_both(ERRORS, '')

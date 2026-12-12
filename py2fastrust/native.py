@@ -227,9 +227,9 @@ fn native_divmod(a: NativeInt, b: NativeInt) -> Result<(NativeInt, NativeInt), S
     if a >= 0 && b > 0 && (NativeInt::BITS == 64 || ((a | b) as u128) >> 64 == 0) {
         // Floor and truncating division agree for non-negative operands.
         let (x, y) = (a as u64, b as u64);
-        // An i64 division already fits a native word. Avoid cache traffic
-        // on changing divisors; keep the reciprocal path for narrowed i128.
-        let quotient = if NativeInt::BITS == 64 { x / y } else { native_fast_quotient(x, y) };
+        // A hardware 64-bit division is slower than the cached reciprocal
+        // when one modulus repeats, which is the common case.
+        let quotient = native_fast_quotient(x, y);
         return Ok((quotient as NativeInt, (x - quotient * y) as NativeInt));
     }
     if a == NativeInt::MIN && b == -1 { return Ok((NativeInt::MIN, 0)); }

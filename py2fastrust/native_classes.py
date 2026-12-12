@@ -4835,6 +4835,8 @@ def _class_layouts(model,emitter):
                 getter='Ok('+packed_raw(receiver,i)+')'if packed else load(model,owner,receiver,i)+f'.ok_or_else(||{message}.to_owned())'
                 from .native_scalar_heap_constants import getter as constant_getter
                 getter=constant_getter(emitter,owner,i,getter)
+            # The bytes view matches the counted-borrow form of the getter.
+            counted=getter
             if not(unboxed or owned_object or copied):
                 # A getter only clones the field, which runs no source code, so
                 # no mutable borrow can start; skip the shared-borrow count write.
@@ -4842,7 +4844,7 @@ def _class_layouts(model,emitter):
             result.append(f"fn class_get_{owner.index}_{i}(value:{argument})->Result<{emitter.rust_type(shape(value.cell))},String>{{{getter}}}")
             if shape(value.cell)=='bytes':
                 from .native_bytes_field_views import getter as bytes_view
-                result.append(bytes_view(owner,i,argument,receiver,getter))
+                result.append(bytes_view(owner,i,argument,receiver,counted))
         field_runtime=owned_field_runtime(model,owner,emitter)
         if field_runtime:result.append(field_runtime)
         if not identity_elided(model,owner)and not owned_object:

@@ -143,6 +143,20 @@ class NativeDivmodTests(unittest.TestCase):
     def test_tuple_result_identity(self):
         self.check('tuple_result_identity')
 
+    def test_word_quotients_use_the_cached_reciprocal(self):
+        # Repeated division by one modulus is the common case; a hardware
+        # 64-bit division there was measurably slower (NTT-style loops).
+        from py2fastrust.api import TranspileOptions,transpile
+        source='n,m=map(int,input().split())\nprint(sum(i*i%m for i in range(n)))\n'
+        result=transpile(source,TranspileOptions(integer='i64',arithmetic='python',license='none'))
+        self.assertTrue(result.success,result.diagnostics)
+        body=result.rust_source.split('fn native_divmod(',1)[1].split('\nfn ',1)[0]
+        self.assertIn('let quotient = native_fast_quotient(x, y);',body)
+        name='alternating_divisors'
+        self.cases={**CASES,name:'n=int(input())\nprint([(i*7919%(3+i%5),divmod(i*104729,7+i%3)) for i in range(n)][-3:])\n'}
+        self.inputs={name:'200\n'}
+        self.check(name)
+
 class NativeMixedDivmodTests(unittest.TestCase):
     setUpClass=classmethod(scalar_execution.NativeUnionOrderingTests.setUpClass.__func__)
     tearDownClass=classmethod(scalar_execution.NativeUnionOrderingTests.tearDownClass.__func__)
