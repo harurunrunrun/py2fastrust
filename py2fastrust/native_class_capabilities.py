@@ -44,7 +44,24 @@ def shared_tuple_storage(analysis,unit=None):
                and isinstance(node.targets[0],(ast.Tuple,ast.List))and len(node.targets[0].elts)==len(node.value.elts)
                and all(item(part)for part in(*node.targets[0].elts,*node.value.elts))):
                 parallel.add(unit.ordinal(node.value))
-    parallel|=moved_tuples(unit)
+    moved=moved_tuples(unit)
+    if moved:
+        # A moved return tuple may compute non-name fields; they must never
+        # carry a list, which only a moved plain local may do.
+        import ast
+        # Rust builds the fields after a list local moves out, so a computed
+        # field must not read a moved list local either.
+        for node in ast.walk(unit.tree):
+            if not isinstance(node,ast.Tuple)or unit.ordinal(node)not in moved:continue
+            computed=[item for item in node.elts if not isinstance(item,ast.Name)]
+            if not computed:continue
+            lists={item.id for item in node.elts if isinstance(item,ast.Name)
+                   and any(_mutable_list(facts.expressions.get(unit.ordinal(item),'int'))for facts in analysis.scopes.values())}
+            if any(_mutable_list(facts.expressions[unit.ordinal(item)])for facts in analysis.scopes.values()
+                   for item in computed if unit.ordinal(item)in facts.expressions)or any(
+                   isinstance(part,ast.Name)and part.id in lists for item in computed for part in ast.walk(item)):
+                moved=moved-{unit.ordinal(node)}
+    parallel|=moved
     return any(isinstance(kind,(TupleType,TupleSequenceType))and _mutable_list(kind)and frame_storable(kind)
                for facts in analysis.scopes.values()for site,kind in facts.expressions.items()if site not in parallel)
 
@@ -82,10 +99,13 @@ def moved_tuples(unit):
             symbol=symbols.get(name)
             return symbol is not None and symbol.has('local')and not any(symbol.has(flag)for flag in('parameter','global','nonlocal','free','cell'))
         for node in own(function):
-            if(isinstance(node,ast.Return)and isinstance(node.value,ast.Tuple)and node.value.elts
-               and all(isinstance(item,ast.Name)for item in node.value.elts)
-               and len({item.id for item in node.value.elts})==len(node.value.elts)
-               and all(plain(item.id)for item in node.value.elts)):
+            # Fields that are not names are computed values; the frame
+            # selection proves that none of them is a list (shared_tuple_storage).
+            names=[item.id for item in node.value.elts if isinstance(item,ast.Name)]if isinstance(getattr(node,'value',None),ast.Tuple)else()
+            if(isinstance(node,ast.Return)and isinstance(node.value,ast.Tuple)and names
+               and all(not isinstance(item,ast.Starred)for item in node.value.elts)
+               and len(set(names))==len(names)
+               and all(plain(name)for name in names)):
                 found.add(unit.ordinal(node.value))
         if function in unit.tree.body:functions[function.name]=function
     stored={node.id for node in ast.walk(unit.tree)if isinstance(node,ast.Name)and not isinstance(node.ctx,ast.Load)}

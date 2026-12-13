@@ -139,6 +139,37 @@ def allocations(solver):
         return (position < len(parameters) and parameters[position].arg in writable.get(target.definition, ())
                 and all(item is node or scalar(context, item) for item in parent.args))
 
+    stores_by_name = {}
+    for binding in unit.bindings:
+        if binding.role not in {'load', 'parameter'}:
+            stores_by_name.setdefault((binding.owner, binding.name), []).append(binding)
+
+    def global_owner(row):
+        # A module name with exactly one binding, a top-level assignment: every
+        # function read that succeeds observes that one list.
+        found = stores_by_name.get((row.owner, row.name), ())
+        if row.owner != 0 or len(found) != 1:
+            return False
+        statement = next((item for item in unit.tree.body if isinstance(item, ast.Assign)
+                          and len(item.targets) == 1 and isinstance(item.targets[0], ast.Name)
+                          and unit.ordinal(item.targets[0]) == found[0].node), None)
+        node = None if statement is None else statement.targets[0]
+        return node is not None
+
+    def plain_calls(loop):
+        # Every call in the body is a builtin or a builtin method, so no source
+        # function can run while the row is being walked.
+        for statement in loop.body:
+            for call in ast.walk(statement):
+                if not isinstance(call, ast.Call):
+                    continue
+                facts = [fact for (context, site), fact in solver.calls.items() if site == unit.ordinal(call)]
+                if not facts or any(fact.identity.unknown or fact.identity.unbound or not fact.identity.alternatives
+                                    or not all(isinstance(part, (BuiltinIdentity, MethodValue))
+                                               for part in fact.identity.alternatives) for fact in facts):
+                    return False
+        return True
+
     proved, views, mutable = set(), set(), set()
     for root in solver.allocations.values():
         shape=solver.kind(value(root))
@@ -164,15 +195,25 @@ def allocations(solver):
             continue
         valid = True
         rows, mutations, iterations, walks, stores, lends = set(), set(), [], [], set(), []
+        remote = []
         for context, node in uses.get(root, ()):
             if node is creation:
                 continue
             row = bindings.get(unit.ordinal(node))
             parent = parents.get(id(node))
             if (not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load)
-                    or row is None or not inline(context, row)):
+                    or row is None):
                 valid = False
                 break
+            if not inline(context, row):
+                # A function reading the module binding only indexes a row;
+                # the checks after the walk keep every row write in module code.
+                if not global_owner(row) or not (
+                        isinstance(parent, ast.Subscript) and parent.value is node
+                        and isinstance(parent.ctx, ast.Load) and scalar(context, parent.slice)):
+                    valid = False
+                    break
+                remote.append(node)
             if length(context, node):
                 continue
             if (isinstance(parent, ast.For) and parent.iter is node and not parent.orelse
@@ -233,6 +274,7 @@ def allocations(solver):
                 return isinstance(call, ast.Call) and named(context, call.func, 'print')
             return False
 
+        remote_writes = []
         for child in children:
             for context, node in uses.get(child, ()):
                 if id(node) in fresh_nodes:
@@ -268,6 +310,7 @@ def allocations(solver):
                         valid=False
                         break
                     mutations.add(id(statement))
+                    if context[0] is not None:remote_writes.append(node)
                 elif isinstance(parent, ast.Attribute) and parent.value is node and parent.attr == 'append':
                     call = parents.get(id(parent))
                     if (not isinstance(call, ast.Call) or call.func is not parent
@@ -275,6 +318,7 @@ def allocations(solver):
                         valid = False
                         break
                     mutations.add(id(call))
+                    if context[0] is not None:remote_writes.append(node)
                 else:
                     valid = False
                     break
@@ -290,6 +334,9 @@ def allocations(solver):
             continue
         # No loop over a row may contain a call that lends a row mutably.
         if any(inside(loop, call) for loop in iterations if loop not in walks for call in lends):
+            continue
+        if remote and (remote_writes or stores or lends or writable
+                       or not all(plain_calls(loop) for loop in iterations)):
             continue
         if valid and all(not any(id(node) in mutations or changes_owner(node)
                 for statement in loop.body for node in ast.walk(statement)) for loop in iterations):

@@ -210,9 +210,13 @@ def _moved_fields(generator,node,environment,values):
         if unit is None or unit.ordinal(node) not in moved_tuples(unit):return None
     except KeyError:return None
     fields=[]
+    moved={item.id for item,value in zip(node.elts,values)if isinstance(item,ast.Name)and not immutable(value.kind)}
+    if any(isinstance(part,ast.Name)and part.id in moved for item in node.elts
+           if not isinstance(item,ast.Name)for part in ast.walk(item)):return None
     for item,value in zip(node.elts,values):
         if immutable(value.kind):
             fields.append(value.code);continue
+        if not isinstance(item,ast.Name):return None
         binding=environment.get(item.id)
         if not isinstance(binding,_Binding) or binding.kind!=value.kind or isinstance(value.kind,SharedListType):return None
         if not (isinstance(value.kind,str) and value.kind.startswith('list_')):return None

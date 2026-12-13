@@ -25,6 +25,16 @@ def code(emitter, operator, left, right, divisor, *, narrow=False):
                 f'else{{class_dividend.{operation}({literal})}})')
     remainder = 'class_divisor_remainder'
     adjustment = f'{remainder}!=0&&({remainder}<0)!=({literal}<0)'
+    symbol = '%' if isinstance(operator, ast.Mod) else '/'
+    def unsigned(result):
+        # Every rounding rule agrees for a nonnegative dividend and a positive
+        # divisor, and unsigned division by a constant is cheaper than the
+        # signed form, so a nonnegative dividend that fits u64 takes it.
+        if not 0 < int(divisor) < (1 << 63):return result
+        guard = ('(class_dividend as u64) as NativeInt==class_dividend' if wide
+                 else 'class_dividend>=0')
+        return (f'if {guard}{{((class_dividend as u64){symbol}{int(divisor)}_u64) as NativeInt}}'
+                f'else{{{result}}}')
     from .native_arithmetic import rust
     if rust():
         # Truncating division needs no sign correction.
@@ -32,15 +42,16 @@ def code(emitter, operator, left, right, divisor, *, narrow=False):
         result = apply(operation)
         if narrow:result = f'({result}) as NativeInt'
         return (f'{{let class_dividend={a};let class_checked_divisor={b};'
-                f'let _=class_checked_divisor;{result}}}')
+                f'let _=class_checked_divisor;{unsigned(result)}}}')
     if isinstance(operator, ast.Mod):
         result = f'if {adjustment}{{{remainder}.wrapping_add({literal})}}else{{{remainder}}}'
     else:
         result = (f'let class_divisor_quotient={apply("wrapping_div")};'
                   f'if {adjustment}{{class_divisor_quotient.wrapping_sub(1)}}else{{class_divisor_quotient}}')
     if narrow:result=f'({result}) as NativeInt'
+    fallback = f'let {remainder}={apply("wrapping_rem")};{result}'
     return (f'{{let class_dividend={a};let class_checked_divisor={b};'
-            f'let _=class_checked_divisor;let {remainder}={apply("wrapping_rem")};{result}}}')
+            f'let _=class_checked_divisor;{unsigned(fallback)}}}')
 
 
 def frame(emitter, operator, left, right, node, wanted):
