@@ -52,6 +52,34 @@ def loop_source(emitter,node,parents):
     return loop if isinstance(loop,ast.For)and loop.iter is parent else None
 
 
+def _negative_one(node):
+    if isinstance(node,ast.Constant):return type(node.value)is int and node.value==-1
+    return (isinstance(node,ast.UnaryOp)and isinstance(node.op,ast.USub)
+            and isinstance(node.operand,ast.Constant)and type(node.operand.value)is int
+            and node.operand.value==1)
+
+
+def reverse_snapshot_loop(node,parents):
+    """`for target in name[::-1]` whose target and body never mention name.
+
+    The slice is a snapshot taken once. A nonescaping local list that the loop
+    cannot reach is unchanged until the loop ends, so the snapshot equals the
+    live list read backwards.
+    """
+    parent=parents.get(id(node))
+    if (not isinstance(parent,ast.Subscript)or parent.value is not node
+            or not isinstance(parent.ctx,ast.Load)or not isinstance(parent.slice,ast.Slice)):return None
+    window=parent.slice
+    if window.lower is not None or window.upper is not None or window.step is None or not _negative_one(window.step):
+        return None
+    loop=parents.get(id(parent))
+    if not isinstance(loop,ast.For)or loop.iter is not parent:return None
+    for root in (loop.target,*loop.body):
+        for child in ast.walk(root):
+            if isinstance(child,ast.Name)and child.id==node.id:return None
+    return loop
+
+
 def fresh(emitter,node):
     if isinstance(node,(ast.List,ast.ListComp)):return True
     if (isinstance(node,ast.Call)and isinstance(node.func,ast.Name)
@@ -201,6 +229,7 @@ def prepare(emitter):
                               or parent.attr=='extend'and len(method.args)==1
                               and _direct_extend(emitter,method)))
                 iteration=loop_source(emitter,node,parents)
+                if iteration is None:iteration=reverse_snapshot_loop(node,parents)
                 if iteration is not None:iterates=True
                 if not direct and not length and not mutation and iteration is None and not unpack_consumer(node,parent):valid=False;break
             else:
@@ -249,6 +278,19 @@ def iteration(emitter,node):
     # current length and clones only one element, preserving mutation rules.
     owner=checked(emitter,local,node)
     return owner+';',Expression('('+owner+')',local.kind)
+
+
+def reverse_iteration(emitter,loop):
+    """Owned source of a proved `for target in name[::-1]` loop, or None."""
+    from .native_classes import Expression
+    iterable=loop.iter
+    if not isinstance(iterable,ast.Subscript)or not isinstance(iterable.value,ast.Name):return None
+    name=iterable.value
+    if reverse_snapshot_loop(name,{id(name):iterable,id(iterable):loop})is not loop:return None
+    local=selected(emitter,name)
+    if local is None:return None
+    owner=emitter.fresh()
+    return 'let '+owner+'='+checked(emitter,local,name)+';',Expression(owner,local.kind)
 
 
 def allocation(emitter,node,kind):

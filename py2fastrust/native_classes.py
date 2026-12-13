@@ -4617,7 +4617,12 @@ class Emitter:
             if immediate is not None:
                 owned=owned_iteration(self,immediate)
                 if owned is not None:enumerated=True;source_node=immediate
-        setup,source=owned if owned is not None else self.capture(self.expression(source_node))
+        reverse=None
+        if owned is None and not enumerated:
+            from .native_owned_local_lists import reverse_iteration
+            reverse=reverse_iteration(self,node)
+        if reverse is not None:setup,source=reverse
+        else:setup,source=owned if owned is not None else self.capture(self.expression(source_node))
         from .native_class_iterators import tuple_cursor_required
         if self.model.iterators.needs_source_cursor(source.kind,for_loop=True) or tuple_cursor_required(source.kind):
             before,source=self.capture(self.model.iterators.construct(self,node,source));setup+=before
@@ -4644,6 +4649,11 @@ class Emitter:
             pulled=self.model.iterators.pull(self,node,source)
             prefix=f"'{label}:loop{{let Some({current})=({pulled.code}) else{{break;}};"
             item=Expression(current,pulled.kind)
+        elif domain(source.kind)=="list"and reverse is not None:
+            # The proved loop never reaches its nonescaping source list, so
+            # reading it backwards equals iterating the reversed snapshot.
+            prefix=f"'{label}:for {current} in {source.code}.iter().rev().cloned(){{"
+            item=Expression(current,source.kind.element)
         elif domain(source.kind)=="list":
             from .native_list_access_regions import stable_iteration
             if (owned is None and not enumerated and not any(self.list_access_regions)
