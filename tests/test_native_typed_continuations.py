@@ -12,6 +12,7 @@ from unittest.mock import patch
 from py2fastrust import transpile,TranspileOptions
 from py2fastrust import native_typed_continuations as continuations
 from py2fastrust.native_class_calls import synchronous,entry_result
+from native_boundaries import build_levels
 
 SOURCES={'annotation_target': ['values=[0]\n'
                        'def mark():\n'
@@ -392,7 +393,7 @@ class TypedContinuationExecutionTests(unittest.TestCase):
             self.assertTrue(result.success,result.diagnostics)
             self.assertEqual(result.backend,'native')
             self.assertLess(len(result.rust_source.encode()),512*1024)
-            for optimized in (False,True):
+            for optimized in build_levels(integer):
                 with self.subTest(source=name,integer=integer,optimized=optimized):
                     rust=self.root/(name+'_'+integer+('_O'if optimized else'')+'.rs')
                     binary=rust.with_suffix('.bin')

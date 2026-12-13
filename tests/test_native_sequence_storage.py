@@ -12,6 +12,7 @@ from py2fastrust import transpile,TranspileOptions
 from py2fastrust.native_sequence_plans import sequence_method
 from py2fastrust.native_types import ListType,TupleType
 from tests import test_native_classes as support
+from native_boundaries import build_levels
 
 
 class SequencePlanTests(unittest.TestCase):
@@ -171,7 +172,7 @@ class SequenceSortConversionOrderTests(unittest.TestCase):
                 result=transpile(source,TranspileOptions(integer=mode,filename="sort-order.py"))
                 self.assertTrue(result.success,result.diagnostics)
                 path=Path(directory)/(mode+".rs");path.write_text(result.rust_source)
-                for release in (False,True):
+                for release in build_levels(mode):
                     with self.subTest(mode=mode,release=release):
                         binary=path.with_name(mode+("_release"if release else"_debug"))
                         built=subprocess.run(["rustc","--edition=2021",*(["-O"]if release else[]),str(path),"-o",str(binary)],capture_output=True,text=True,timeout=120)

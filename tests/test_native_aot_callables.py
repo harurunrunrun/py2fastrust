@@ -10,6 +10,7 @@ import unittest
 
 from py2fastrust import transpile,TranspileOptions
 import test_native_lambda_callbacks as helpers
+from native_boundaries import build_levels
 
 CASES={'required_cross_scope_rebinding': ('def first(n):\n'
                                     ' if n<=0:return 0\n'
@@ -424,7 +425,7 @@ class NativeCallableCellTests(unittest.TestCase):
             if prune:self.assertLess(len(result.rust_source.encode()),512*1024)
             for marker in ("enum Value","enum Op","struct Runtime","struct PegParser"):
                 self.assertNotIn(marker,result.rust_source)
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 key=(source,mode,optimized,prune)
                 if key not in self.cache:
                     stem=hashlib.sha256(repr(key).encode()).hexdigest()

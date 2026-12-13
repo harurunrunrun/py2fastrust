@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from native_boundaries import build_levels
 
 
 CASES={
@@ -89,7 +90,7 @@ class DictionaryCopySlotExecutionTests(unittest.TestCase):
                 self.assertEqual('.try_python_copy_bits('in result.rust_source,bits)
                 with tempfile.TemporaryDirectory(prefix='pytors-copy-slots-')as directory:
                     rust=Path(directory)/'main.rs';rust.write_text(result.rust_source)
-                    for optimized in (False,True):
+                    for optimized in build_levels(mode):
                         binary=Path(directory)/('opt'if optimized else'debug')
                         build=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],text=True,capture_output=True,timeout=180)
                         self.assertEqual(build.returncode,0,build.stderr)

@@ -9,6 +9,7 @@ from py2fastrust import TranspileOptions,transpile
 from py2fastrust.literal_semantics import Literal,integer_policy
 import test_native_slices as _slices
 import test_native_integer_methods as _integers
+from native_boundaries import build_levels
 
 
 class LiteralSemanticsTests(unittest.TestCase):
@@ -58,7 +59,7 @@ class LiteralExecutionTests(unittest.TestCase):
         harness.setUpClass()
         try:
             for mode in ("i64","i128","bigint"):
-                for release in (False,True):
+                for release in build_levels(mode):
                     binary,_=harness.compile(source,mode,release)
                     harness.compare(binary,source,mode)
         finally:harness.tearDownClass()

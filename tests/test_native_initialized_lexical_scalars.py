@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from py2fastrust import TranspileOptions, transpile
 from py2fastrust import native_initialized_lexical_scalars as initialized
+from native_boundaries import build_levels
 
 
 SAFE = '''def factory():
@@ -197,7 +198,7 @@ class InitializedScalarExecution(unittest.TestCase):
     self.assertTrue(result.success,result.diagnostics)
     self.assertEqual(result.backend,'native')
     rust=root/(mode+'.rs');rust.write_text(result.rust_source)
-    for optimized in (False,True):
+    for optimized in build_levels(mode):
      with self.subTest(integer=mode,optimized=optimized):
       binary=root/(mode+str(optimized))
       built=subprocess.run(['rustc','--edition=2021','--crate-name','initialized_lexical',*(['-O'] if optimized else []),str(rust),'-o',str(binary)],text=True,capture_output=True,timeout=180)

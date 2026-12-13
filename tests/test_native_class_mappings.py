@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from py2fastrust import transpile,TranspileOptions
+from native_boundaries import build_levels
 
 
 class MappingSelectionTests(unittest.TestCase):
@@ -51,7 +52,7 @@ class MappingExecutionTests(unittest.TestCase):
                 for marker in ('enum Value','enum Op','struct Runtime','struct PegParser'):
                     self.assertNotIn(marker,result.rust_source)
                 path=Path(directory)/(integer+'.rs');path.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(integer):
                     with self.subTest(integer=integer,optimized=optimized):
                         binary=path.with_name(integer+str(optimized))
                         built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(path),'-o',str(binary)],capture_output=True,text=True,timeout=90)

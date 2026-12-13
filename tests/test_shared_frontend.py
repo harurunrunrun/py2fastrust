@@ -20,6 +20,7 @@ from py2fastrust.frontend import build_program, parse_source
 from py2fastrust.native import try_generate_native
 from py2fastrust.native_bigint import try_generate_bigint
 from py2fastrust.native_classes import try_generate_classes
+from native_boundaries import build_levels
 
 
 SCALAR = "def twice(value):\n return value*2\nprint(twice(7))\n"
@@ -42,7 +43,7 @@ class SharedFrontendTests(unittest.TestCase):
              patch("py2fastrust.codegen.generate",side_effect=AssertionError("general backend entered")):
             for source in (SCALAR,CLASSES):
                 for mode in ("i64","i128","bigint"):
-                    for optimize in (False,True):
+                    for optimize in build_levels(mode):
                         with self.subTest(source=source,mode=mode,optimize=optimize):
                             result=transpile(source,TranspileOptions(integer=mode,optimize=optimize))
                             self.assertTrue(result.success,result.diagnostics)

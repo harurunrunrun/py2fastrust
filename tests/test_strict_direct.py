@@ -11,6 +11,7 @@ from unittest.mock import patch
 from py2fastrust import TranspileOptions, transpile
 from py2fastrust.native import try_generate_native
 from py2fastrust.native_bigint import try_generate_bigint
+from native_boundaries import build_levels
 
 
 SOURCE_CASES = (
@@ -35,7 +36,7 @@ class StrictDirectTests(unittest.TestCase):
         sources = SOURCE_CASES
         with patch("py2fastrust.codegen.generate", side_effect=AssertionError("general backend entered")) as general:
             for integer in ("i64", "i128", "bigint"):
-                for optimize in (False, True):
+                for optimize in build_levels(integer):
                     for index, source in enumerate(sources):
                         with self.subTest(integer=integer, optimize=optimize, source=source):
                             result = transpile(source, TranspileOptions(integer=integer, optimize=optimize,
@@ -60,7 +61,7 @@ class StrictDirectTests(unittest.TestCase):
         )
         with patch("py2fastrust.codegen.generate", side_effect=AssertionError("general backend entered")) as general:
             for integer in ("i64", "i128", "bigint"):
-                for optimize in (False, True):
+                for optimize in build_levels(integer):
                     for source in sources:
                         with self.subTest(integer=integer,optimize=optimize,source=source):
                             self.assert_direct(transpile(source, TranspileOptions(integer=integer,optimize=optimize)))

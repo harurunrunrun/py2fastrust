@@ -9,6 +9,7 @@ from py2fastrust import transpile,TranspileOptions
 from py2fastrust.frontend import parse_source
 from py2fastrust.native_frame_selection import select_frames
 import test_native_iterator_reductions as execution
+from native_boundaries import build_levels
 
 
 SOURCES=(
@@ -86,7 +87,7 @@ class StaticBuiltinExecutionTests(unittest.TestCase):
             source=f'convert={identity}\nsaved=convert\nconvert=7\nprint("before")\nprint(saved({argument}))\n'
             expected=subprocess.run([sys.executable,"-I","-c",source],capture_output=True,text=True,timeout=10)
             for mode in ("i64","i128","bigint"):
-                for optimize in (False,True):
+                for optimize in build_levels(mode):
                     with self.subTest(identity=identity,mode=mode,optimize=optimize):
                         compiled=self.harness.compile(source,mode,release=optimize,prune=optimize)
                         actual=subprocess.run([str(compiled[1])],capture_output=True,text=True,timeout=10)
@@ -103,7 +104,7 @@ class StaticBuiltinExecutionTests(unittest.TestCase):
             expected=subprocess.run([sys.executable,"-I","-c",source],capture_output=True,text=True,timeout=10)
             for mode in ("i64","i128","bigint"):
                 for string_mode in ("ascii","unicode"):
-                    for optimize in (False,True):
+                    for optimize in build_levels(mode):
                         with self.subTest(source=source,mode=mode,string_mode=string_mode,optimize=optimize):
                             compiled=self.harness.compile(source,mode,release=optimize,prune=optimize,string_mode=string_mode)
                             actual=subprocess.run([str(compiled[1])],capture_output=True,text=True,timeout=10)

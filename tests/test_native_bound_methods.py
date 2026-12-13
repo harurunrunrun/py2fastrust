@@ -15,6 +15,7 @@ from py2fastrust import transpile,TranspileOptions
 from py2fastrust.frontend import build_program
 from py2fastrust.native_classes import Model,InstanceType
 from py2fastrust.native_types import immutable,reference_cloneable
+from native_boundaries import build_levels
 
 
 CASES={'argument_and_container_aliases': 'class Counter:\n'
@@ -325,7 +326,7 @@ class BoundMethodExecutionTests(unittest.TestCase):
             self.assertTrue(result.success,result.diagnostics)
             for marker in ('enum Value','enum Op','struct Runtime','struct PegParser'):
                 self.assertNotIn(marker,result.rust_source)
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 key=source,mode,optimized,prune
                 if key not in self.cache:
                     rust=Path(self.directory.name,hashlib.sha256(repr(key).encode()).hexdigest()+'.rs');rust.write_text(result.rust_source)
@@ -381,7 +382,7 @@ class BoundMethodExecutionTests(unittest.TestCase):
                     result=transpile(MODULES['main.py'],TranspileOptions(integer=mode,filename=str(main),module_paths=(directory,)))
                 self.assertTrue(result.success,result.diagnostics)
                 rust=directory/(mode+'.rs');rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     binary=rust.with_suffix('.opt'if optimized else'.debug')
                     build=subprocess.run(['rustc','--edition=2021','--crate-name','method_modules',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],text=True,capture_output=True,timeout=120)
                     self.assertEqual(build.returncode,0,build.stderr)

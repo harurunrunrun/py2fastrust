@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from py2fastrust import transpile, TranspileOptions
 from py2fastrust import native_single_execution_metadata as metadata
+from native_boundaries import build_levels
 
 PROJECTS = {'constructor_error_order': {'main.py': 'import math\n'
                                         'class Quantity:\n'
@@ -319,7 +320,7 @@ class ZeroMetadataProjectExecution(unittest.TestCase):
                     result = transpile(path.read_text(), TranspileOptions(
                         filename=str(path), integer=integer, license="none"))
                     self.assertTrue(result.success, result.diagnostics)
-                    for optimized in (False, True):
+                    for optimized in build_levels(integer):
                         rust = path.with_name(integer + ("_opt" if optimized else "_debug") + ".rs")
                         binary = rust.with_suffix("")
                         rust.write_text(result.rust_source)

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from py2fastrust import transpile,TranspileOptions
 import test_native_class_iterators as iterator_tests
+from native_boundaries import build_levels
 
 CASES={'callable_alias_identity': 'make=enumerate\n'
                             'enumerate=lambda values:[8]\n'
@@ -129,7 +130,7 @@ class EnumerateTests(unittest.TestCase):
                 self.assertTrue(result.success,result.diagnostics)
                 rust=Path(directory,mode+'.rs');rust.write_text(result.rust_source)
                 expected=('[(9223372036854775807, 4), (-9223372036854775808, 5), (-9223372036854775807, 6)]\n'if mode=='i64'else'[(9223372036854775807, 4), (9223372036854775808, 5), (9223372036854775809, 6)]\n')
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     binary=rust.with_suffix('.opt'if optimized else'.debug')
                     built=subprocess.run(['rustc','--edition=2021','--crate-name','enumerate_width',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
                     self.assertEqual(built.returncode,0,built.stderr)

@@ -173,6 +173,9 @@ fn native_ascii_repr(source:&str)->String {
 
 def _ascii_whitespace_calls(source):
     """Select numeric whitespace predicates without touching source literals."""
+    helper="\nfn native_ascii_numeric_space(c:char)->bool {matches!(c,'\\u{9}'..='\\u{d}'|' ')}\n"
+    # No token can match a name that is absent from the text.
+    if 'is_whitespace' not in source and 'trim' not in source:return source+helper
     tokens,_comments,pairs=_lex(source)
     edits=[]
     for index,token in enumerate(tokens):
@@ -185,10 +188,11 @@ def _ascii_whitespace_calls(source):
               and pairs[index+1]==index+2):
             edits.append((token.start,tokens[index+2].end,'trim_matches(native_ascii_numeric_space)'))
     for start,end,replacement in reversed(edits):source=source[:start]+replacement+source[end:]
-    return source+"\nfn native_ascii_numeric_space(c:char)->bool {matches!(c,'\\u{9}'..='\\u{d}'|' ')}\n"
+    return source+helper
 
 def _discard_unicode_repr_tables(source):
     """ASCII repr helpers cannot reference these bundled Unicode constants."""
+    if 'TEXT_PRINTABLE' not in source and 'NATIVE_TUPLE_PRINTABLE' not in source:return source
     tokens,_comments,pairs=_lex(source)
     edits=[]
     for index,token in enumerate(tokens[:-1]):
@@ -204,6 +208,7 @@ def _discard_unicode_repr_tables(source):
 
 def _ascii_word_iterator(source):
     """Whitespace splitting uses byte cursors in the ASCII storage profile."""
+    if 'NativeWords' not in source:return source
     tokens,_comments,pairs=_lex(source)
     edits=[]
     for index,token in enumerate(tokens):

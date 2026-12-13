@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from py2fastrust import transpile,TranspileOptions
+from native_boundaries import build_levels
 
 
 class NativeTupleSequenceBoundaryTests(unittest.TestCase):
@@ -45,7 +46,7 @@ class NativeTupleSequenceTests(unittest.TestCase):
                     self.assertNotIn(marker,result.rust_source)
                 self.assertLess(len(result.rust_source.encode()),512*1024)
                 path=Path(directory)/(mode+'.rs');path.write_text(result.rust_source)
-                for release in (False,True):
+                for release in build_levels(mode):
                     binary=path.with_name(mode+str(release))
                     built=subprocess.run(['rustc','--edition=2021',*(['-O']if release else[]),str(path),'-o',str(binary)],capture_output=True,text=True,timeout=90)
                     self.assertEqual(built.returncode,0,built.stderr)

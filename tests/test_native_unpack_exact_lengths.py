@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 import test_native_iterator_reductions as support
+from native_boundaries import build_levels
 
 
 CASES=(('list_literal', 'a,b=[1,2,3]\n', ''),
@@ -52,7 +53,7 @@ class ExactUnpackLengthTests(unittest.TestCase):
         for name,source,data in CASES:
             expected=subprocess.run([sys.executable,"-I","-c",source],input=data,text=True,capture_output=True,timeout=10)
             for mode in ("i64","i128","bigint"):
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     with self.subTest(case=name,integer=mode,optimized=optimized):
                         compiled=self.compile(source,mode,release=optimized)
                         actual=subprocess.run([str(compiled[1])],input=data,text=True,capture_output=True,timeout=10)

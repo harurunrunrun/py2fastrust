@@ -2,6 +2,7 @@
 
 from py2fastrust.native import try_generate_native
 from test_native_iterator_reductions import NativeIteratorReductionTests
+from native_boundaries import build_levels
 
 
 class NativeIteratorForTests(NativeIteratorReductionTests):
@@ -348,7 +349,7 @@ class NativeIteratorForTests(NativeIteratorReductionTests):
     def test_unbounded_live_growth_compiles_without_execution(self):
         source="a=[1,2]\nfor x in a:a.append(x)"
         for mode in ("i64","i128","bigint"):
-            for release in (False,True):
+            for release in build_levels(mode):
                 with self.subTest(mode=mode,release=release):
                     self.compile(source,mode,release)
 

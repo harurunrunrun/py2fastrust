@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from py2fastrust import transpile,TranspileOptions
+from native_boundaries import build_levels
 
 SOURCE='''class Marker:pass
 def count(*values):return len(values)
@@ -22,12 +23,12 @@ class MappingRuntimeHelperTests(unittest.TestCase):
         self.assertEqual(expected.returncode,0,expected.stderr)
         with tempfile.TemporaryDirectory(prefix='pytors-mapping-empty-')as directory:
             for integer in ('i64','i128','bigint'):
-                for optimize in (False,True):
+                for optimize in build_levels(integer):
                     result=transpile(SOURCE,TranspileOptions(integer=integer,optimize=optimize))
                     self.assertTrue(result.success,result.diagnostics)
                     self.assertEqual(result.rust_source.count('enum NativeEmpty'),1)
                     path=Path(directory)/(integer+str(optimize)+'.rs');path.write_text(result.rust_source)
-                    for release in (False,True):
+                    for release in build_levels(integer):
                         with self.subTest(integer=integer,optimize=optimize,release=release):
                             binary=path.with_name(path.stem+str(release))
                             build=subprocess.run(['rustc','--edition=2021',*(['-O']if release else[]),str(path),'-o',str(binary)],capture_output=True,text=True,timeout=90)

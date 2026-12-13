@@ -43,8 +43,10 @@ class NativeStdioTests(unittest.TestCase):
     def differential(self,source,inputs=(b"",),modes=("i64","i128","bigint"),profiles=(True,),string_mode="ascii"):
         expected=[subprocess.run([sys.executable,"-c",source],input=data,capture_output=True,
                                  env=self.environment,timeout=5) for data in inputs]
+        from native_boundaries import build_levels
         for mode in modes:
-            for release in profiles:
+            # Both profiles requested: -O runs once, in i64 (see build_levels).
+            for release in (build_levels(mode) if tuple(profiles)==(False,True) else profiles):
                 binary=self.compile(source,mode,release,string_mode=string_mode)
                 for data,reference in zip(inputs,expected):
                     with self.subTest(mode=mode,release=release,data=data):

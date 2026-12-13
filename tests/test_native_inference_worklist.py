@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from py2fastrust import TranspileOptions, transpile
 from py2fastrust import native_inference_worklist
+from native_boundaries import build_levels
 
 
 def chain(count):
@@ -163,7 +164,7 @@ class InferenceWorklistExecution(unittest.TestCase):
                 self.assertLess(len(result.rust_source.encode()), 512 * 1024)
                 rust = folder / (integer + '.rs')
                 rust.write_text(result.rust_source)
-                for optimized in (False, True):
+                for optimized in build_levels(integer):
                     binary = folder / (integer + ('_O' if optimized else '_debug'))
                     command = ['rustc', '--edition=2021', '--crate-name', 'inference_worklist',
                                *(['-O'] if optimized else []), str(rust), '-o', str(binary)]

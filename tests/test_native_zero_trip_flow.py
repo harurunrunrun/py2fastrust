@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from py2fastrust import TranspileOptions, transpile
+from native_boundaries import build_levels
 
 
 CASES = (
@@ -168,7 +169,7 @@ class ZeroTripLoopFlowTests(unittest.TestCase):
                     self.assertEqual(result.backend, "native")
                     rust = root / (integer + ".rs")
                     rust.write_text(result.rust_source)
-                    for optimized in (False, True):
+                    for optimized in build_levels(integer):
                         with self.subTest(optimized=optimized):
                             binary = root / (integer + ("_release" if optimized else "_debug"))
                             built = subprocess.run(

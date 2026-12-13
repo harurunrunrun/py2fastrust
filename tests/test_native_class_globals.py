@@ -10,6 +10,7 @@ import unittest
 
 from py2fastrust import transpile,TranspileOptions
 import test_native_lambda_callbacks as helpers
+from native_boundaries import build_levels
 
 
 CASES={
@@ -84,7 +85,7 @@ class NativeClassGlobalTests(unittest.TestCase):
             converted=transpile(source,TranspileOptions(integer=mode,optimize=prune,filename="namespace.py"))
             self.assertTrue(converted.success,converted.diagnostics)
             self.assertEqual(converted.backend,"native")
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 key=(source,mode,optimized,prune)
                 if key not in self.cache:
                     stem=hashlib.sha256(repr(key).encode()).hexdigest()

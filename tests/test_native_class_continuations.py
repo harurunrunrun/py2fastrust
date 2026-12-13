@@ -13,6 +13,7 @@ from py2fastrust import native_typed_continuations as continuations
 from py2fastrust.native_class_calls import entry_result,synchronous
 from py2fastrust.native_classes import InstanceType
 from test_native_typed_continuations import frames
+from native_boundaries import build_levels
 
 SOURCES={'argument_mutates_retained_receiver': ['class Counter:\n'
                                         ' def __init__(self):self.value=0\n'
@@ -485,7 +486,7 @@ class NativeClassContinuationExecutionTests(unittest.TestCase):
             self.assertTrue(result.success,result.diagnostics)
             self.assertEqual(result.backend,'native')
             self.assertNotIn('Box::pin',result.rust_source)
-            for optimized in (False,True):
+            for optimized in build_levels(integer):
                 with self.subTest(source=name,integer=integer,optimized=optimized):
                     rust=self.root/(name+'_'+integer+('_O'if optimized else'')+'.rs')
                     binary=rust.with_suffix('.bin')

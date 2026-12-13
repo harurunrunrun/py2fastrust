@@ -19,6 +19,7 @@ from py2fastrust.native_module_calls import BuiltinRef
 from py2fastrust.native_retained_generators import requires_frames
 from py2fastrust.references import BuiltinIdentity
 import test_native_class_iterators as iterator_tests
+from native_boundaries import build_levels
 
 
 CASES={
@@ -216,7 +217,7 @@ print(list(first),list(second),offset)
     self.assertTrue(result.success,result.diagnostics);self.assertEqual(result.backend,'native')
     self.assertLess(len(result.rust_source.encode()),512*1024)
     rust=Path(directory,mode+'.rs');rust.write_text(result.rust_source)
-    for optimized in (False,True):
+    for optimized in build_levels(mode):
      binary=rust.with_suffix('.opt'if optimized else'.debug')
      built=subprocess.run(['rustc','--edition=2021','--crate-name','generator_module',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
      self.assertEqual(built.returncode,0,built.stderr)

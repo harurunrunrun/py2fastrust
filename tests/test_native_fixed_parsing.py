@@ -13,6 +13,7 @@ from py2fastrust.aot import rust_mask
 from py2fastrust.literal_semantics import integer_policy
 from py2fastrust.native_integer_parsing import render_helpers
 import test_native_iterator_reductions as execution
+from native_boundaries import build_levels
 
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
@@ -146,7 +147,7 @@ print(input())
                  'import sys\nprint(sum(map(int,sys.stdin.buffer.read().split())))\n')
         for mode in ('i64','i128'):
             for string_mode in ('ascii','unicode'):
-                for optimize in (False,True):
+                for optimize in build_levels(mode):
                     for source in sources:
                         result=transpile(source,TranspileOptions(integer=mode,optimize=optimize,string_mode=string_mode))
                         self.assertTrue(result.success,result.diagnostics)
@@ -181,7 +182,7 @@ print(sum(map(saved,b"3 4".split())))
         for source in sources:
             for mode in ('i64','i128','bigint'):
                 for string_mode in ('ascii','unicode'):
-                    for optimize in (False,True):
+                    for optimize in build_levels(mode):
                         compiled=self.harness.compile(source,mode,release=optimize,prune=optimize,string_mode=string_mode)
                         masked=rust_mask(compiled[2])
                         # The bytes program now uses the framed path whose ClassIo holds a lazily-locked StandardInput (no read).

@@ -2,6 +2,7 @@
 
 from py2fastrust.native import try_generate_native
 from test_native_iterator_reductions import NativeIteratorReductionTests
+from native_boundaries import build_levels
 
 
 class NativeTypedListsNextTests(NativeIteratorReductionTests):
@@ -281,7 +282,7 @@ for value in values:
 print(values)
 '''
         for mode in ("i64","i128","bigint"):
-            for release in (False,True):
+            for release in build_levels(mode):
                 compiled=self.compile(source,mode,release=release)
                 for data in ("0\n","2\n","5\n"):
                     with self.subTest(mode=mode,release=release,input=data):

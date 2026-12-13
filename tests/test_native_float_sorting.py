@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from py2fastrust import TranspileOptions,transpile
+from native_boundaries import build_levels
 
 CASES={'scalar_unordered': ("values=[float('nan'),3.0,2.0,float('nan'),1.0,-0.0,0.0,float('-inf'),float('inf')]\n"
                       'print(sorted(values))\n'
@@ -279,7 +280,7 @@ class FloatSortExecutionTests(unittest.TestCase):
                 self.assertLess(len(result.rust_source.encode()),512*1024)
                 for marker in ('enum Value','enum Op','struct Runtime','struct PegParser'):self.assertNotIn(marker,result.rust_source)
                 rust=root/(mode+'.rs');rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     binary=root/(mode+str(optimized));built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],text=True,capture_output=True,timeout=180);self.assertEqual(built.returncode,0,built.stderr)
                     for data,reference in zip(inputs,expected):
                         with self.subTest(name=name,integer=mode,optimized=optimized,stdin=data):

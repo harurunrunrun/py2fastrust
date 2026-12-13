@@ -14,6 +14,7 @@ from py2fastrust.native_frame_selection import select_frames
 from py2fastrust.native_classes import Model,try_generate_classes
 from py2fastrust.native_module_linking import needs_linking
 import test_native_iterator_reductions as execution
+from native_boundaries import build_levels
 
 SOURCES = {'basic_print_list_tuple_range': 'answers=[2,3,5]\n'
                                  'print(*answers)\n'
@@ -375,7 +376,7 @@ class ExpandedCallExecutionTests(unittest.TestCase):
         frame=lambda text:re.findall(r'File "[^\"]+", line (\d+), in ([^\n]+)',text)
         final=lambda text:text.rstrip().splitlines()[-1]if text.strip()else""
         for integer in ("i64","i128","bigint"):
-            for optimize in (False,True):
+            for optimize in build_levels(integer):
                 with self.subTest(integer=integer,optimize=optimize),patch("py2fastrust.codegen.generate",side_effect=AssertionError("general backend entered")):
                     generated=self.harness.compile(source,integer,release=optimize)
                     self.assertNotIn("enum Value",generated[2]);self.assertLess(len(generated[2].encode()),512*1024)

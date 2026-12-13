@@ -8,6 +8,7 @@ import unittest
 
 from py2fastrust import TranspileOptions,transpile
 import test_native_lambda_callbacks as helpers
+from native_boundaries import build_levels
 
 
 CASES={
@@ -153,7 +154,7 @@ class NativeClassAugAssignTests(unittest.TestCase):
                      'println!("{}",ClassDisplay::class_str(&values[0]));'
                      'values.clear();assert!(values.is_empty());}')
             rust=result.rust_source[:main.start]+harness+result.rust_source[main.end:]
-            for optimize in (False,True):
+            for optimize in build_levels(mode):
                 path=Path(self.directory.name)/f"error_state_{mode}_{optimize}.rs"
                 path.write_text(rust)
                 binary=path.with_suffix("")

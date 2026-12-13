@@ -8,6 +8,7 @@ import unittest
 from py2fastrust import transpile,TranspileOptions
 from py2fastrust.frontend import build_program
 from tests import test_native_frame_splits as text_helpers
+from native_boundaries import build_levels
 
 
 class MathRealCapabilityTests(unittest.TestCase):
@@ -68,7 +69,7 @@ print(math.floor(value), math.ceil(value), math.trunc(value))
                 converted=transpile(source,TranspileOptions(integer=integer,optimize=False))
                 self.assertTrue(converted.success,converted.diagnostics)
                 rust=root/(integer+'.rs');rust.write_text(converted.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(integer):
                     binary=root/(integer+str(optimized))
                     built=subprocess.run(['rustc','--edition=2021','--crate-name','math_unpruned',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=180)
                     self.assertEqual(built.returncode,0,built.stderr)

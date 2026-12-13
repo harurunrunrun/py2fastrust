@@ -9,6 +9,7 @@ import unittest
 from py2fastrust import transpile, TranspileOptions
 from tests import test_native_lexical_closures as lexical
 from wrapping_reference import execute
+from native_boundaries import build_levels
 
 
 def source(divisor):
@@ -105,7 +106,7 @@ class ConstantDivisorExecution(unittest.TestCase):
                     references = [execute(program, mode, data, exact=exact) for data in checked]
                     rust = Path(directory)/'width.rs'
                     rust.write_text(result.rust_source)
-                    for optimized in (False,True):
+                    for optimized in build_levels(mode):
                         binary = Path(directory)/'width'
                         build = subprocess.run(['rustc','--edition=2021',*(['-O'] if optimized else []),str(rust),'-o',str(binary)], capture_output=True,text=True,timeout=120)
                         self.assertEqual(build.returncode,0,build.stderr)

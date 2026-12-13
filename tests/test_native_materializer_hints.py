@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 from py2fastrust import TranspileOptions,transpile
 import test_native_annotations_assertions as support
+from native_boundaries import build_levels
 
 CASES={'list': 'source = set([0,1])\n'
          'stream = iter(source)\n'
@@ -299,7 +300,7 @@ class MaterializerHintExecutionTests(unittest.TestCase):
                 for marker in ('enum Value','enum Op','struct Runtime','struct PegParser'):
                     self.assertNotIn(marker,result.rust_source)
                 rust=Path(directory)/(integer+'.rs');rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(integer):
                     binary=rust.with_suffix('.opt'if optimized else'.debug')
                     built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],
                         text=True,capture_output=True,timeout=120)

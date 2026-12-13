@@ -14,6 +14,7 @@ from unittest.mock import patch
 from py2fastrust import TranspileOptions,transpile
 from py2fastrust import native_owned_local_lists as places
 import test_native_class_iterators as support
+from native_boundaries import build_levels
 
 
 def program(body):
@@ -94,7 +95,7 @@ class OwnedStarVectorExecution(unittest.TestCase):
     self.assertTrue(result.success,result.diagnostics)
     self.assertEqual(result.backend,'native')
     rust=root/(mode+'.rs');rust.write_text(result.rust_source)
-    for optimized in (False,True):
+    for optimized in build_levels(mode):
      binary=root/(mode+str(optimized))
      built=subprocess.run(['rustc','--edition=2021','--crate-name','owned_star',*(['-O'] if optimized else []),str(rust),'-o',str(binary)],text=True,capture_output=True,timeout=180)
      self.assertEqual(built.returncode,0,built.stderr)

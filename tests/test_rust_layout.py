@@ -9,6 +9,7 @@ from pathlib import Path
 from py2fastrust import TranspileOptions, transpile
 from py2fastrust.rust_layout import compact_blank_lines, strip_comments
 from py2fastrust.rust_pruning import _lex
+from native_boundaries import build_levels
 
 
 class RustLayoutTests(unittest.TestCase):
@@ -91,7 +92,7 @@ last";
         cases = ('s=input()\nprint(s[0],len(s))\n',
                  'class Text:\n def __init__(self,s):self.s=s\nt=Text(input())\nprint(t.s)\n')
         for integer in ("i64", "i128", "bigint"):
-            for optimize in (False, True):
+            for optimize in build_levels(integer):
                 for source in cases:
                     with self.subTest(integer=integer, optimize=optimize, source=source):
                         result = transpile(source, TranspileOptions(integer=integer, optimize=optimize))

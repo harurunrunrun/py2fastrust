@@ -5,6 +5,7 @@ from unittest.mock import patch
 from py2fastrust import transpile,TranspileOptions
 from py2fastrust.native_list_end_indices import method,result
 import test_native_class_iterators as iterator_tests
+from native_boundaries import build_levels
 
 CASES={'plain_scalar_and_other_indices': 'items = [13, 21, 34]\n'
                                    'print(items[0], items[-1], items[1], items[-2], items[+0], '
@@ -186,7 +187,7 @@ class ListEndIndexExecution(unittest.TestCase):
      converted=transpile(source,TranspileOptions(integer=integer,filename=filename,license='none'))
     self.assertTrue(converted.success,converted.diagnostics);self.assertEqual(converted.backend,'native');self.assertLess(len(converted.rust_source.encode()),512*1024)
     rust=Path(directory,integer+'.rs');rust.write_text(converted.rust_source)
-    for optimized in (False,True):
+    for optimized in build_levels(integer):
      binary=rust.with_suffix('.O'if optimized else'.debug');built=subprocess.run(['rustc','--edition=2021','--crate-name','list_end_indices',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120);self.assertEqual(built.returncode,0,built.stderr)
      for data,expected in zip(INPUTS[name],references):
       actual=subprocess.run([str(binary)],input=data,capture_output=True,text=True,timeout=10,env={**os.environ,'PATH':'/no-python','PYTHONPATH':'/no-python'})

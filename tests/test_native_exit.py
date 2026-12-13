@@ -2,6 +2,7 @@
 from pathlib import Path
 import os,re,shutil,subprocess,sys,tempfile,unittest
 from py2fastrust import transpile,TranspileOptions
+from native_boundaries import build_levels
 
 
 CASES={
@@ -40,7 +41,7 @@ class NativeExitTests(unittest.TestCase):
                     self.assertLess(len(result.rust_source.encode()),512*1024)
                     for marker in ('enum Value','enum Op','struct Runtime','fn step('):self.assertNotIn(marker,result.rust_source)
                     rust=directory/'main.rs';rust.write_text(result.rust_source)
-                    for optimized in (False,True):
+                    for optimized in build_levels(mode):
                         with self.subTest(optimized=optimized):
                             binary=directory/'program'
                             build=subprocess.run(['rustc','--edition=2021','--crate-name','native_exit_tests',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=180)

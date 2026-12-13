@@ -1,6 +1,7 @@
 """Controlled-seed source-to-Rust differentials for actual CP set history."""
 import ast,json,os,re,shutil,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from native_boundaries import build_levels
 
 CASES={
  'small_constant_arithmetic':'print(list({0+0,8+0,16+0,24+0,32+0}))\n',
@@ -109,7 +110,7 @@ class CPythonSetExecution(unittest.TestCase):
             converted=transpile(source,TranspileOptions(filename='set_case.py',integer=mode,license='none',string_mode='unicode'if name=='unicode_hashes'else'ascii'))
             self.assertTrue(converted.success,'\n'.join(str(x)for x in converted.diagnostics))
             rust=self.root/(name+'_'+mode+'.rs');rust.write_text(converted.rust_source)
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 binary=rust.with_suffix('.optimized'if optimized else'.debug')
                 built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=90)
                 self.assertEqual(built.returncode,0,built.stderr[:12000])
@@ -176,7 +177,7 @@ class CPythonSetExecution(unittest.TestCase):
     def test_set_storage_does_not_retain_legacy_dictionary_helpers(self):
         from py2fastrust import transpile,TranspileOptions
         for mode in ('i64','i128','bigint'):
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 result=transpile('s={1,9,17}\nprint(list(s))\n',TranspileOptions(integer=mode,license='none',optimize=optimized))
                 self.assertTrue(result.success,str(result.diagnostics))
                 for legacy in ('struct NativeKeyDict','struct NativeKeySet','struct NativeKeyHasher','trait ClassMappingOwner'):self.assertNotIn(legacy,result.rust_source)
@@ -210,7 +211,7 @@ class CPythonSetExecution(unittest.TestCase):
             self.assertNotIn('NATIVE_CP_PROGRAM_SECRET',kernel)
             rust=self.root/('analyzed_alias_'+mode+'.rs')
             rust.write_text(kernel+'\ntype AnalyzedSet=std::rc::Rc<std::cell::RefCell<NativeCPSet<i64,i64>>>;struct FrameAbi{value:Option<AnalyzedSet>}fn main(){let abi=FrameAbi{value:None};assert!(abi.value.is_none());}')
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 binary=rust.with_suffix('.optimized'if optimized else'.debug')
                 built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=90)
                 self.assertEqual(built.returncode,0,built.stderr)

@@ -11,6 +11,7 @@ from py2fastrust import transpile,TranspileOptions
 from py2fastrust.native_types import ListType
 from py2fastrust import native_record_places as places
 import test_native_iterator_reductions as _execution
+from native_boundaries import build_levels
 
 SOURCES={'bool_type_change_excluded': ['def main():\n'
                                ' record=[1,"text"]\n'
@@ -247,7 +248,7 @@ class RecordPlaceExecutionTests(unittest.TestCase):
     def check(self,name):
         source,inputs=SOURCES[name]
         for mode in ('i64','i128','bigint'):
-            for release in (False,True):
+            for release in build_levels(mode):
                 compiled=self.harness.compile(source,mode,release=release)
                 for data in inputs:
                     with self.subTest(name=name,mode=mode,release=release,data=data):

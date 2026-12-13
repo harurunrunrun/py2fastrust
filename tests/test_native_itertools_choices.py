@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 from py2fastrust import transpile,TranspileOptions
 import test_native_class_iterators as iterator_tests
+from native_boundaries import build_levels
 
 CASES={'callable_alias_identity': 'from itertools import combinations as choose\n'
                             'original=choose\n'
@@ -404,7 +405,7 @@ class ChoiceTests(unittest.TestCase):
                 self.assertTrue(result.success,result.diagnostics)
                 self.assertEqual(result.backend,'native')
                 rust=Path(directory,mode+'.rs');rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     binary=rust.with_suffix('.opt'if optimized else'.debug')
                     built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
                     self.assertEqual(built.returncode,0,built.stderr)

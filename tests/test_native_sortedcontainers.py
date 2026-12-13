@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 from py2fastrust import TranspileOptions, transpile
+from native_boundaries import build_levels
 
 CASES = {
     'sorted_list_operations_and_errors': ('from sortedcontainers import SortedList\ns = SortedList([7, 3, 1, 5, 3])\nprint(s, len(s), s[0], s[-1], s.bisect_left(3), s.bisect_right(3), s.count(3), 3 in s, 4 in s)\ns.add(4); s.discard(3); s.remove(7)\nprint(s, s.pop(), s.pop(0), s, s.index(4))\nprint(list(s.irange(2, 10)), list(reversed(s)), list(s.islice(0, 1)))\nfor v in [10, -2, 8]:\n    s.update([v, v + 1])\nprint(s)\ntry:\n    s.remove(100)\nexcept ValueError as e:\n    print("ValueError", e)\ntry:\n    print(s[100])\nexcept IndexError as e:\n    print("IndexError", e)\nt = SortedList()\nx = 1\nfor k in range(200000):\n    x = (x * 1103515245 + 12345) & 0x7fffffff\n    t.add(x % 1000)\nprint(len(t), t[0], t[100000], t.bisect_left(500), t.count(7))\ndel t[0]\nprint(t[0], len(t))\n',
@@ -40,7 +41,7 @@ def run(test, source, stdin):
             test.assertLess(len(result.rust_source.encode()), 512 * 1024)
             rust = Path(directory) / (integer + '.rs')
             rust.write_text(result.rust_source)
-            for optimized in (False, True):
+            for optimized in build_levels(integer):
                 binary = rust.with_suffix('.opt' if optimized else '.debug')
                 built = subprocess.run(['rustc', '--edition=2021', *(['-O'] if optimized else []), str(rust), '-o', str(binary)],
                                        capture_output=True, text=True, timeout=300)

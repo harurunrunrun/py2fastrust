@@ -10,6 +10,7 @@ from py2fastrust import transpile,TranspileOptions
 from py2fastrust.frontend import build_program
 from py2fastrust.native_constraints import RangeValue,analyze
 from py2fastrust.native_frame_selection import select_frames
+from native_boundaries import build_levels
 
 
 CASES={
@@ -183,7 +184,7 @@ class RangeSliceWidthTests(unittest.TestCase):
      expected=str(bool(result))+' '+str(list(prefix))+'\n'
     except (OverflowError,ValueError)as error:
      expected='';failure=type(error).__name__+': '+str(error)
-    for optimized in (False,True):
+    for optimized in build_levels(mode):
      with self.subTest(mode=mode,name=name,optimized=optimized):
       compiled=self.harness.compile(source,mode,release=optimized)
       actual=subprocess.run([str(compiled[1])],capture_output=True,text=True,timeout=10,env={**os.environ,'PATH':'/no-python-runtime'})

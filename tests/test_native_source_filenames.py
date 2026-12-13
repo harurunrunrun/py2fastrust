@@ -12,6 +12,7 @@ from py2fastrust import transpile,TranspileOptions
 from py2fastrust.native import _string
 from py2fastrust.native_source_filenames import SourceFilenames
 from py2fastrust.rust_pruning import prune_rust_source
+from native_boundaries import build_levels
 
 
 class SourceFilenameContracts(unittest.TestCase):
@@ -107,7 +108,7 @@ class SourceFilenameExecution(unittest.TestCase):
                     self.assertIn('"PYTORS_FILE_0"',result.rust_source)
                     self.assertGreaterEqual(result.rust_source.count(_string(str(entry))),2)
                 rust=directory/'main.rs';rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(integer):
                     binary=directory/('native_'+integer+str(optimized))
                     built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],
                                          capture_output=True,text=True,timeout=120)

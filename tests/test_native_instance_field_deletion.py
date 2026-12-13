@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from py2fastrust import transpile,TranspileOptions
+from native_boundaries import build_levels
 
 
 CASES={'bound_none_delete_and_restore': 'class Box:\n'
@@ -107,7 +108,7 @@ class InstanceFieldDeletionTests(unittest.TestCase):
             self.assertTrue(result.success,result.diagnostics)
             for marker in ('enum Value','enum Op','struct Runtime','struct PegParser'):
                 self.assertNotIn(marker,result.rust_source)
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 key=source,mode,optimized,prune
                 if key not in self.cache:
                     rust=Path(self.directory.name,hashlib.sha256(repr(key).encode()).hexdigest()+'.rs');rust.write_text(result.rust_source)

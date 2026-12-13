@@ -13,6 +13,7 @@ from py2fastrust import transpile, TranspileOptions
 from py2fastrust.frontend import parse_source
 from py2fastrust.native_classes import Emitter
 from py2fastrust import native_primitive_parameter_places as places
+from native_boundaries import build_levels
 
 SOURCES = {'argument_defaults_keywords_order': 'def seed():\n'
                                      ' print("default")\n'
@@ -254,7 +255,7 @@ class ReadonlyOwnedParameterExecution(unittest.TestCase):
             for integer in ('i64','i128','bigint'):
                 result=transpile(source,TranspileOptions(filename='owned_parameters.py',integer=integer,license='none'))
                 self.assertTrue(result.success,result.diagnostics)
-                for optimized in (False,True):
+                for optimized in build_levels(integer):
                     with tempfile.TemporaryDirectory(prefix='pytors-owned-parameter-')as directory:
                         path,binary=Path(directory,'main.rs'),Path(directory,'main')
                         path.write_text(result.rust_source)

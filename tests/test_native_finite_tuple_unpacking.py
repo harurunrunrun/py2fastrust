@@ -3,6 +3,7 @@ from pathlib import Path
 import os,re,shutil,subprocess,sys,tempfile,unittest
 from unittest.mock import patch
 from py2fastrust import transpile,TranspileOptions
+from native_boundaries import build_levels
 
 CASES = [('nested_prepare_tuple_0',
   'class Node:\n'
@@ -325,7 +326,7 @@ class FiniteTupleUnpackExecutionTests(unittest.TestCase):
                     for marker in ('enum Value','enum Op','struct Runtime','struct PegParser','UNICODE LICENSE V3'):
                         self.assertNotIn(marker,result.rust_source)
                     rust=root/(mode+'.rs');rust.write_text(result.rust_source)
-                    for optimized in (False,True):
+                    for optimized in build_levels(mode):
                         with self.subTest(optimized=optimized):
                             binary=root/(mode+('_release'if optimized else'_debug'))
                             build=subprocess.run(['rustc','--edition=2021','--crate-name','native_finite_tuple_unpack_tests',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=180)

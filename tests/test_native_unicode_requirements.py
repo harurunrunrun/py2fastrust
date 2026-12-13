@@ -8,6 +8,7 @@ import unittest
 
 from py2fastrust import TranspileOptions, transpile
 from py2fastrust.native_unicode_tables import unicode_tables
+from native_boundaries import build_levels
 
 
 INTEGER_CLASS = '''class Counter:
@@ -42,7 +43,7 @@ class NativeUnicodeRequirementTests(unittest.TestCase):
                    INTEGER_CLASS, INTEGER_RECURSION, FLOAT_CLASS)
         for source in sources:
             for mode in ("i64", "i128", "bigint"):
-                for optimize in (False, True):
+                for optimize in build_levels(mode):
                     with self.subTest(source=source, integer=mode, optimize=optimize):
                         result = transpile(source, TranspileOptions(integer=mode, optimize=optimize,
                                            string_mode="unicode", license="none"))

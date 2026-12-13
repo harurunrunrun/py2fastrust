@@ -11,6 +11,7 @@ import unittest
 from py2fastrust import transpile, TranspileOptions
 from py2fastrust.native_finite_depth_calls import _weighted_bounds, Unproved
 import test_native_lambda_callbacks as helpers
+from native_boundaries import build_levels
 
 
 CASES = {'plain_acyclic': 'class Token:\n'
@@ -263,7 +264,7 @@ class NativeFiniteDepthTests(unittest.TestCase):
             result = transpile(source, TranspileOptions(integer=mode, filename=str(path)))
             self.assertTrue(result.success, result.diagnostics)
             self.assertEqual(result.backend, "native")
-            for optimize in (False, True):
+            for optimize in build_levels(mode):
                 rust = folder / (mode + ("_opt" if optimize else "_debug") + ".rs")
                 rust.write_text(result.rust_source)
                 binary = rust.with_suffix("")

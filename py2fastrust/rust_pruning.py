@@ -10,6 +10,7 @@ Comments, licenses and source provenance are retained byte-for-byte.
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 import re
+from typing import NamedTuple
 
 
 _WORD = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
@@ -22,8 +23,7 @@ class _Unsupported(ValueError):
     pass
 
 
-@dataclass(frozen=True)
-class _Token:
+class _Token(NamedTuple):
     text: str
     start: int
     end: int
@@ -57,96 +57,158 @@ class RustPruneResult:
     reason: str | None = None
 
 
+_LEX_CACHE = {}
+_LEX_CACHE_LIMIT = 8
+
+
 def _lex(source):
+    """Tokenize Rust source; callers treat the result as read-only.
+
+    Successive rewriting passes often receive unchanged text, and fixed runtime
+    pieces are lexed repeatedly, so recent results are reused by exact text.
+    """
+    cached = _LEX_CACHE.get(source)
+    if cached is not None:
+        return cached
+    result = _lex_uncached(source)
+    if len(_LEX_CACHE) >= _LEX_CACHE_LIMIT:
+        _LEX_CACHE.pop(next(iter(_LEX_CACHE)))
+    _LEX_CACHE[source] = result
+    return result
+
+
+def _lex_step(source, position, size, tokens, comments):
+    """One token of the reference scanner, used for rare or failing forms."""
+    char = source[position]
+    if char.isspace():
+        position += 1
+        return position
+    start = position
+    if source.startswith("//", position):
+        end = source.find("\n", position)
+        position = size if end < 0 else end + 1
+        comments.append((start, position, source[start:position].startswith(("///", "//!"))))
+        return position
+    if source.startswith("/*", position):
+        depth = 1
+        position += 2
+        while depth:
+            opening, closing = source.find("/*", position), source.find("*/", position)
+            if closing < 0:
+                raise _Unsupported("unterminated block comment")
+            if opening >= 0 and opening < closing:
+                depth += 1
+                position = opening + 2
+            else:
+                depth -= 1
+                position = closing + 2
+        comments.append((start, position, source[start:start + 3] in {"/**", "/*!"}))
+        return position
+    raw = _RAW.match(source, position)
+    if raw:
+        closing = '"' + raw[1]
+        end = source.find(closing, raw.end())
+        if end < 0:
+            raise _Unsupported("unterminated raw string")
+        position = end + len(closing)
+        tokens.append(_Token(source[start:position], start, position, "literal"))
+        return position
+    quote = position + 1 if char in "bc" and source[position:position + 2] in {'b"', 'c"'} else position
+    if source[quote:quote + 1] == '"':
+        position = quote + 1
+        while position < size:
+            if source[position] == "\\":
+                position += 2
+            elif source[position] == '"':
+                position += 1
+                break
+            else:
+                position += 1
+        else:
+            raise _Unsupported("unterminated string")
+        tokens.append(_Token(source[start:position], start, position, "literal"))
+        return position
+    character = _CHAR.match(source, position)
+    if character:
+        position = character.end()
+        tokens.append(_Token(source[start:position], start, position, "literal"))
+        return position
+    if char == "'":
+        lifetime = _WORD.match(source, position + 1)
+        if lifetime is None:
+            raise _Unsupported("unknown apostrophe token")
+        position = lifetime.end()
+        tokens.append(_Token(source[start:position], start, position, "lifetime"))
+        return position
+    word = _WORD.match(source, position)
+    if word:
+        position = word.end()
+        tokens.append(_Token(word[0], start, position, "identifier"))
+        return position
+    if ord(char) >= 128:
+        raise _Unsupported("non-ASCII Rust identifier")
+    if char.isdigit():
+        position += 1
+        while position < size and (source[position].isalnum() or source[position] in "_."):
+            position += 1
+        tokens.append(_Token(source[start:position], start, position, "literal"))
+        return position
+    position += 1
+    tokens.append(_Token(char, start, position))
+    return position
+
+
+_LEX_FAST = re.compile(
+    r'(?P<ws>\s+)'
+    r'|(?P<line>//[^\n]*\n?)'
+    r'|(?P<slow>/\*|(?:br|cr|r)\#*")'
+    r'|(?P<string>[bc]?"(?:[^"\\]|\\[\s\S])*")'
+    r'|(?P<slowquote>[bc]?")'
+    r'|(?P<char>' + _CHAR.pattern + ')'
+    r"|(?P<lifetime>'[A-Za-z_][A-Za-z_0-9]*)"
+    r'|(?P<identifier>[A-Za-z_][A-Za-z_0-9]*)'
+    r'|(?P<number>[0-9][\w.]*)'
+    r'|(?P<punct>[\x00-\x26\x28-\x7f])'
+)
+
+
+_OPENING = {")": "(", "]": "[", "}": "{"}
+
+
+def _lex_uncached(source):
     tokens, comments = [], []
     position, size = 0, len(source)
+    match_at = _LEX_FAST.match
+    append = tokens.append
+    pairs, stack, balanced = {}, [], True
     while position < size:
-        char = source[position]
-        if char.isspace():
-            position += 1
+        found = match_at(source, position)
+        kind = found.lastgroup if found is not None else None
+        if kind is None or kind == "slow" or kind == "slowquote":
+            position = _lex_step(source, position, size, tokens, comments)
             continue
-        start = position
-        if source.startswith("//", position):
-            end = source.find("\n", position)
-            position = size if end < 0 else end + 1
-            comments.append((start, position, source[start:position].startswith(("///", "//!"))))
-            continue
-        if source.startswith("/*", position):
-            depth = 1
-            position += 2
-            while depth:
-                opening, closing = source.find("/*", position), source.find("*/", position)
-                if closing < 0:
-                    raise _Unsupported("unterminated block comment")
-                if opening >= 0 and opening < closing:
-                    depth += 1
-                    position = opening + 2
+        end = found.end()
+        if kind == "ws":
+            pass
+        elif kind == "punct":
+            char = source[position]
+            if char in "([{":
+                stack.append(len(tokens))
+            elif char in ")]}":
+                if not stack or tokens[stack[-1]].text != _OPENING[char]:
+                    balanced = False
                 else:
-                    depth -= 1
-                    position = closing + 2
-            comments.append((start, position, source[start:start + 3] in {"/**", "/*!"}))
-            continue
-        raw = _RAW.match(source, position)
-        if raw:
-            closing = '"' + raw[1]
-            end = source.find(closing, raw.end())
-            if end < 0:
-                raise _Unsupported("unterminated raw string")
-            position = end + len(closing)
-            tokens.append(_Token(source[start:position], start, position, "literal"))
-            continue
-        quote = position + 1 if char in "bc" and source[position:position + 2] in {'b"', 'c"'} else position
-        if source[quote:quote + 1] == '"':
-            position = quote + 1
-            while position < size:
-                if source[position] == "\\":
-                    position += 2
-                elif source[position] == '"':
-                    position += 1
-                    break
-                else:
-                    position += 1
-            else:
-                raise _Unsupported("unterminated string")
-            tokens.append(_Token(source[start:position], start, position, "literal"))
-            continue
-        character = _CHAR.match(source, position)
-        if character:
-            position = character.end()
-            tokens.append(_Token(source[start:position], start, position, "literal"))
-            continue
-        if char == "'":
-            lifetime = _WORD.match(source, position + 1)
-            if lifetime is None:
-                raise _Unsupported("unknown apostrophe token")
-            position = lifetime.end()
-            tokens.append(_Token(source[start:position], start, position, "lifetime"))
-            continue
-        word = _WORD.match(source, position)
-        if word:
-            position = word.end()
-            tokens.append(_Token(word[0], start, position, "identifier"))
-            continue
-        if ord(char) >= 128:
-            raise _Unsupported("non-ASCII Rust identifier")
-        if char.isdigit():
-            position += 1
-            while position < size and (source[position].isalnum() or source[position] in "_."):
-                position += 1
-            tokens.append(_Token(source[start:position], start, position, "literal"))
-            continue
-        position += 1
-        tokens.append(_Token(char, start, position))
-    pairs, stack = {}, []
-    for index, token in enumerate(tokens):
-        if token.text in {"(", "[", "{"}:
-            stack.append(index)
-        elif token.text in {")", "]", "}"}:
-            if not stack or tokens[stack[-1]].text != {")": "(", "]": "[", "}": "{"}[token.text]:
-                raise _Unsupported("unbalanced Rust delimiters")
-            opening = stack.pop()
-            pairs[opening] = index
-    if stack:
+                    pairs[stack.pop()] = len(tokens)
+            append(_Token(char, position, end))
+        elif kind == "line":
+            comments.append((position, end, source.startswith(("///", "//!"), position)))
+        elif kind == "identifier" or kind == "lifetime":
+            append(_Token(found[0], position, end, kind))
+        else:
+            append(_Token(found[0], position, end, "literal"))
+        position = end
+    # Delimiters are reported only after the whole text scanned, as before.
+    if not balanced or stack:
         raise _Unsupported("unbalanced Rust delimiters")
     return tokens, comments, pairs
 

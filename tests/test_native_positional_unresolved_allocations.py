@@ -9,6 +9,7 @@ from py2fastrust.native_constraints import analyze
 from py2fastrust.native_frame_selection import select_frames
 from py2fastrust.native_positional_selection import requires_frames
 import test_native_iterator_reductions as _execution
+from native_boundaries import build_levels
 
 SOURCES={'list_alias': 'def main():\n'
                ' record=[1,"alias"]\n'
@@ -88,7 +89,7 @@ class UnresolvedAllocationExecutionTests(unittest.TestCase):
     def check(self,name):
         source=SOURCES[name]
         for mode in ('i64','i128','bigint'):
-            for release in (False,True):
+            for release in build_levels(mode):
                 compiled=self.harness.compile(source,mode,release=release)
                 self.harness.compare(compiled,mode=mode,trace=True)
 

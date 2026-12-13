@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from py2fastrust import TranspileOptions, transpile
+from native_boundaries import build_levels
 
 PROGRAMS = {'constructor_if_expression': 'class Box:\n'
                               '    def __init__(self, value):\n'
@@ -110,7 +111,7 @@ class NativeInstanceResultTests(unittest.TestCase):
                 self.assertTrue(result.success,result.diagnostics)
                 self.assertEqual(result.backend,"native")
                 path=Path(directory)/"main.rs";path.write_text(result.rust_source)
-                for release in (False,True):
+                for release in build_levels(integer):
                     binary=Path(directory)/"main"
                     compiled=subprocess.run(["rustc","--edition=2021",*(["-O"] if release else []),
                         str(path),"-o",str(binary)],capture_output=True,text=True,timeout=90)

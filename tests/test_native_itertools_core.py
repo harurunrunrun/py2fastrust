@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from py2fastrust import transpile,TranspileOptions
 import test_native_class_iterators as iterator_tests
+from native_boundaries import build_levels
 
 CASES={'canonical_iterator_classes': 'from itertools import repeat,chain,islice,pairwise\n'
                                'streams=(repeat(1,2),chain([2]),islice([3],1),pairwise([4,5]))\n'
@@ -225,7 +226,7 @@ class ItertoolsCoreTests(unittest.TestCase):
                 self.assertEqual(result.backend,'native')
                 self.assertLess(len(result.rust_source.encode()),512*1024)
                 rust=Path(directory,mode+'.rs');rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     binary=rust.with_suffix('.opt'if optimized else'.debug')
                     built=subprocess.run(['rustc','--edition=2021','--crate-name','repeat_count',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
                     self.assertEqual(built.returncode,0,built.stderr)

@@ -1,6 +1,7 @@
 """CP-first compile-unit constant-origin boundary and module partitioning."""
 import os,shutil,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from native_boundaries import build_levels
 
 FORWARD='{0,8,16,24,32}'
 REVERSE='{32,24,16,8,0}'
@@ -99,7 +100,7 @@ class ConstantPoolOrigins(unittest.TestCase):
             converted=transpile(source,TranspileOptions(filename=str(main),module_paths=(root,),integer=mode,license='none'))
             self.assertTrue(converted.success,str(converted.diagnostics))
             rust=root/(mode+'.rs');rust.write_text(converted.rust_source)
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 binary=root/(mode+('_O'if optimized else'_debug'))
                 built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=90)
                 self.assertEqual(built.returncode,0,built.stderr[:12000])

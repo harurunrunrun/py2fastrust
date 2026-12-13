@@ -3,6 +3,7 @@ import ast,builtins,os,shutil,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from native_boundaries import build_levels
 
 FORWARD='{0,8,16,24,32}'
 REVERSE='{32,24,16,8,0}'
@@ -182,7 +183,7 @@ class IncompleteConstantInventories(unittest.TestCase):
             self.assertTrue(converted.success,str(converted.diagnostics))
             self.assertLessEqual(len(converted.rust_source.encode()),512*1024)
             rust=root/(mode+'.rs');rust.write_text(converted.rust_source)
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 binary=root/(mode+('_O'if optimized else'_debug'))
                 built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=90)
                 self.assertEqual(built.returncode,0,built.stderr[:12000])

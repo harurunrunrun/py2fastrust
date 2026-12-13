@@ -13,6 +13,7 @@ from unittest.mock import patch
 from py2fastrust import transpile,TranspileOptions
 from py2fastrust.frontend import build_program
 from py2fastrust.settings import apply_source_options,source_directives
+from native_boundaries import build_levels
 
 
 class SplitCapabilityTests(unittest.TestCase):
@@ -64,7 +65,7 @@ class SplitExecutionTests(unittest.TestCase):
                 if 'UNICODE LICENSE V3'in result.rust_source:
                     self.assertTrue('const TEXT_PRINTABLE'in result.rust_source or 'const NATIVE_TUPLE_PRINTABLE'in result.rust_source)
                 rust=root/(mode+'.rs');rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     with self.subTest(integer=mode,optimized=optimized):
                         binary=root/(mode+('_release'if optimized else'_debug'))
                         build=subprocess.run(['rustc','--edition=2021','--crate-name','frame_split_tests',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],text=True,capture_output=True,timeout=180)

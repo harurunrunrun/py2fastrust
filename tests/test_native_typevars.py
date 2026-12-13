@@ -12,6 +12,7 @@ import test_native_class_iterators as helpers
 
 from py2fastrust import transpile,TranspileOptions
 from py2fastrust.native_typing_metadata import semantic_key
+from native_boundaries import build_levels
 
 
 CASES={
@@ -135,7 +136,7 @@ class TypeVarExecutionTests(unittest.TestCase):
                 self.assertTrue(result.success,result.diagnostics)
                 self.assertEqual(result.backend,'native')
                 rust=folder/(mode+'.rs');rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     binary=folder/(mode+str(optimized))
                     built=subprocess.run(['rustc','--edition=2021','--crate-name','typevar_import',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
                     self.assertEqual(built.returncode,0,built.stderr)

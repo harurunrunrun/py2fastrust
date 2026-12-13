@@ -338,8 +338,10 @@ def apply(source, model):
             # modules by a static function name.
             for location in ('ClassLocation', "&'static str"):
                 canonical = [token.text for token in _lex(GENERATOR_RUNTIME.replace('ClassLocation', location))[0]]
+                head = canonical[0]
                 start = next((i for i in range(len(tokens) - len(canonical) + 1)
-                              if [token.text for token in tokens[i:i+len(canonical)]] == canonical), None)
+                              if tokens[i].text == head
+                              and [token.text for token in tokens[i:i+len(canonical)]] == canonical), None)
                 if start is not None:
                     break
             if start is None:

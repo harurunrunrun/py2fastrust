@@ -9,6 +9,7 @@ import unittest
 
 from py2fastrust import TranspileOptions, transpile
 from wrapping_reference import execute
+from native_boundaries import build_levels
 
 
 @unittest.skipUnless(shutil.which("rustc"), "rustc is required")
@@ -21,7 +22,7 @@ class NativeUnionTests(unittest.TestCase):
             self.assertTrue("enum NativeScalar" in result.rust_source)
             self.assertFalse("enum Value" in result.rust_source)
             self.assertFalse("struct Runtime" in result.rust_source)
-            for release in (False, True):
+            for release in build_levels(integer):
                 with self.subTest(integer=integer, release=release):
                     with tempfile.TemporaryDirectory(prefix="pytors-native-union-") as directory:
                         rs = Path(directory, "main.rs")

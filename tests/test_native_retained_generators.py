@@ -10,6 +10,7 @@ from py2fastrust import TranspileOptions,transpile
 from py2fastrust.frontend import parse_source
 from py2fastrust.native_frame_selection import select_frames
 import test_native_class_iterators as iterator_tests
+from native_boundaries import build_levels
 
 
 CASES={
@@ -272,7 +273,7 @@ class RetainedExpressionExecutionTests(unittest.TestCase):
     self.assertTrue(result.success,result.diagnostics)
     self.assertEqual(result.backend,'native');self.assertLess(len(result.rust_source.encode()),512*1024)
     rust=Path(directory,mode+'.rs');rust.write_text(result.rust_source)
-    for optimized in (False,True):
+    for optimized in build_levels(mode):
      binary=rust.with_suffix('.opt'if optimized else'.debug')
      built=subprocess.run(['rustc','--edition=2021','--crate-name','retained_expression',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
      self.assertEqual(built.returncode,0,built.stderr)

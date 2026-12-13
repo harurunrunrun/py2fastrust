@@ -2,6 +2,7 @@
 import os,shutil,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from py2fastrust import transpile,TranspileOptions
+from native_boundaries import build_levels
 
 CATCH='''class Suppress:
  def __enter__(self):return self
@@ -133,7 +134,7 @@ class StarImportExecution(unittest.TestCase):
      self.assertTrue(result.success,(name,mode,result.diagnostics));self.assertEqual(result.backend,'native')
      self.assertLess(len(result.rust_source.encode()),512*1024)
      rust=folder/(mode+'.rs');rust.write_text(result.rust_source)
-     for optimized in (False,True):
+     for optimized in build_levels(mode):
       binary=folder/(mode+str(optimized));build=subprocess.run(['rustc','--edition=2021','--crate-name','star_import_test',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,timeout=120)
       self.assertEqual(build.returncode,0,(name,build.stderr.decode()[-6000:]))
       for data,cp in zip(inputs,expected):

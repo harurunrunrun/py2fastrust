@@ -14,6 +14,7 @@ from py2fastrust.frontend import build_program
 from py2fastrust.native_classes import Model,shape
 from py2fastrust.native_types import ListType
 from py2fastrust.native_stream_plans import ProducerKind
+from native_boundaries import build_levels
 
 
 class ClassComprehensionMetadataTests(unittest.TestCase):
@@ -53,7 +54,7 @@ class ClassComprehensionExecutionTests(unittest.TestCase):
                 for marker in ('enum Value','enum Op','struct Runtime','fn step(','struct PegParser'):
                     self.assertNotIn(marker,result.rust_source)
                 path=Path(directory)/(mode+'.rs');path.write_text(result.rust_source)
-                for release in (False,True):
+                for release in build_levels(mode):
                     with self.subTest(mode=mode,release=release):
                         binary=path.with_name(mode+str(release))
                         built=subprocess.run(['rustc','--edition=2021',*(['-O']if release else[]),str(path),'-o',str(binary)],capture_output=True,text=True,timeout=90)

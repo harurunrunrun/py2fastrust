@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 from py2fastrust import TranspileOptions,transpile
 import test_native_annotations_assertions as support
+from native_boundaries import build_levels
 
 CASES={'direct_frozen_literal': 'values = [99]\nvalues.extend({0,8,16,24,32})\nprint(values)\n',
  'stored_set_value': 'source = set([4,1,9,2])\n'
@@ -143,7 +144,7 @@ class CPSetExtendExecutionTests(unittest.TestCase):
                 for marker in ('enum Value','enum Op','struct Runtime','struct PegParser'):
                     self.assertNotIn(marker,result.rust_source)
                 rust=Path(directory)/(integer+'.rs');rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(integer):
                     binary=rust.with_suffix('.opt'if optimized else'.debug')
                     built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],
                         text=True,capture_output=True,timeout=120)

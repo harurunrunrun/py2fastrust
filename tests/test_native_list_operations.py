@@ -8,6 +8,7 @@ from unittest.mock import patch
 from py2fastrust import TranspileOptions, transpile
 from py2fastrust import native_list_operations as operators
 import test_native_integer_methods as _integers
+from native_boundaries import build_levels
 
 
 @unittest.skipUnless(shutil.which("rustc"), "rustc is required")
@@ -23,7 +24,7 @@ class NativeListOperationTests(unittest.TestCase):
 
     def compare(self, source, inputs=("",), *, string_mode="ascii"):
         for mode in ("i64", "i128", "bigint"):
-            for release in (False, True):
+            for release in build_levels(mode):
                 binary, _ = self.harness.compile(source, mode, release, string_mode=string_mode)
                 for data in inputs:
                     with self.subTest(mode=mode, release=release, data=data):

@@ -12,6 +12,7 @@ import unittest
 from py2fastrust import transpile, TranspileOptions
 from py2fastrust.native_scope_views import apply
 import test_native_lambda_callbacks as helpers
+from native_boundaries import build_levels
 
 CASES = {'same_module_nested_reads': ({'main.py': 'seed=7\n'
                                           'class Box:\n'
@@ -475,7 +476,7 @@ class NativeScopeViewSourceTests(unittest.TestCase):
             result=transpile(files["main.py"],TranspileOptions(integer=integer,filename=str(path)))
             self.assertTrue(result.success,result.diagnostics)
             self.assertEqual(result.backend,"native")
-            for optimized in (False,True):
+            for optimized in build_levels(integer):
                 rust=folder/(integer+("_opt"if optimized else"_debug")+".rs");rust.write_text(result.rust_source);binary=rust.with_suffix("")
                 built=subprocess.run(["rustc","--edition=2021","--crate-name","scope_views",*(["-O"]if optimized else[]),str(rust),"-o",str(binary)],capture_output=True,text=True,timeout=120)
                 self.assertEqual(built.returncode,0,built.stderr)

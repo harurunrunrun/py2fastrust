@@ -13,6 +13,7 @@ from py2fastrust.frontend import parse_source
 from py2fastrust.native_frame_selection import select_frames
 from py2fastrust.native_loop_else import condition
 from types import SimpleNamespace
+from native_boundaries import build_levels
 
 
 CASES={
@@ -212,7 +213,7 @@ class LoopNormalExitProofTests(unittest.TestCase):
     self.assertEqual(result.backend,'native')
     self.assertNotIn('iteration limit',result.rust_source)
     rust=Path(directory,mode+'.rs');rust.write_text(result.rust_source)
-    for optimized in (False,True):
+    for optimized in build_levels(mode):
      binary=rust.with_suffix('.opt'if optimized else'.debug')
      built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
      self.assertEqual(built.returncode,0,built.stderr)
@@ -225,7 +226,7 @@ class LoopNormalExitProofTests(unittest.TestCase):
     result=transpile(source,TranspileOptions(integer=mode,license='none'))
     self.assertTrue(result.success,result.diagnostics)
     rust=Path(directory,mode+'.rs');rust.write_text(result.rust_source)
-    for optimized in (False,True):
+    for optimized in build_levels(mode):
      binary=rust.with_suffix('.opt'if optimized else'.debug')
      built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
      self.assertEqual(built.returncode,0,built.stderr)

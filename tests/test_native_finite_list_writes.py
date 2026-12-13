@@ -9,6 +9,7 @@ import unittest
 from py2fastrust.frontend import build_program
 from py2fastrust.native_frame_selection import select_frames
 import test_native_iterator_reductions as _execution
+from native_boundaries import build_levels
 
 CASES = {'augmented_rhs_mutation': ('def change(row):\n'
                             ' print("rhs")\n'
@@ -210,7 +211,7 @@ class FiniteListWriteExecutionTests(unittest.TestCase):
             expected = subprocess.run([sys.executable, '-I', '-c', source], input=data,
                                       capture_output=True, text=True, timeout=10)
             for mode in ('i64', 'i128', 'bigint'):
-                for release in (False, True):
+                for release in build_levels(mode):
                     with self.subTest(case=name, integer=mode, optimized=release):
                         compiled = self.harness.compile(source, mode, release=release)
                         binary = compiled[1]
@@ -242,7 +243,7 @@ class FiniteListWriteExecutionTests(unittest.TestCase):
 
     def test_list_deque_and_array_alternatives_keep_their_own_layouts(self):
         for mode in ('i64', 'i128', 'bigint'):
-            for release in (False, True):
+            for release in build_levels(mode):
                 compiled = self.harness.compile(PACKED_RECEIVER_STORE, mode, release=release)
                 for index in range(9):
                     with self.subTest(stdin=index, integer=mode, optimized=release):

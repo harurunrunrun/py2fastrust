@@ -17,6 +17,7 @@ from py2fastrust.native_constraints import (analyze, Analysis, SemanticGraph,
 from py2fastrust.references import BuiltinIdentity
 from py2fastrust.native_service_demands import Registry, NONE, UNKNOWN
 from py2fastrust.native_classes import InstanceType
+from native_boundaries import build_levels
 
 SOURCES = {'argument_effect_error_order': 'def mark(x):\n'
                                 '    print("arg",x)\n'
@@ -244,7 +245,7 @@ class OrdinaryServiceExecutionTests(unittest.TestCase):
                 self.assertEqual('native_input:' in header, wanted[0], header)
                 self.assertEqual('native_output:' in header, wanted[1], header)
                 self.assertEqual((variant.services.input, variant.services.output), wanted)
-            for optimized in (False, True):
+            for optimized in build_levels(integer):
                 with tempfile.TemporaryDirectory(prefix='pytors-services-') as directory:
                     path = Path(directory, 'main.rs')
                     binary = Path(directory, 'main')

@@ -2,6 +2,7 @@
 import ast,dis,os,shutil,subprocess,sys,tempfile,types,unittest
 from pathlib import Path
 from types import SimpleNamespace
+from native_boundaries import build_levels
 
 
 def instructions(code):
@@ -80,7 +81,7 @@ class OriginalSetContexts(unittest.TestCase):
                 converted=transpile(main,TranspileOptions(filename=str(root/'main.py'),module_paths=(str(root),),integer=mode,license='none'))
                 self.assertTrue(converted.success,str(converted.diagnostics))
                 rust=root/(mode+'.rs');rust.write_text(converted.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     binary=root/(mode+('_optimized'if optimized else'_debug'))
                     built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=90)
                     self.assertEqual(built.returncode,0,built.stderr[:12000])

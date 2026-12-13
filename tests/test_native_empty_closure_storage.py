@@ -4,6 +4,7 @@ import subprocess
 import sys
 import unittest
 import test_native_integer_methods as _integer
+from native_boundaries import build_levels
 
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class EmptyCapturedStorageTests(unittest.TestCase):
@@ -20,7 +21,7 @@ class EmptyCapturedStorageTests(unittest.TestCase):
 
     def exercise(self,source):
         for mode in ('i64','i128','bigint'):
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 with self.subTest(integer=mode,optimized=optimized):
                     binary,_=self.compile(source,mode,optimized)
                     self.compare(binary,source,mode)

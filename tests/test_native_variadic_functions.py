@@ -14,6 +14,7 @@ from py2fastrust.frontend import build_program
 from py2fastrust.call_semantics import FunctionSignature, CallBindingError, normalize_call
 from py2fastrust.native_frame_selection import select_frames
 import test_native_iterator_reductions as execution
+from native_boundaries import build_levels
 
 SOURCES = {'original_length_and_representation': 'def collect(*items):\n'
                                        ' return items\n'
@@ -225,7 +226,7 @@ class VariadicExecutionTests(unittest.TestCase):
         frame=lambda text:re.findall(r'File "[^"]+", line (\d+), in ([^\n]+)',text)
         final=lambda text:text.rstrip().splitlines()[-1]if text.strip()else""
         for integer in ("i64","i128","bigint"):
-            for optimize in (False,True):
+            for optimize in build_levels(integer):
                 with self.subTest(integer=integer,optimize=optimize),patch("py2fastrust.codegen.generate",side_effect=AssertionError("general backend entered")):
                     generated=self.harness.compile(source,integer,release=optimize)
                     if expected.returncode==0 and any(isinstance(node,(ast.FunctionDef,ast.Lambda))and node.args.vararg for node in ast.walk(ast.parse(source))):self.assertIn("NativeTuple",generated[2])

@@ -7,6 +7,7 @@ from py2fastrust.frontend import parse_source
 from py2fastrust.native_constraints import analyze
 from py2fastrust.native_frame_selection import select_frames
 from py2fastrust.native_generator_effects import may_stop
+from native_boundaries import build_levels
 
 CASES={'direct_count': 'print(sum(value.bit_count()for value in range(-8,9)))\n',
  'direct_length': 'print(sum(value.bit_length()for value in range(-8,9)))\n',
@@ -90,7 +91,7 @@ class NumericMethodExecution(unittest.TestCase):
     self.assertLess(len(result.rust_source.encode()),512*1024)
     self.assertNotIn('enum Op',result.rust_source)
     rust=directory/(mode+'.rs');rust.write_text(result.rust_source)
-    for optimized in (False,True):
+    for optimized in build_levels(mode):
      binary=directory/(mode+('.opt'if optimized else'.debug'))
      built=subprocess.run(['rustc','--edition=2021','--crate-name','numeric_effect',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
      self.assertEqual(built.returncode,0,built.stderr)

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from py2fastrust import transpile,TranspileOptions
+from native_boundaries import build_levels
 
 
 @unittest.skipUnless(shutil.which("rustc"),"rustc is required")
@@ -25,7 +26,7 @@ class ClassNestedStorageTests(unittest.TestCase):
                 for marker in ("enum Value","enum Op","struct Runtime","fn step(","struct PegParser"):
                     self.assertNotIn(marker,result.rust_source)
                 path=Path(directory)/(mode+".rs");path.write_text(result.rust_source)
-                for release in (False,True):
+                for release in build_levels(mode):
                     binary=path.with_name(mode+("_release"if release else"_debug"))
                     built=subprocess.run(["rustc","--edition=2021",*(["-O"]if release else[]),str(path),"-o",str(binary)],capture_output=True,text=True,timeout=120)
                     self.assertEqual(built.returncode,0,built.stderr)

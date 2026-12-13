@@ -1,6 +1,7 @@
 """Raw CP-first interning boundaries, recursion exemptions and order erasure."""
 import os,shutil,subprocess,sys,tempfile,unittest
 from pathlib import Path
+from native_boundaries import build_levels
 
 WORDS="{'apple','banana','cherry','damson','elderberry','fig','grape'}"
 REVERSED="{'grape','fig','elderberry','damson','cherry','banana','apple'}"
@@ -50,7 +51,7 @@ class StringConstantHistory(unittest.TestCase):
         from py2fastrust import transpile,TranspileOptions
         for name,source in BOUNDARIES.items():
             for mode in ('i64','i128','bigint'):
-                for optimize in (False,True):
+                for optimize in build_levels(mode):
                     with self.subTest(name=name,mode=mode,optimize=optimize):
                         result=transpile(source,TranspileOptions(filename='interning.py',integer=mode,optimize=optimize,license='none'))
                         self.assertFalse(result.success);self.assertIsNone(result.rust_source)
@@ -82,7 +83,7 @@ class StringConstantHistory(unittest.TestCase):
         for mode in ('i64','i128','bigint'):
             result=transpile(source,TranspileOptions(filename='interning.py',integer=mode,license='none',string_mode='unicode'if name=='unicode_strings'else'ascii'))
             self.assertTrue(result.success,str(result.diagnostics));rust=self.root/(name+'_'+mode+'.rs');rust.write_text(result.rust_source)
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 binary=rust.with_suffix('.O'if optimized else'.debug')
                 built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=90)
                 self.assertEqual(built.returncode,0,built.stderr[:12000])

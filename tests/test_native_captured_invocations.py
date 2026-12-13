@@ -15,6 +15,7 @@ from py2fastrust import native_captured_invocations as captured
 from py2fastrust.native_class_calls import entry_result, synchronous
 from py2fastrust.rust_pruning import _lex
 from test_native_typed_continuations import frames
+from native_boundaries import build_levels
 
 # Exact original project bytes, frozen independently before their conversion.
 PROJECTS = {'imported_recursive_function': {'arithmetic.py': 'offset = 3\n'
@@ -270,7 +271,7 @@ class CapturedInvocationExecutionTests(CapturedInvocationProjects):
             result, model = self.capture(source, mode)
             self.assertTrue(model.typed_continuations.captured)
             self.assertLess(len(result.rust_source.encode()), 512 * 1024)
-            for optimized in (False, True):
+            for optimized in build_levels(mode):
                 with self.subTest(source=name, integer=mode, optimized=optimized):
                     rust = directory / (mode + ('_O' if optimized else '') + '.rs')
                     binary = rust.with_suffix('.bin')

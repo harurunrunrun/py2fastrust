@@ -9,6 +9,7 @@ from py2fastrust.native_pending_value_shapes import deferred
 from py2fastrust.native_types import TupleType,ListType,NullableType,UnionType
 from py2fastrust.native_classes import Cell,shape,InstanceType,Model
 from py2fastrust.native_finite_tuple_unpacking import analyze
+from native_boundaries import build_levels
 
 
 class PendingShapeContracts(unittest.TestCase):
@@ -52,7 +53,7 @@ class PendingGeometryExecution(unittest.TestCase):
                 self.assertTrue(result.success,result.diagnostics);self.assertEqual(result.backend,'native')
                 self.assertLess(len(result.rust_source.encode()),512*1024)
                 rust=folder/(mode+'.rs');rust.write_text(result.rust_source)
-                for release in (False,True):
+                for release in build_levels(mode):
                     binary=folder/(mode+str(release))
                     build=subprocess.run(['rustc','--edition=2021',*(['-O']if release else[]),str(rust),'-o',str(binary)],capture_output=True,timeout=120)
                     self.assertEqual(build.returncode,0,build.stderr.decode()[-6000:])

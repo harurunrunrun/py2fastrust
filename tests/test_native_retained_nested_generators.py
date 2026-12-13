@@ -9,6 +9,7 @@ from py2fastrust import TranspileOptions,transpile
 from py2fastrust.frontend import parse_source
 from py2fastrust.native_classes import Model
 import test_native_annotations_assertions as support
+from native_boundaries import build_levels
 
 
 CASES={
@@ -268,7 +269,7 @@ class RetainedNestedGeneratorExceptionTests(unittest.TestCase):
     self.assertTrue(result.success,result.diagnostics)
     self.assertLess(len(result.rust_source.encode()),512*1024)
     rust=Path(directory)/(integer+'.rs');rust.write_text(result.rust_source)
-    for optimized in (False,True):
+    for optimized in build_levels(integer):
      binary=rust.with_suffix('.opt'if optimized else'.debug')
      built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
      self.assertEqual(built.returncode,0,built.stderr)

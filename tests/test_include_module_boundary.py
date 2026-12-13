@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from py2fastrust import transpile,TranspileOptions
+from native_boundaries import build_levels
 
 
 class IncludedModuleBoundaryTests(unittest.TestCase):
@@ -25,7 +26,7 @@ class IncludedModuleBoundaryTests(unittest.TestCase):
 
     def test_builtin_only_bundles_keep_the_explicit_boundary(self):
         for mode in ('i64','i128','bigint'):
-            for optimize in (False,True):
+            for optimize in build_levels(mode):
                 with self.subTest(integer=mode,optimize=optimize):
                     self.check('print(1)\n',TranspileOptions(filename='bundle.py',integer=mode,optimize=optimize,include_modules=('math',)))
 
@@ -34,7 +35,7 @@ class IncludedModuleBoundaryTests(unittest.TestCase):
             root=Path(directory)
             (root/'helper.py').write_text('raise RuntimeError("must not execute during conversion")\ndef value(items=[]):return items\n')
             for mode in ('i64','i128','bigint'):
-                for optimize in (False,True):
+                for optimize in build_levels(mode):
                     with self.subTest(integer=mode,optimize=optimize):
                         self.check('print(1)\n',TranspileOptions(filename=str(root/'main.py'),integer=mode,optimize=optimize,include_modules=('helper',)))
 

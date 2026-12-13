@@ -12,6 +12,7 @@ from py2fastrust import transpile, TranspileOptions, native
 from py2fastrust.frontend import build_program
 from py2fastrust.native_constraints import analyze, ScopeFacts
 from py2fastrust.native_service_demands import Registry, NONE
+from native_boundaries import build_levels
 
 SOURCES = {'expanded_argument_effect_control': 'def square(x):\n'
                                      '    return x*x\n'
@@ -112,7 +113,7 @@ class NamedKeywordServiceTests(unittest.TestCase):
                     self.assertEqual('native_input:' in header, variant.services.input, header)
                     self.assertEqual('native_output:' in header, variant.services.output, header)
                     self.assertFalse(variant.services.input, header)
-                for optimized in (False, True):
+                for optimized in build_levels(integer):
                     with tempfile.TemporaryDirectory(prefix='pytors-keywords-') as directory:
                         path, binary = Path(directory, 'main.rs'), Path(directory, 'main')
                         path.write_text(result.rust_source)

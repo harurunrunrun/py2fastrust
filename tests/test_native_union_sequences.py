@@ -11,6 +11,7 @@ from py2fastrust import transpile,TranspileOptions
 from py2fastrust.frontend import build_program
 from py2fastrust.native_classes import Model
 import test_native_iterator_reductions as execution
+from native_boundaries import build_levels
 
 SOURCES = {'repeat_count_union': 'class Repeat:\n'
                        ' def run(self,values,count):return values*count\n'
@@ -367,7 +368,7 @@ class UnionSequenceExecutionTests(unittest.TestCase):
         frame=lambda text:re.findall(r'File "[^\"]+", line (\d+), in ([^\n]+)',text)
         final=lambda text:text.rstrip().splitlines()[-1]if text.strip()else""
         for integer in ("i64","i128","bigint"):
-            for optimize in (False,True):
+            for optimize in build_levels(integer):
                 with self.subTest(integer=integer,optimize=optimize),patch("py2fastrust.codegen.generate",side_effect=AssertionError("general backend entered")):
                     generated=self.harness.compile(source,integer,release=optimize)
                     self.assertNotIn("enum Value",generated[2]);self.assertLess(len(generated[2].encode()),512*1024)

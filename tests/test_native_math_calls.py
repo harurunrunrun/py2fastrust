@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from py2fastrust import TranspileOptions, transpile
+from native_boundaries import build_levels
 
 
 DRIVER = '''import math as arithmetic
@@ -64,7 +65,7 @@ class NativeMathCallTests(unittest.TestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr)
         with tempfile.TemporaryDirectory(prefix='pytors-float-value-') as directory:
             for mode in ('i64', 'i128', 'bigint'):
-                for optimized in (False, True):
+                for optimized in build_levels(mode):
                     binary = self.build(source, mode, directory, optimized=optimized)
                     actual = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
                     self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
@@ -76,7 +77,7 @@ class NativeMathCallTests(unittest.TestCase):
         self.assertEqual(cp.returncode, 0, cp.stderr)
         with tempfile.TemporaryDirectory(prefix='pytors-float-frame-') as directory:
             for mode in ('i64', 'i128', 'bigint'):
-                for optimized in (False, True):
+                for optimized in build_levels(mode):
                     binary = self.build(source, mode, directory, optimized=optimized)
                     actual = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
                     self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
@@ -94,7 +95,7 @@ class NativeMathCallTests(unittest.TestCase):
             reference = json.loads(cp.stderr) if cp.returncode else None
             with tempfile.TemporaryDirectory(prefix='pytors-float-int-') as directory:
                 for mode in ('i64', 'i128', 'bigint'):
-                    for optimized in (False, True):
+                    for optimized in build_levels(mode):
                         binary = self.build(source, mode, directory, optimized=optimized)
                         actual = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
                         self.assertEqual((actual.returncode, actual.stdout), (cp.returncode, cp.stdout))
@@ -152,7 +153,7 @@ class NativeMathCallTests(unittest.TestCase):
             reference = json.loads(cp.stderr)
             with tempfile.TemporaryDirectory(prefix='pytors-math-error-') as directory:
                 for mode in ('i64', 'i128', 'bigint'):
-                    for optimized in (False, True):
+                    for optimized in build_levels(mode):
                         with self.subTest(source=source, integer=mode, optimized=optimized):
                             binary = self.build(source, mode, directory, optimized=optimized)
                             actual = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)

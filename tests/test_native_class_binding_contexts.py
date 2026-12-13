@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from py2fastrust import TranspileOptions, transpile
 from py2fastrust import native_class_binding_contexts as contexts
+from native_boundaries import build_levels
 
 CASES = {'linked_factory_forward': [{'main.py': 'import sys\n'
                                         'from weights import Weight\n'
@@ -282,7 +283,7 @@ class ClassBindingContextExecution(unittest.TestCase):
                 self.assertLess(len(result.rust_source.encode()), 512 * 1024)
                 rust = root / (integer + ".rs")
                 rust.write_text(result.rust_source)
-                for optimized in (False, True):
+                for optimized in build_levels(integer):
                     binary = root / (integer + ("_release" if optimized else "_debug"))
                     built = subprocess.run(["rustc", "--edition=2021", "--crate-name", "class_context",
                             *(["-O"] if optimized else []), str(rust), "-o", str(binary)],

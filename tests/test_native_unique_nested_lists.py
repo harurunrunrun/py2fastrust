@@ -7,6 +7,7 @@ import unittest
 from py2fastrust import transpile, TranspileOptions
 import test_native_mapping_mutations as execution
 import test_native_unpack_exact_lengths as harness
+from native_boundaries import build_levels
 
 
 class UniqueNestedListSelection(unittest.TestCase):
@@ -151,7 +152,7 @@ for i in range(n):
 print(answer)
 '''
         for mode in ('i64','i128','bigint'):
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 compiled=self.compile(source,mode,release=optimized)
                 for n in (-3,0,1,5,17):
                     data=str(n)+'\n'

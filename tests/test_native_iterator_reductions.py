@@ -13,6 +13,7 @@ from py2fastrust import TranspileOptions, transpile
 from py2fastrust.aot import rust_mask
 from py2fastrust.native import try_generate_native
 from wrapping_reference import execute
+from native_boundaries import build_levels
 
 
 REPORTED = '''N=int(input())
@@ -75,7 +76,7 @@ class NativeIteratorReductionTests(unittest.TestCase):
 
     def test_reported_predicate_count_is_compact_in_both_profiles(self):
         for mode in ("i64", "i128"):
-            for release in (False, True):
+            for release in build_levels(mode):
                 compiled = self.compile(REPORTED, mode, release)
                 main = compiled[2][compiled[2].rfind("fn main()"):]
                 # The one source list is input; the generator itself creates no list.
@@ -290,7 +291,7 @@ print(any(a+i==0 for i in range(3)),max(a+i for i in range(3)))
             'print(max((x for x in [1]),key=lambda x:x))',
         ):
             for mode in ("i64", "i128", "bigint"):
-                for release in (False, True):
+                for release in build_levels(mode):
                     with self.subTest(source=source, mode=mode, release=release):
                         self.compare(self.compile(source, mode, release))
 

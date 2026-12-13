@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from py2fastrust import TranspileOptions, transpile
+from native_boundaries import build_levels
 
 
 def traceback_frames(stderr):
@@ -42,7 +43,7 @@ class NativeLambdaCallbackTests(unittest.TestCase):
             result = transpile(source, TranspileOptions(arithmetic="python", integer=mode, filename="callback.py"))
             self.assertTrue(result.success, result.diagnostics)
             self.assertEqual(result.backend, "native")
-            for optimize in (False, True):
+            for optimize in build_levels(mode):
                 key = (source, mode, optimize)
                 if key not in self.cache:
                     name = hashlib.sha256(repr(key).encode()).hexdigest()

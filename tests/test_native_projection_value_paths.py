@@ -19,6 +19,7 @@ from py2fastrust.native_constraints import (
 )
 from py2fastrust.native_types import EMPTY,ListType,SharedListType,TupleType,union_type
 import test_native_class_iterators as iterator_tests
+from native_boundaries import build_levels
 
 
 PROGRAMS={
@@ -269,7 +270,7 @@ class ProjectionValuePathExecutionTests(unittest.TestCase):
     self.assertTrue(result.success,result.diagnostics);self.assertEqual(result.backend,'native')
     self.assertLess(len(result.rust_source.encode()),512*1024)
     rust=Path(directory,mode+'.rs');rust.write_text(result.rust_source)
-    for optimized in (False,True):
+    for optimized in build_levels(mode):
      binary=rust.with_suffix('.opt'if optimized else'.debug')
      built=subprocess.run(['rustc','--edition=2021','--crate-name','projection_case',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
      self.assertEqual(built.returncode,0,built.stderr)

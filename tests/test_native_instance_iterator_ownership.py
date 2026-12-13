@@ -17,6 +17,7 @@ from native_boundaries import converted_or_positioned
 from py2fastrust.native_class_storage import validate,validate_instance_graph
 from py2fastrust.native_classes import Cell,ClassUnsupported,InstanceType
 from py2fastrust.native_types import ListType,TupleType,NullableType
+from native_boundaries import build_levels
 
 
 CASES={'bound_method_callback_cycle': 'class Holder:\n'
@@ -171,7 +172,7 @@ class InstanceIteratorExecutionTests(unittest.TestCase):
                     result=transpile(source,TranspileOptions(integer=mode,filename='ownership.py'))
                 self.assertTrue(result.success,result.diagnostics)
                 rust=Path(directory,mode+'.rs');rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     binary=rust.with_suffix('.opt'if optimized else'.debug')
                     build=subprocess.run(['rustc','--edition=2021','--crate-name','ownership',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],text=True,capture_output=True,timeout=120)
                     self.assertEqual(build.returncode,0,build.stderr)

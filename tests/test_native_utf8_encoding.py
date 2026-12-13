@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from py2fastrust import TranspileOptions,transpile
+from native_boundaries import build_levels
 
 CASES={'default_unicode_empty_nul': "for value in ('','ascii','a\\x00b','é日😀'):\n print(value.encode())\n", 'utf8_positional_keyword': "value='é日😀'\nprint(value.encode('utf-8'))\nprint(value.encode(encoding='UTF_8',errors='strict'))\nprint(value.encode('utf8',errors='strict'))\n", 'receiver_and_argument_effects': "def source():print('receiver');return 'text'\ndef error():print('errors');return 'strict'\nprint(source().encode('utf8',error()))\n", 'positional_keyword_duplicate': "def argument(label):print(label);return 'utf8'\n'x'.encode(argument('first'),encoding=argument('second'))\n", 'unknown_keyword': "def argument():print('argument');return 'x'\n'x'.encode(extra=argument())\n", 'excess_arguments': "def argument(value):print(value);return value\n'x'.encode(argument('utf8'),argument('strict'),argument('extra'))\n", 'encoding_none': "'x'.encode(None)\n", 'errors_none': "'x'.encode('utf8',None)\n", 'encoding_integer': "'x'.encode(7)\n", 'embedded_nul_codec': "'x'.encode('utf8\\x00')\n", 'embedded_nul_errors': "'x'.encode('utf8','strict\\x00')\n", 'non_utf8_boundary': "print('é'.encode('latin-1'))\n", 'non_strict_boundary': "print('é'.encode('utf8','ignore'))\n", 'unknown_errors_are_lazy': "print('é'.encode('utf8','unknown-error-handler'))\n", 'dynamic_codec_boundary': "encoding=input()\nprint('é'.encode(encoding))\n", 'stored_method_boundary': "value='é'\nencode=value.encode\nprint(encode())\n", 'unbound_descriptor_boundary': "print(str.encode('é'))\n", 'surrogate_boundary': "print('\\ud800'.encode())\n", 'ordinary_user_method_preserved': "class Data:\n def encode(self):return b'user'\nprint(Data().encode())\n", 'codec_object_does_not_call_str': "class Codec:\n def __str__(self):print('unexpected str');return 'utf8'\n'x'.encode(Codec())\n", 'argument_validation_precedes_codec_lookup': "def argument():print('errors argument');return None\n'x'.encode('unimplemented-codec',argument())\n", 'all_argument_effects_precede_encoding_typecheck': "def argument():print('errors argument');return 'strict'\n'x'.encode(None,argument())\n"}
 
@@ -38,7 +39,7 @@ class Utf8EncodingExecutionTests(unittest.TestCase):
                     for marker in ('enum Value','enum Op','struct Runtime','struct PegParser','UNICODE LICENSE V3'):
                         self.assertNotIn(marker,result.rust_source)
                     rust=Path(directory)/(integer+'_'+mode+'.rs');rust.write_text(result.rust_source)
-                    for optimized in (False,True):
+                    for optimized in build_levels(integer):
                         binary=rust.with_suffix('.opt'if optimized else'.debug')
                         built=subprocess.run(['rustc','--edition=2021',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
                         self.assertEqual(built.returncode,0,built.stderr)

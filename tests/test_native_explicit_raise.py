@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib,os,re,shutil,subprocess,sys,tempfile,unittest
 from unittest.mock import patch
 from py2fastrust import transpile,TranspileOptions
+from native_boundaries import build_levels
 
 CASES = [('raise_builtin_class_0',
   'print("before")\nraise ValueError\n',
@@ -538,7 +539,7 @@ class NativeRaiseExecutionTests(unittest.TestCase):
                     elif needs_unicode_repr:
                         self.assertIn('UNICODE LICENSE V3',result.rust_source)
                     rust=root/(mode+'.rs');rust.write_text(result.rust_source)
-                    for optimized in (False,True):
+                    for optimized in build_levels(mode):
                         with self.subTest(optimized=optimized):
                             binary=root/(mode+('_release'if optimized else'_debug'))
                             build=subprocess.run(['rustc','--edition=2021','--crate-name','native_explicit_raise_tests',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=180)

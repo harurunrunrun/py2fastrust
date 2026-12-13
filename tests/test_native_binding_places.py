@@ -13,6 +13,7 @@ from unittest.mock import patch
 from py2fastrust import transpile, TranspileOptions
 from py2fastrust import native_binding_places as places
 from py2fastrust.native_global_callable_payload import read as owned_read
+from native_boundaries import build_levels
 
 ARITHMETIC = {'main.py': 'import library\n'
             'result=library.Number(5).add(library.Number(2))\n'
@@ -325,7 +326,7 @@ class BindingPlaceExecution(unittest.TestCase):
                 self.assertEqual("fn class_binding_present_" in result.rust_source, integer != "bigint")
                 source = root / (integer + ".rs")
                 source.write_text(result.rust_source)
-                for optimized in (False, True):
+                for optimized in build_levels(integer):
                     binary = root / (integer + ("_release" if optimized else "_debug"))
                     build = subprocess.run(["rustc", "--edition=2021", "--crate-name", "binding_place_tests",
                             *(["-O"] if optimized else []), str(source), "-o", str(binary)],

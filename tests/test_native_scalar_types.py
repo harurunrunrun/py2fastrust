@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from py2fastrust import TranspileOptions, transpile
+from native_boundaries import build_levels
 
 
 @unittest.skipUnless(shutil.which("rustc"), "rustc is required")
@@ -18,7 +19,7 @@ class NativeScalarTypeTests(unittest.TestCase):
             self.assertTrue(result.success, result.diagnostics)
             self.assertEqual(result.backend, "native", source)
             self.assertFalse("enum Value" in result.rust_source)
-            for release in (False, True):
+            for release in build_levels(integer):
                 with self.subTest(integer=integer, release=release):
                     with tempfile.TemporaryDirectory(prefix="pytors-native-scalars-") as directory:
                         rs = Path(directory, "main.rs")

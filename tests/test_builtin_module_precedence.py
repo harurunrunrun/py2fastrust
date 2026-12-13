@@ -11,6 +11,7 @@ from unittest.mock import patch
 from py2fastrust import transpile,TranspileOptions
 from py2fastrust.frontend import build_program
 from py2fastrust.module_catalog import BUILTIN_MODULES,TARGET_BUILTIN_MODULES
+from native_boundaries import build_levels
 
 
 def compare_native_files(test,files,input_text=''):
@@ -28,7 +29,7 @@ def compare_native_files(test,files,input_text=''):
             test.assertTrue(result.success,result.diagnostics)
             test.assertEqual(result.backend,'native')
             rust=root/(mode+'.rs');rust.write_text(result.rust_source)
-            for optimized in (False,True):
+            for optimized in build_levels(mode):
                 with test.subTest(integer=mode,optimized=optimized):
                     binary=root/(mode+('_release'if optimized else'_debug'))
                     build=subprocess.run(['rustc','--edition=2021','--crate-name','builtin_precedence',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],text=True,capture_output=True,timeout=180)

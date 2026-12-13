@@ -14,6 +14,7 @@ from py2fastrust import transpile, TranspileOptions
 from py2fastrust import native_private_module_demands as demands
 from py2fastrust.native_call_context_effects import source_plan
 import test_native_lambda_callbacks as helpers
+from native_boundaries import build_levels
 
 
 BASE = '''class Context:
@@ -156,7 +157,7 @@ class PrivateDemandExecution(unittest.TestCase):
         for mode in ('i64', 'i128', 'bigint'):
             converted = transpile(source, TranspileOptions(filename=str(main), integer=mode, license='none'))
             self.assertTrue(converted.success, converted.diagnostics)
-            for optimized in (False, True):
+            for optimized in build_levels(mode):
                 rust = root / (mode + ('_opt' if optimized else '_debug') + '.rs')
                 rust.write_text(converted.rust_source)
                 binary = rust.with_suffix('')

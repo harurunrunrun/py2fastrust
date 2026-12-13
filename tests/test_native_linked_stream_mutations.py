@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from py2fastrust import TranspileOptions, transpile
+from native_boundaries import build_levels
 
 
 class LinkedStreamMutationTests(unittest.TestCase):
@@ -44,7 +45,7 @@ class LinkedStreamMutationTests(unittest.TestCase):
                 result=transpile(source,TranspileOptions(filename=str(script),module_paths=(root,),integer=mode))
                 self.assertTrue(result.success,result.diagnostics)
                 rust=root/(mode+".rs");rust.write_text(result.rust_source)
-                for release in (False,True):
+                for release in build_levels(mode):
                     binary=root/mode
                     build=subprocess.run(["rustc","--edition=2021",*(["-O"]if release else[]),
                         str(rust),"-o",str(binary)],capture_output=True,text=True,timeout=90)
