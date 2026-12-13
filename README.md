@@ -11,6 +11,10 @@ unimplemented program is not completion of that requirement.
 See [COMPATIBILITY.md](COMPATIBILITY.md) for the current public boundary and
 [API_SUPPORT.md](API_SUPPORT.md) for the retained internal library inventory.
 
+For a rough guide to the speed of the generated code, see
+[BENCHMARKS.md](BENCHMARKS.md): converted Python solutions to Library Checker
+problems compared with handwritten Rust that uses the same algorithm.
+
 ## Usage
 
 Transpilation requires Python 3.14 or later. Compiling the generated code requires Rust 1.85 or later.
