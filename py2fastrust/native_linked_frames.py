@@ -134,6 +134,8 @@ class LinkedModel(Model):
         provider.register_member_adapter('random',RandomAdapter)
         from .native_graphlib import GraphlibAdapter
         provider.register_member_adapter('graphlib',GraphlibAdapter)
+        from .native_fnmatch import FnmatchAdapter
+        provider.register_member_adapter('fnmatch',FnmatchAdapter)
         from .native_contextlib import ContextlibAdapter
         provider.register_member_adapter('contextlib',ContextlibAdapter)
         from .native_abc import AbcAdapter

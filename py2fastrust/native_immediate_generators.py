@@ -139,7 +139,7 @@ class Generators:
 
     def snapshot(self):
         from .native_classes import shape
-        return tuple((record.index,shape(record.element),None if record.outer is None else record.outer.index)for record in self.records)
+        return tuple((record.index,shape(record.element),None if record.outer is None else getattr(record.outer,"index",record.outer))for record in self.records)
 
     def construct(self,emitter,node):
         from .native_classes import Expression
@@ -156,6 +156,7 @@ class Generators:
         from .native_classes import shape
         parent=self.parents.get(id(record.node))
         if (self.model.integer!='bigint' or len(record.node.generators)!=1
+                or getattr(record.outer,'record',None)is None
                 or shape(record.outer.record.source)!='range'
                 or record.outer.record.operation!='source'
                 or not isinstance(parent,ast.Call) or parent.keywords
@@ -225,12 +226,18 @@ class Generators:
                     # A list start concatenates with list.__add__ per item.
                     computed=e.binary(ast.Add(),Expression(result+'.clone()',wanted),item,node,wanted,identity=('sum_sequence_add',))
                     action=f'{result}={e.coerce(computed,wanted,node)};'
+                elif name=='sum'and any(getattr(choice,'_native_fraction',False)for choice in alternatives(wanted)):
+                    computed=e.binary(ast.Add(),Expression(result+'.clone()',wanted),item,node,wanted,identity=('sum_rational_add',))
+                    action=f'{result}={e.coerce(computed,wanted,node)};'
                 elif name=='sum'and floating_sum():
                     from .native_float_sum import emit as float_sum
                     initial=arguments[1]if len(arguments)==2 else Expression(e.literal(0),'int',0)
                     held=e.fresh()
                     _,step,_=float_sum(e,node,initial,item.kind,wanted,held,result,names=state['names'])
                     action=f'let {held}={item.code};'+step
+                elif name=='sum'and 'none'in alternatives(item.kind):
+                    from .native_class_builtins import _sum_optional
+                    action=f'{result}={_sum_optional(e,node,Expression(result+".clone()",wanted),item,wanted)};'
                 elif name=='sum':
                     computed=e.numeric.binary(ast.Add(),e.scalar(Expression(result+'.clone()',wanted)),e.scalar(item),node)
                     action=f'{result}={e.coerce(computed,wanted,node)};'

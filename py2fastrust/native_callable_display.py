@@ -11,7 +11,8 @@ def emit(emitter,value,node):
         if value.kind.receiver is not None:
             raise ClassUnsupported(node,'displaying a saved int bit method needs the actual receiver object address',
                                    proof='builtin bound method representation')
-        return '{let _=&('+value.code+');'+_string(f"<method '{value.kind.name}' of 'int' objects>")+'.to_owned()}'
+        label='slot wrapper'if getattr(value.kind,'_native_int_operator_method',False)else'method'
+        return '{let _=&('+value.code+');'+_string(f"<{label} '{value.kind.name}' of 'int' objects>")+'.to_owned()}'
     if getattr(value.kind,'_native_round_method',False):
         if value.kind.receiver is not None:
             raise ClassUnsupported(node,'displaying a bound __round__ method needs its receiver object address',

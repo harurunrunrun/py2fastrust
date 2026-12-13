@@ -46,6 +46,20 @@ class PartialMethod(Partial):
     _native_python_type_name='functools.partialmethod'
 
 
+def _capturable(kind):
+    """Immutable values, or shared containers of immutable leaves (the partial shares the
+    same object, as CPython's partial holds a reference; no leaf can reach the partial back)."""
+    from .native_types import ListType
+    from .native_class_mappings import mapping_kind
+    from .native_classes import shape
+    if immutable(kind):return True
+    if isinstance(kind, ListType):return kind.element is not None and immutable(kind.element)
+    if mapping_kind(kind):
+        record = kind.record
+        return all(part is not None and immutable(part) for part in (shape(record.key), *((shape(record.value),) if record.category == 'dict' else ())))
+    return False
+
+
 def analyze(model, plan, node, metadata, positional, keywords, *, factory, descriptor=False):
     from .native_classes import ClassUnsupported, domain, shape
     from .native_module_linking import ClassReferenceType
@@ -63,11 +77,11 @@ def analyze(model, plan, node, metadata, positional, keywords, *, factory, descr
         if not source_function(function_kind) or not function_kind.definitions or function_kind.builtins or function_kind.members or function_kind.methods:
             raise ClassUnsupported(node,'partialmethod needs a plain source function; this target has a custom or nested descriptor protocol',
                                    proof='ordinary source function partialmethod target')
-    if any(not immutable(kind) for kind in captures):
+    if any(not _capturable(kind) for kind in captures):
         raise ClassUnsupported(node, 'functools.partial needs immutable captured arguments; mutable or unknown '
                                'arguments need object-lifetime validation across the retained call',
                                types=tuple((f'captured argument {index + 1}', kind) for index, kind in enumerate(captures)
-                                           if not immutable(kind)), proof='native partial captured argument lifetime')
+                                           if not _capturable(kind)), proof='native partial captured argument lifetime')
     choices = alternatives(function_kind)
     if any(getattr(kind, '_native_partial', False) for kind in choices):
         raise ClassUnsupported(node, 'functools.partial over another partial needs prefix flattening',

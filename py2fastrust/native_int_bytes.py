@@ -52,7 +52,7 @@ def analyze(model, plan, node, environment):
     values = {}
     for argument in list(node.args) + [keyword.value for keyword in node.keywords]:
         values[id(argument)] = model.expression(plan, argument, environment)
-    expected = {'length': {'int', 'bool', 'int_bool'}, 'byteorder': {'str'}, 'bytes': {'bytes'}}
+    expected = {'length': {'int', 'bool', 'int_bool'}, 'byteorder': {'str'}, 'bytes': {'bytes', 'bytearray'}}
     for argument, parameter in _parameters(node, method).items():
         if parameter == 'signed':continue
         tag = domain(shape(values[id(argument)]))
@@ -91,6 +91,11 @@ def emit(emitter, node):
         setup += before
         if parameter == 'signed':captured[parameter] = emitter.truth(value, argument)
         elif parameter in ('length',):captured[parameter] = emitter.number(value)
+        elif parameter == 'bytes' and getattr(value.kind, '_native_bytearray', False):
+            # The buffer protocol copies the bytearray's current contents.
+            copy = emitter.fresh()
+            setup += 'let ' + copy + ':Vec<u8>=(' + value.code + ').0.borrow().clone();'
+            captured[parameter] = copy
         else:captured[parameter] = value.code
     order = captured.get('byteorder', 'NativeText::from("big")')
     signed = captured.get('signed', 'false')

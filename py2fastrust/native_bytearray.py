@@ -30,12 +30,36 @@ def requires_frames(analysis):
 class Construction:
  source:object=None
  error:str|None=None
+ codec:str|None=None
+
+
+def _text_codec(model,node,arguments,keywords):
+ """bytearray(str, encoding[, errors]) is str.encode(encoding, errors) for a proved codec."""
+ from .native_classes import shape
+ from .native_text_encoding import utf8_name,ascii_name
+ if any(isinstance(argument,ast.Starred)for argument in node.args)or any(key.arg is None for key in node.keywords):return None
+ bound=dict(zip(('source','encoding','errors'),node.args));bound.update((key.arg,key.value)for key in node.keywords)
+ values=dict(zip(('source','encoding','errors'),arguments));values.update(keywords)
+ if set(bound)-{'source','encoding','errors'}or len(node.args)>3 or 'source'not in values or shape(values['source'])!='str':return None
+ encoding,errors=bound.get('encoding'),bound.get('errors')
+ if not(isinstance(encoding,ast.Constant)and isinstance(encoding.value,str)and '\0'not in encoding.value):return None
+ if errors is not None and not(isinstance(errors,ast.Constant)and errors.value=='strict'):return None
+ if utf8_name(encoding.value):return 'utf8'
+ if ascii_name(encoding.value):return 'ascii'
+ return None
 
 
 def analyze_constructor(model,plan,node,arguments,keywords,environment,factory):
  from .native_classes import ClassUnsupported,shape
  if len(arguments)>1 or any(name in {'encoding','errors'}for name,_ in keywords):
-  raise ClassUnsupported(node,'bytearray text encoding/errors construction is not implemented; empty, integral count, bytes, bytearray and typed integer iterable sources are implemented',proof='native bytearray encoding constructor')
+  codec=_text_codec(model,node,arguments,keywords)
+  if codec is None:
+   raise ClassUnsupported(node,'bytearray text encoding/errors construction is implemented for a str source with a literal UTF-8 or ASCII encoding name and strict errors; other forms need the codec registry',proof='native bytearray encoding constructor')
+  record=Construction(codec=codec)
+  if not hasattr(model,'native_bytearray_constructors'):model.native_bytearray_constructors={}
+  model.native_bytearray_constructors[plan.index,id(node)]=record
+  if codec=='ascii':model.ascii_encode_required=True
+  return factory(retain(model))
  record=Construction()
  if len(arguments)+sum(name=='source'for name,_ in keywords)>1:record.error="TypeError: argument for bytearray() given by name ('source') and position (1)"
  for name,_ in keywords:
@@ -100,6 +124,12 @@ def emit_constructor(emitter,node,arguments,keywords):
  from .native_class_builtins import _type_name
  record=emitter.model.native_bytearray_constructors[emitter.plan.index,id(node)]
  if record.error:return failure(emitter,node,BYTEARRAY,_string(record.error)+'.to_owned()')
+ if record.codec is not None:
+  text=(arguments+[value for name,value in (keywords.items()if isinstance(keywords,dict)else keywords)if name=='source'])[0]
+  held=emitter.fresh()
+  data=(emitter.at('class_ascii_encode(std::str::from_utf8(('+held+').as_bytes()).unwrap())',node)if record.codec=='ascii'
+        else '('+held+').as_bytes().to_vec()')
+  return Expression('{let '+held+'=('+text.code+').clone();class_bytearray_new('+data+')}',BYTEARRAY)
  values=arguments+[value for name,value in (keywords.items()if isinstance(keywords,dict)else keywords)if name=='source']
  if not values:return Expression('class_bytearray_new(Vec::new())',BYTEARRAY)
  value=values[0]
@@ -346,9 +376,10 @@ def analyze_method(model,plan,node,owner,arguments,keywords,environment):
  if shape(owner)!=BYTEARRAY:return None
  name=node.func.attr
  from .native_class_text_search import supports
- if name in {'decode','replace'}or supports(BYTEARRAY,name):return None
+ from .native_text_transforms import BYTES_NAMES
+ if name in {'decode','replace'}|BYTES_NAMES or supports(BYTEARRAY,name):return None
  if name not in {'append','extend','clear','copy','reverse','pop','insert','remove','resize'}:
-  raise ClassUnsupported(node,'bytearray method '+repr(name)+' is not implemented; native methods currently implement append, extend, clear, copy, reverse, pop, insert, remove, resize, replace, count, find, rfind, index, rindex, startswith, endswith and decode',proof='native bytearray method '+name)
+  raise ClassUnsupported(node,'bytearray method '+repr(name)+' is not implemented; native methods currently implement append, extend, clear, copy, reverse, pop, insert, remove, resize, replace, count, find, rfind, index, rindex, startswith, endswith, decode, ljust, rjust, center, zfill, removeprefix and removesuffix',proof='native bytearray method '+name)
  error=None
  if keywords:error='TypeError: bytearray.'+name+'() takes no keyword arguments'
  elif name=='pop':

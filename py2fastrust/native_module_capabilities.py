@@ -3,7 +3,7 @@ import ast
 
 from .native_operator_binary import OperatorAdapter
 
-LINKED_MODULES=frozenset({'itertools','typing','array','random','atexit','copy','string','time','os','dataclasses','statistics','graphlib','fractions','decimal','enum','struct','contextlib','abc','re'})
+LINKED_MODULES=frozenset({'itertools','typing','array','random','atexit','copy','string','time','os','dataclasses','statistics','graphlib','fractions','decimal','enum','struct','contextlib','abc','re','fnmatch','collections.abc'})
 LINKED_EXPORTS={'types':frozenset({'MappingProxyType'}),'sys':frozenset({'argv','exit','stdout','stderr','maxsize','set_int_max_str_digits','get_int_max_str_digits'}),'collections':frozenset({'Counter','defaultdict','OrderedDict','ChainMap','namedtuple','UserDict','UserList','UserString'}),'functools':frozenset({'singledispatch','reduce','cmp_to_key','partial','partialmethod'}),'operator':OperatorAdapter.NAMES,'cmath':frozenset({'phase'})}
 LINKED_IMPORTS={'sys':frozenset({'getrecursionlimit','setrecursionlimit'})}
 FRAME_MODULES=frozenset({'heapq','bisect','math'})

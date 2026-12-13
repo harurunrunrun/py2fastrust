@@ -178,9 +178,12 @@ class AccumulateState:
         code+='let ('+previous+','+callback+')={let '+state+'='+value.code+'.borrow();('+state+'.total.clone(),'+state+'.callback.clone())};'
         def branch(kind,code):
             if kind=='none':return emitter.binary(ast.Add(),Expression(previous+'.clone()',wanted),Expression(item,nested.kind),node,wanted,identity=('accumulate_add',record.index)).code
-            site=record.demands.get((emitter.plan.index,id(node),kind))
+            # A suspended frame pulls at its construction site; the loop that
+            # demanded the cursor analyzed the callback at its own node.
+            demanded=getattr(emitter,'iterator_demand_node',node)
+            site=record.demands.get((emitter.plan.index,id(demanded),kind))
             if site is None:raise ClassUnsupported(node,'the deferred accumulate callback has no matching typed demand proof',proof='deferred accumulate callback demand site')
-            return emit_values(emitter,node,site,Expression("("+code+").clone()",kind),[Expression(previous+'.clone()',wanted),Expression(item,nested.kind)],[],wanted).code
+            return emit_values(emitter,demanded,site,Expression("("+code+").clone()",kind),[Expression(previous+'.clone()',wanted),Expression(item,nested.kind)],[],wanted).code
         operation=project(shape(record.callback),callback,branch)if union_kind(shape(record.callback))else branch(shape(record.callback),callback)
         optional=registry._callback_result(emitter,Expression(operation,wanted))
         step='let Some(value)=('+optional.code+')else{break \''+label+' None;};value'

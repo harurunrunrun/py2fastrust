@@ -10,6 +10,11 @@ ALIASES=frozenset({'Any','Tuple','List','Dict','Set','FrozenSet','Optional','Uni
                   'MutableMapping','MutableSequence','Collection','Type',
                   'ClassVar','Final','Literal','Annotated','NoReturn','Self','TypeAlias',
                   'Required','NotRequired','ReadOnly'})
+# collections.abc classes used only as (lazily evaluated) annotations.
+ABC_ALIASES=frozenset({'Callable','Iterable','Iterator','Sequence','MutableSequence','Mapping','MutableMapping',
+                      'Collection','Container','Sized','Hashable','Reversible','Generator','Set','MutableSet',
+                      'KeysView','ValuesView','ItemsView','Awaitable','Coroutine','AsyncIterable','AsyncIterator',
+                      'AsyncGenerator','Buffer','ByteString'})
 FEATURES=frozenset({'nested_scopes','generators','division','absolute_import',
                    'with_statement','print_function','unicode_literals',
                    'generator_stop','annotations'})
@@ -29,7 +34,8 @@ class AnnotationAlias:
 
 def seed_alias(linker,module,name):
     if not module.native_adapter:return False
-    if not(module.name=='typing'and name in ALIASES or module.name=='__future__'and name in FEATURES):return False
+    if not(module.name=='typing'and name in ALIASES or module.name=='__future__'and name in FEATURES
+           or module.name=='collections.abc'and name in ABC_ALIASES):return False
     from .native_classes import Cell
     key=linker.unit.global_name(module.name,name)
     alias=AnnotationAlias(name,module.name)

@@ -97,3 +97,64 @@ def emit(emitter, node, wanted):
         else:
             raise ClassUnsupported(value)
     return Expression(code + 'class_list(' + values + ')}', wanted)
+
+
+def analyze_tuple(model, plan, node, environment):
+    """``(a, *t, b)``: BUILD_LIST, LIST_EXTEND, then a tuple of the collected items.
+
+    Fixed tuples splice their fields, so a display of fixed parts is itself a
+    fixed tuple; any other starred iterable makes a variable-length tuple.
+    """
+    from .native_classes import Cell, shape
+    from .native_types import TupleType
+    parts, fixed = [], True
+    for value in node.elts:
+        if not isinstance(value, ast.Starred):
+            parts.append(model.expression(plan, value, environment))
+            continue
+        source = model.expression(plan, value.value, environment)
+        kind = shape(source)
+        if kind is None and not model.final:return model.cell(plan, node)
+        if isinstance(kind, TupleType) and source.root().tag == 'tuple':
+            parts.extend(source.root().args)
+        else:
+            fixed = False
+            parts.append(None)
+    if fixed:
+        _sites(model)[(plan.index, id(node))] = 'fixed'
+        return model.cell(plan, node, 'tuple', tuple(parts))
+    element = Cell()
+    for value in node.elts:
+        if not isinstance(value, ast.Starred):
+            model.contribute(element, model.expression(plan, value, environment), value)
+            continue
+        source = model.expression(plan, value.value, environment)
+        if _source_tag(source) in SOURCES:model.contribute(element, model.item(source, value), value)
+        else:model.contribute(element, _iterated(model, plan, value, source, environment), value)
+    _sites(model)[(plan.index, id(node))] = 'sequence'
+    model.materialized_tuple = True
+    return model.cell(plan, node, 'tuple_sequence', (element,))
+
+
+def emit_tuple(emitter, node, raw, wanted):
+    from .native_classes import Expression
+    from .native_types import ListType, tuple_code
+    if _sites(emitter.model).get((emitter.plan.index, id(node))) == 'sequence':
+        listed = emit(emitter, node, ListType(raw.element))
+        held = emitter.fresh()
+        code = '{let ' + held + '=' + listed.code + ';let items=' + held + '.borrow().clone();NativeTuple::from_vec(items)}'
+        return emitter.encoded(code, raw, wanted, node)
+    setup, values, position = '', [], 0
+    for value in node.elts:
+        if not isinstance(value, ast.Starred):
+            before, item = emitter.capture(emitter.expression(value))
+            held = emitter.fresh()
+            setup += before + 'let ' + held + '=' + emitter.coerce(item, raw.fields[position], value) + ';'
+            values.append(held);position += 1
+            continue
+        before, source = emitter.capture(emitter.expression(value.value))
+        held = emitter.fresh()
+        setup += before + 'let ' + held + '=' + source.code + ';'
+        for index, field in enumerate(source.kind.fields):
+            values.append(emitter.coerce(Expression(f'{held}.{index}.clone()', field), raw.fields[position], value));position += 1
+    return emitter.encoded('{' + setup + tuple_code(values) + '}', raw, wanted, node)

@@ -253,7 +253,8 @@ except TypeError as error:
 
 class BytearrayBoundaryTests(unittest.TestCase):
  def test_unimplemented_protocols_are_explicit(self):
-  programs=[("bytearray('ab','utf8')",'encoding'),
+  # Literal UTF-8/ASCII codecs convert now (test_native_byte_buffer_protocols); other codecs stay explicit.
+  programs=[("bytearray('ab','latin-1')",'encoding'),
    ("from array import array\nbytearray(array('I',[1]))",'buffer'),
    ("from array import array\na=bytearray()\na[:]=array('I',[1])",'buffer'),
    ("from array import array\narray('I',bytearray([1,0,0,0]))",'buffer')]

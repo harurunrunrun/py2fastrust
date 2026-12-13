@@ -9,7 +9,7 @@ itself are kept. The generated methods are lowered directly here; no Python
 source is synthesized.
 
 Implemented layout: one undecorated-call ``@dataclass`` decorator, simple
-field names, constant immutable defaults and ``field(default_factory=list)``
+field names, constant immutable defaults and ``field(default_factory=list/set/dict)``
 or ``field(default=constant)``. Other options and field forms remain
 positioned diagnostics.
 """
@@ -84,12 +84,13 @@ def _constant(node):
 
 
 def _field_call(node):
-    """(default, factory) of field(default=...) / field(default_factory=list), or None."""
+    """(default, factory) of field(default=...) / field(default_factory=list|set|dict), or None."""
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'field' and not node.args):return None
     if len(node.keywords) != 1 or node.keywords[0].arg is None:return None
     keyword = node.keywords[0]
     if keyword.arg == 'default' and _constant(keyword.value):return keyword.value, None
-    if keyword.arg == 'default_factory' and isinstance(keyword.value, ast.Name) and keyword.value.id == 'list':return None, 'list'
+    if keyword.arg == 'default_factory' and isinstance(keyword.value, ast.Name) and keyword.value.id in {'list', 'set', 'dict'}:
+        return None, keyword.value.id
     return None
 
 
@@ -124,7 +125,7 @@ def plan(model, owner):
         else:
             parts = _field_call(value)
             if parts is None:
-                raise _unsupported(value, 'this dataclass default needs Field object or mutable-default validation; constant defaults, field(default=constant) and field(default_factory=list) are implemented', 'dataclass field default')
+                raise _unsupported(value, 'this dataclass default needs Field object or mutable-default validation; constant defaults, field(default=constant) and field(default_factory=list/set/dict) are implemented', 'dataclass field default')
             fields.append(Field(name, statement, default=parts[0], factory=parts[1]))
     defaulted = [item.default is not None or item.factory is not None for item in fields]
     if any(defaulted[index] and not defaulted[index + 1] for index in range(len(fields) - 1)):
@@ -273,6 +274,10 @@ def analyze_construct(model, plan, node, owner, arguments, positional, keywords,
     for item in record.fields:
         if item.factory == 'list':
             defaults[item.name] = model.cell(plan, node, 'list', (Cell(),), identity=('dataclass_default', owner.index, item.name, identity))
+        elif item.factory in {'set', 'dict'}:
+            if _passed(record, item, positional, keywords):continue
+            created = model.mappings.record(plan, node, item.factory, identity=('dataclass_default', owner.index, item.name, identity))
+            defaults[item.name] = model.cell_for_kind(created.kind)
         elif item.default is not None:
             defaults[item.name] = Cell(_constant_kind(item.default))
     bound = record.signature.bind([Cell()] + list(positional), list(keywords), defaults).by_name
@@ -309,6 +314,12 @@ def constant_expression(emitter, node):
     raise _unsupported(node, 'this dataclass default constant kind is not implemented', 'dataclass default constant')
 
 
+def _passed(record, item, positional, keywords):
+    """Whether this call supplies the field, so its default factory is never called."""
+    names = [name for name, _ in (keywords.items() if isinstance(keywords, dict) else keywords)]
+    return item.name in names or item.name in [field.name for field in record.fields[:len(positional)]]
+
+
 def emit_values(emitter, node, owner, positional, keywords):
     """Field values in declaration order, coerced to their stored field kinds."""
     from .native_classes import Expression, shape
@@ -318,6 +329,18 @@ def emit_values(emitter, node, owner, positional, keywords):
         kind = shape(owner.fields[item.name].cell)
         if item.factory == 'list':
             defaults[item.name] = Expression('class_list(Vec::<' + emitter.rust_type(kind.element) + '>::new())', kind)
+        elif item.factory in {'set', 'dict'}:
+            if _passed(record, item, positional, keywords):continue
+            from .native_classes import ClassUnsupported
+            created = [record for key, record in emitter.model.mappings.sites.items()
+                       if key[:4] == (emitter.plan.index, id(node), item.factory, item.factory) and len(key) == 5
+                       and isinstance(key[4], tuple) and key[4][:3] == ('dataclass_default', owner.index, item.name)]
+            if len(created) != 1:
+                raise ClassUnsupported(node, 'this dataclass ' + item.factory + ' default factory has no unique allocation site for this call',
+                                       types=(('field', kind),), proof='dataclass default factory layout')
+            created[0].emitted = True
+            fresh = Expression(emitter.model.mappings._new(emitter, created[0]), created[0].kind)
+            defaults[item.name] = Expression(emitter.coerce(fresh, kind, node), kind)
         elif item.default is not None:
             defaults[item.name] = constant_expression(emitter, item.default)
     bound = record.signature.bind([Expression('()', 'none')] + list(positional), list(keywords), defaults).by_name

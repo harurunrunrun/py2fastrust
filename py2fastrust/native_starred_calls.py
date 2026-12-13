@@ -296,7 +296,8 @@ class ExpandedCalls:
                     # math.gcd/lcm accept any number of integer arguments.
                     from .native_math_calls import _index_kind
                     element = shape(site.element)
-                    if element is not None and not all(choice in {'int', 'bool', 'int_bool'} for choice in alternatives(element)):
+                    from .native_types import EmptyType
+                    if element is not None and not all(choice in {'int', 'bool', 'int_bool'} or isinstance(choice, EmptyType) for choice in alternatives(element)):
                         raise ClassUnsupported(node, 'expanded math.gcd/lcm arguments need the __index__ protocol for these elements; only builtin integers are implemented',
                                                types=(('element', element),), proof='expanded integer gcd/lcm arguments')
                     for member in kind.members:
@@ -552,7 +553,10 @@ class ExpandedCalls:
                     return '{'+bind_payload(provider,identity,payload)+context+code+'}'
                 if getattr(identity,'module',None)=='math'and identity.name in {'gcd','lcm'}:
                     item=emitter.fresh()
-                    values=vector if element=='int'else f'{vector}.iter().map(|{item}|{emitter.number(Expression("(*"+item+").clone()",element))}).collect::<Vec<NativeInt>>()'
+                    from .native_types import EmptyType
+                    if isinstance(element,EmptyType):values='Vec::<NativeInt>::new()'
+                    elif element=='int':values=vector
+                    else:values=f'{vector}.iter().map(|{item}|{emitter.number(Expression("(*"+item+").clone()",element))}).collect::<Vec<NativeInt>>()'
                     return emitter.coerce(Expression(f'native_math_{identity.name}(&{values})','int'),wanted,node)
                 if getattr(identity,'module',None)=='itertools' and identity.name=='product':
                     from .native_itertools_product import emit_expanded

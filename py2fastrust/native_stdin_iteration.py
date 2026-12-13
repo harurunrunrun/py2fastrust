@@ -25,6 +25,40 @@ def source_cursor(registry, plan, node, value, identity, operation):
     return record.kind
 
 
+def analyze_next(model, plan, node, value):
+    """next(sys.stdin) / next(sys.stdin.buffer): the stream is its own iterator (readline, StopIteration at EOF)."""
+    from .native_classes import shape, domain
+    from .native_types import alternatives
+    kinds = alternatives(shape(value))
+    if not kinds or not all(domain(kind) in TAGS for kind in kinds) or len({domain(kind) for kind in kinds}) != 1:
+        return None
+    if domain(kinds[0]) in {'stdin', 'stdin_buffer'}:
+        from .native_open_stdin import competing_reader
+        competing_reader(model)
+    model.__dict__.setdefault('stdin_next_sites', set()).add((plan.index, id(node)))
+    return model.cell_for_kind(TAGS[domain(kinds[0])])
+
+
+def emit_next(emitter, node, arguments, wanted):
+    from .native_classes import Expression, domain
+    from .native_types import alternatives
+    if (emitter.plan.index, id(node)) not in getattr(emitter.model, 'stdin_next_sites', ()):
+        return None
+    tag = domain(alternatives(arguments[0].kind)[0])
+    binary = tag == 'stdin_buffer'
+    read = emitter.at('class_read_bytes(&class_scope,true)' if binary else 'class_file0_readline(&class_scope)' if tag == 'stdin_file'
+                      else 'class_read_text(&class_scope,true,false)', node)
+    line = emitter.fresh()
+    item = Expression(line if binary else 'NativeText::from(' + line + ')', 'bytes' if binary else 'str')
+    if len(arguments) == 2:
+        absent = emitter.coerce(arguments[1], wanted, node)
+    else:
+        from .native_exception_values import stop_iteration
+        absent = stop_iteration(emitter, node, wanted)
+    return Expression('{let _=&(' + arguments[0].code + ');let ' + line + '=' + read + ';if ' + line + '.is_empty(){' + absent + '}else{'
+                      + emitter.coerce(item, wanted, node) + '}}', wanted)
+
+
 def construct_cursor(registry, emitter, node, value, kind):
     from .native_classes import Expression, domain
     if domain(value.kind) not in TAGS:

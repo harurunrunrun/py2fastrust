@@ -870,6 +870,31 @@ class Model:
         if hasattr(self,'class_namespaces'):self.class_namespaces.named_tuples.finish_body(plan,result or environment)
         return result
 
+    def _union_list_elements(self):
+        """Empty list elements whose binding is joined with typed list bindings.
+
+        Maps each such element to the single typed element kind it is joined
+        with, or to None when the typed bindings disagree.
+        """
+        from .native_types import EMPTY
+        found={}
+        for plan in self.plans:
+            for values in plan.locals.values():
+                if not isinstance(values,list)or len(values)<2:continue
+                lists=[value.root()for value in values if isinstance(value,Cell)and value.root().tag=="list"and value.root().args]
+                typed={}
+                for value in lists:
+                    element=value.args[0].root()
+                    if element.tag not in(None,EMPTY):typed.setdefault(shape(element),element)
+                if not typed:continue
+                for value in lists:
+                    element=value.args[0].root()
+                    if element.tag in(None,EMPTY):
+                        old=found.get(id(element),...)
+                        choice=next(iter(typed.values()))if len(typed)==1 else None
+                        found[id(element)]=choice if old is ... or old is choice else None
+        return found
+
     def infer_until_stable(self):
         from .native_inference_worklist import solve
         solve(self)
@@ -898,6 +923,7 @@ class Model:
                     merge(value.cell, Cell("int"), owner.node)
         from .native_types import EMPTY
         loop_elements={element.root()for element in getattr(self,'native_pending_list_loop_elements',())}
+        defaulted=[]
         for value in self.records.values():
             value = value.root()
             if value.tag == "list" and value.args[0].root().tag is None:
@@ -905,7 +931,22 @@ class Model:
                 # Any append, store, argument or return flow has already added
                 # its element constraints before this default is selected.
                 element=value.args[0].root()
-                merge(element,Cell(EMPTY if element in loop_elements else 'int'),self.tree)
+                merge(element,Cell(EMPTY),self.tree)
+                if element not in loop_elements:defaulted.append(element)
+        if defaulted:
+            # The bottom kind lets joined and cyclic flows settle without a
+            # spurious element kind. An element that nothing else ever joined
+            # keeps the established int default for direct consumers.
+            self.infer_until_stable()
+            joined=self._union_list_elements()
+            for element in defaulted:
+                element=element.root()
+                if element.tag!=EMPTY:continue
+                if id(element)not in joined:element.tag='int'
+                elif joined[id(element)]is not None:
+                    # Joined with one element kind: the empty allocation can
+                    # share that representation, so the binding needs no union.
+                    merge(element,joined[id(element)],self.tree)
         # Defaulting previously uninhabited storage adds type facts. Directional
         # consumers must reach a new fixed point before result validation.
         self.infer_until_stable()
@@ -1706,6 +1747,9 @@ class Model:
                     self.exceptions.require(node)
                     return self.cell(plan, node, EMPTY)
                 return self.cell(plan,node,"int")
+            from .native_int_bit_methods import analyze_mixed_receiver
+            mixed=analyze_mixed_receiver(self,plan,node,shape(receiver),function.attr,arguments,keywords)
+            if mixed is not None:return mixed
             if receiver.tag == "sys" and function.attr in {"setrecursionlimit","getrecursionlimit"} and not keywords:
                 if len(arguments) != (1 if function.attr == "setrecursionlimit" else 0):
                     raise ClassUnsupported(node)
@@ -2886,6 +2930,9 @@ class Emitter:
             abrupt=emit_tuple(self,node,wanted)
             if abrupt is not None:return abrupt
             raw=shape(self.model.constructors[(self.plan.index,id(node))])
+            if any(isinstance(value,ast.Starred)for value in node.elts):
+                from .native_starred_displays import emit_tuple as starred_tuple
+                return starred_tuple(self,node,raw,wanted)
             values=[self.coerce(self.expression(value),kind,value)for value,kind in zip(node.elts,raw.fields)]
             return self.encoded(tuple_code(values),raw,wanted,node)
         if isinstance(node,(ast.List,ast.Dict)):
@@ -3387,6 +3434,13 @@ class Emitter:
             byte=self.fresh()
             found=self.at(f'{wide}.filter(|value|(0..256).contains(value)).map(|value|value as u8).ok_or_else(||"ValueError: byte must be in range(0, 256)".to_owned())',node)
             code=f'{{let {byte}={found};({right.code}).contains(&{byte})}}'
+            return '!('+code+')'if isinstance(operator,ast.NotIn)else code
+        if isinstance(operator,(ast.In,ast.NotIn))and right.kind=='bytes'and(left.kind=='bytes'or getattr(left.kind,'_native_bytearray',False)):
+            # bytes_contains with a buffer operand: a contiguous subsequence search.
+            haystack,needle=self.fresh(),self.fresh()
+            view=f'({left.code}).0.borrow().clone()'if left.kind!='bytes'else f'({left.code}).clone()'
+            code=(f'{{let {haystack}=({right.code}).clone();let {needle}={view};'
+                  f'{needle}.is_empty()||{haystack}.windows({needle}.len()).any(|window|window=={needle}.as_slice())}}')
             return '!('+code+')'if isinstance(operator,ast.NotIn)else code
         from .native_properties import comparison as property_comparison
         descriptor=property_comparison(operator,left,right)
@@ -3980,6 +4034,9 @@ class Emitter:
             chained=chain_map_method(self,node,receiver,arguments,wanted)
             if chained is not None:return Expression("{"+"".join(setup)+chained.code+"}",wanted)
             tag,method=domain(receiver.kind),function.attr
+            from .native_int_bit_methods import emit_mixed_receiver
+            mixed=emit_mixed_receiver(self,node,receiver,method,arguments,keywords,wanted)
+            if mixed is not None:return Expression('{'+''.join(setup)+mixed+'}',wanted)
             if tag in {'wide', 'int', 'bool', 'int_bool'} and method in {'bit_length', 'bit_count'} and (arguments or keywords):
                 from .native_class_builtins import _error
 
@@ -5258,6 +5315,8 @@ def try_generate_classes(source,filename,integer,*,trusted_imports=frozenset(),p
     pieces.append(format_runtime(model))
     from .native_stdlib_string import runtime as stdlib_string_runtime
     pieces.append(stdlib_string_runtime(model,runtime))
+    from .native_fnmatch import runtime as fnmatch_runtime
+    pieces.append(fnmatch_runtime(model))
     from .native_integer_base import runtime as integer_base_runtime
     pieces.append(integer_base_runtime(model))
     from .native_class_splits import runtime as split_runtime

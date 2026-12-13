@@ -7,7 +7,8 @@ from .native_class_text_search import NAMES as SEARCHES, supports as supports_se
 from .native_text_predicates import STR_PREDICATES, BYTES_PREDICATES
 from .native_types import alternatives
 
-METHODS = STR_PREDICATES | SEARCHES | {'join'}
+SPLITS = frozenset({'split', 'rsplit'})
+METHODS = STR_PREDICATES | SEARCHES | SPLITS | {'join'}
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,7 @@ def _method(receiver, name):
 
     if name not in METHODS:
         return None
-    bound = receiver if supports_search(receiver, name) or receiver=='str' and name=='join' else _kind(receiver, name)
+    bound = receiver if supports_search(receiver, name) or receiver=='str' and name=='join' or receiver in {'str', 'bytes'} and name in SPLITS else _kind(receiver, name)
     if bound is not None:
         return TextMethod(bound, name, True)
     owner = None
@@ -59,7 +60,7 @@ def _method(receiver, name):
             owner = builtin.name
     if owner == 'bytearray':
         owner = BYTEARRAY
-    kind = owner if supports_search(owner, name) or owner=='str' and name=='join' else _kind(owner, name)
+    kind = owner if supports_search(owner, name) or owner=='str' and name=='join' or owner in {'str', 'bytes'} and name in SPLITS else _kind(owner, name)
     if kind is not None:
         return TextMethod(kind, name, False)
     return None
@@ -136,6 +137,16 @@ def analyze_call(model, plan, node, member, positional, keywords):
 
     actual = positional if member.bound else positional[1:]
     matches = member.bound or (positional and member.receiver in alternatives(shape(positional[0])))
+    if member.name in SPLITS:
+        from .native_classes import ClassUnsupported
+        from .native_class_splits import analyze_descriptor
+        if not member.bound:
+            kinds = alternatives(shape(positional[0])) if positional else ()
+            if kinds == (None,) and not model.final:return model.cell(plan, node, identity=('text_method', member))
+            if not positional or any(kind != member.receiver for kind in kinds):
+                raise ClassUnsupported(node, f'{member.receiver}.{member.name} called without a {member.receiver} receiver needs the descriptor TypeError path',
+                                       types=(('receiver', shape(positional[0]) if positional else None),), proof='text split descriptor receiver')
+        return analyze_descriptor(model, plan, node, member.name, member.receiver, list(actual), list(keywords), ('text_method', member))
     if member.name in SEARCHES:
         from .native_class_text_search import request
         kinds = (member.receiver,) if matches and 1 <= len(actual) <= 3 and not keywords else ()
@@ -163,6 +174,10 @@ def emit_call(emitter, node, member, callee, positional, keywords, wanted):
             typename = _type_name(emitter, Expression(code, kind), node)
             message = _string(f"TypeError: descriptor '{name}' for '{owner_name}' objects doesn't apply to a '{{}}' object")
             return fail(f'format!({message},{typename})')
+        if name in SPLITS:
+            from .native_class_splits import emit as emit_split
+            arguments = positional if member.bound else positional[1:]
+            return emit_split(emitter, node, Expression(code, kind), arguments, keywords, wanted, identity=('text_method', member)).code
         if name in SEARCHES:
             from .native_class_text_search import emit_search
             arguments = positional if member.bound else positional[1:]

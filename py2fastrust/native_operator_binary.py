@@ -16,6 +16,10 @@ class OperatorCall:
     error:str|None=None
 
 
+# Two-argument rich comparisons, identity tests and containment (operator.lt is `a < b`,
+# operator.contains(a, b) is `b in a`).
+COMPARISONS={'lt':ast.Lt,'le':ast.LtE,'eq':ast.Eq,'ne':ast.NotEq,'gt':ast.Gt,'ge':ast.GtE,
+             'is_':ast.Is,'is_not':ast.IsNot,'contains':ast.In}
 # One-argument identity tests against None (operator.is_none, CPython 3.14).
 NONE_TESTS={'is_none':ast.Is,'is_not_none':ast.IsNot}
 # One-argument arithmetic (PyNumber_Negative/Positive/Invert).
@@ -23,7 +27,7 @@ UNARY={'neg':(ast.USub,'-'),'pos':(ast.UAdd,'+'),'invert':(ast.Invert,'~'),'inv'
 
 
 class OperatorAdapter:
-    NAMES=frozenset(OPERATIONS)|MATRIX_OPERATIONS|ITEM_OPERATIONS|{'itemgetter','index','attrgetter','methodcaller','length_hint'}|frozenset(NONE_TESTS)|frozenset(UNARY)
+    NAMES=frozenset(OPERATIONS)|MATRIX_OPERATIONS|ITEM_OPERATIONS|{'itemgetter','index','attrgetter','methodcaller','length_hint'}|frozenset(NONE_TESTS)|frozenset(UNARY)|frozenset(COMPARISONS)
     TYPES=frozenset()
 
     @staticmethod
@@ -78,6 +82,17 @@ class OperatorAdapter:
         if keywords:error=f'TypeError: _operator.{identity.name}() takes no keyword arguments'
         elif len(positional)!=2:error=f'TypeError: {identity.name} expected 2 arguments, got {len(positional)}'
         if error:return OperatorCall(factory('none'),error)
+        if identity.name in COMPARISONS:
+            from .native_classes import shape,domain,ClassUnsupported
+            from .native_types import alternatives
+            for value in positional:
+                kinds=alternatives(shape(value))
+                if kinds==(None,)and not model.final:return OperatorCall(factory('bool'))
+                if any(domain(kind)=='object'for kind in kinds):
+                    raise ClassUnsupported(node,'operator.'+identity.name+'() on a source object needs its rich comparison or __contains__ special method dispatch; builtin values are implemented',
+                                           types=(('value',shape(value)),),proof='operator comparison protocol')
+            model.exceptions.require(node)
+            return OperatorCall(factory('bool'))
         if identity.name in MATRIX_OPERATIONS:
             result=model.operators.binary(plan,node,ast.MatMult,*positional,environment,identity=('operator',identity),
                                           inplace=identity.name=='imatmul')
@@ -129,6 +144,12 @@ class OperatorAdapter:
         if identity.name in NONE_TESTS:
             code=emitter.comparison(NONE_TESTS[identity.name](),positional[0],Expression('()','none'),node)
             return Expression(emitter.coerce(Expression(code,'bool'),wanted,node),wanted)
+        if identity.name in COMPARISONS:
+            left,right=positional if identity.name!='contains'else reversed(positional)
+            code=emitter.comparison(COMPARISONS[identity.name](),left,right,node)
+            # A comparison block bound first never becomes a braced tail expression.
+            held=emitter.fresh()
+            return Expression(emitter.coerce(Expression('{let '+held+':bool='+code+';'+held+'}','bool'),wanted,node),wanted)
         if identity.name in MATRIX_OPERATIONS:
             return emitter.model.operators.emit_binary(emitter,ast.MatMult,*positional,node,wanted,identity=('operator',identity))
         return emitter.binary(OPERATIONS[identity.name](),*positional,node,wanted,identity=('operator',identity))

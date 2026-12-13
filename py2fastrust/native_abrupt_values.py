@@ -39,6 +39,9 @@ def analyze_tuple(model,plan,node,environment):
     if prefixes is None:prefixes=model.abrupt_tuple_prefixes={}
     key=plan.index,id(node)
     prefixes.pop(key,None)
+    if any(isinstance(child,ast.Starred)for child in node.elts):
+        from .native_starred_displays import analyze_tuple as starred_tuple
+        return starred_tuple(model,plan,node,environment)
     values=[]
     for index,child in enumerate(node.elts):
         value=model.expression(plan,child,environment);values.append(value)

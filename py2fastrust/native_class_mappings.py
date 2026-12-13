@@ -238,7 +238,7 @@ def query_type_name(emitter,value,node):
 
 class Mappings:
     def __init__(self,model):
-        self.model=model;self.records=[];self.sites={};self.methods={};self.augmented={};self.set_method_algebra={}
+        self.model=model;self.records=[];self.sites={};self.starred_set_sources={};self.methods={};self.augmented={};self.set_method_algebra={}
         from .native_mapping_views import Views
         self.views=Views(self)
         from .native_class_counters import Counters
@@ -324,7 +324,15 @@ class Mappings:
                     result=self.model.expression(plan,value,environment)
                     self.contribute_key(record,captured,key);self.model.contribute(record.value,result,value)
             else:
-                for key in node.elts:self.contribute_key(record,self.model.expression(plan,key,environment),key)
+                for position,key in enumerate(node.elts):
+                    if isinstance(key,ast.Starred):
+                        # BUILD_SET then SET_UPDATE: the starred iterable is consumed in display order.
+                        value=self.model.expression(plan,key.value,environment)
+                        source=self.model.iterators.source(plan,key,value,('set_display_star',position),environment=environment)
+                        self.contribute_key(record,self.model.iterators.demand(plan,key,Cell(source),environment),key)
+                        self.starred_set_sources[(plan.index,id(key))]=source
+                        continue
+                    self.contribute_key(record,self.model.expression(plan,key,environment),key)
             return self.model.cell(plan,node,record.kind)
         if isinstance(node,(ast.DictComp,ast.SetComp)):
             record=self.record(plan,node,'dict'if isinstance(node,ast.DictComp)else'set','comprehension')
@@ -547,6 +555,23 @@ class Mappings:
 
     def rust_type(self,kind):return 'ClassMapping_'+str(kind.index)
 
+    def _starred_set(self,emitter,node,wanted):
+        from .native_classes import Expression
+        record=wanted.record;record.emitted=True
+        owner=emitter.fresh();prefix='let '+owner+'='+self._new(emitter,record)+';'
+        target=Expression(owner,wanted)
+        for key in node.elts:
+            if not isinstance(key,ast.Starred):
+                before,item=emitter.capture(emitter.expression(key))
+                prefix+=before+self.cpython_sets.insert(emitter,node,target,item)
+                continue
+            before,value=emitter.capture(emitter.expression(key.value))
+            cursor=self.model.iterators.construct(emitter,key,value,kind=self.starred_set_sources[(emitter.plan.index,id(key))])
+            setup,cursor=emitter.capture(cursor)
+            pulled=self.model.iterators.pull(emitter,key,cursor);item=emitter.fresh()
+            prefix+=before+setup+'while let Some('+item+')=('+pulled.code+'){'+self.cpython_sets.insert(emitter,node,target,Expression(item,pulled.kind))+'}'
+        return Expression('{'+prefix+owner+'}',wanted)
+
     def _new(self,emitter,record,*,count=None):
         from .native_classes import shape
         if record.category=='set':return self.cpython_sets.new(emitter,record)
@@ -576,6 +601,7 @@ class Mappings:
         wanted=emitter.kind(node)
         if not mapping_kind(wanted):return None
         record=wanted.record;record.emitted=True
+        if isinstance(node,ast.Set)and any(isinstance(key,ast.Starred)for key in node.elts):return self._starred_set(emitter,node,wanted)
         if isinstance(node,ast.Set):return self.cpython_sets.literal(emitter,node,wanted)
         if isinstance(node,ast.Dict) and any(key is None for key in node.keys):
             from .native_dict_displays import emit

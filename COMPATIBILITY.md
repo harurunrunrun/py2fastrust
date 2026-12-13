@@ -3061,6 +3061,40 @@ optionals of immutable scalars, runtime-length tuple keys of exact scalars,
 and builtin list results, which every hit shares. Dictionary and set
 results keep the positioned diagnostic.
 
+`bytes(iterable)` consumes any iterator or generator of builtin integers.
+`bytes`/`bytearray` `in` a `bytes` value searches for a contiguous
+subsequence. `bytearray(str, encoding[, errors])` accepts a literal UTF-8 or
+ASCII codec name with strict errors. `bytearray` also provides
+`ljust`/`rjust`/`center`/`zfill`/`removeprefix`/`removesuffix`, which return new
+bytearrays. A `memoryview` of a bytearray is iterable, and each step checks that
+the view was not released. `int.from_bytes` accepts a bytearray.
+
+`Fraction` values are ordered in bisection and inside tuples. The real
+functions of `math` convert them with `__float__`; `floor`, `ceil` and `trunc`
+stay exact. `sum` adds them from its integer start. `sum` also concatenates
+tuples onto a tuple start, adds int-or-None items (raising at a `None`), and
+sums fixed float tuples. `math.sumprod` over mixed int and float items follows
+CPython's int, float and generic paths per pair. `math.dist` accepts
+variable-length tuple and list points.
+
+`int.__add__` and the other int binary slot wrappers, `str.split`/`rsplit`
+and `bytes.split`/`rsplit` descriptors, bound `dict.__contains__`, the
+`operator` comparison functions (`lt`, `le`, `eq`, `ne`, `gt`, `ge`, `is_`,
+`is_not`, `contains`) and `methodcaller`/`attrgetter` over builtin int, str
+and bytes receivers are all callable values. `functools.partial` may capture a
+list or dict of immutable values. `bit_count`/`bit_length` on an int-or-float
+value raise AttributeError for the float alternative.
+
+Set and tuple displays accept starred operands. Fixed tuples splice into a
+fixed tuple; other iterables give a variable-length tuple. A never-filled empty
+list contributes no element type (its element is the empty type), so it joins
+other lists without inventing an `int` alternative. `set.difference` accepts a
+union of same-layout set receivers. Dataclass fields accept
+`field(default_factory=set)` and `field(default_factory=dict)`. `next(sys.stdin)`
+and `next(sys.stdin.buffer)` read one line and raise StopIteration at end of
+file. Source generators may keep `itertools` `repeat`, `chain`, `islice`,
+`pairwise` and `cycle` cursors across a yield.
+
 ## Retained internal runtime implementation
 
 The following inventory describes code and regression coverage retained for

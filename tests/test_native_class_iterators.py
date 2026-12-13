@@ -277,6 +277,9 @@ class IteratorProofTests(unittest.TestCase):
         self.assertEqual(merge(left,right,node).tag,EMPTY)
 
 
+from native_boundaries import build_levels
+
+
 @unittest.skipUnless(shutil.which('rustc'),'rustc is required')
 class IteratorExecutionTests(unittest.TestCase):
     def check(self,name):
@@ -294,7 +297,7 @@ class IteratorExecutionTests(unittest.TestCase):
                 self.assertLess(len(result.rust_source.encode()),512*1024)
                 self.assertNotIn('.chars().nth(',result.rust_source)
                 rust=Path(directory,mode+'.rs');rust.write_text(result.rust_source)
-                for optimized in (False,True):
+                for optimized in build_levels(mode):
                     binary=rust.with_suffix('.opt'if optimized else'.debug')
                     built=subprocess.run(['rustc','--edition=2021','--crate-name','iterator_case',*(['-O']if optimized else[]),str(rust),'-o',str(binary)],capture_output=True,text=True,timeout=120)
                     self.assertEqual(built.returncode,0,built.stderr)

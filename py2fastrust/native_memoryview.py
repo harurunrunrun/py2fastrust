@@ -169,6 +169,58 @@ def comparison(emitter, operator, left, right, node):
                            proof='native memoryview comparison protocol')
 
 
+class MemoryViewCursor:
+    """memory_iter over a one-dimensional 'B' view: each step checks the view is not released."""
+    @staticmethod
+    def owned(record):
+        from .native_classes import shape
+        return (shape(record.source),)
+
+    @staticmethod
+    def demand(registry, plan, node, record, environment, active):return record.element
+
+    @staticmethod
+    def may_call(registry, record, seen):return False
+
+    @staticmethod
+    def fields(emitter, record):return 'view:Option<ClassMemoryView>,index:usize'
+
+    @staticmethod
+    def pull(registry, emitter, node, value, active):
+        from .native_classes import Expression
+        state, view, owner, item = (emitter.fresh() for _ in range(4))
+        checked = emitter.at(f'class_memoryview_owner(&{view})', node)
+        decoded = 'Int::from_i128(byte as i128)' if emitter.model.integer == 'bigint' else 'byte as NativeInt'
+        read = f'{{let {owner}={checked};let found={owner}.0.borrow().get({state}.index).copied().map(|byte|{decoded});found}}'
+        return Expression(f'{{let mut {state}={value.code}.borrow_mut();let {item}=match {state}.view.clone(){{Some({view})=>{read},None=>None}};'
+                          f'match {item}{{Some(value)=>{{{state}.index+=1;Some(value)}},None=>{{{state}.view=None;None}}}}}}', 'int')
+
+
+def source_cursor(registry, plan, node, value, identity, operation):
+    from .native_classes import shape
+    if shape(value) != MEMORYVIEW or operation != 'source':return None
+    record = registry._record(plan, node, 'memoryview_source', identity)
+    record.adapter = MemoryViewCursor
+    registry._contribute(record.source, value, node)
+    registry._contribute(record.element, registry.model.cell_for_kind('int'), node)
+    registry.model.exceptions.require(node)
+    return record.kind
+
+
+def construct_cursor(registry, emitter, node, value, kind):
+    from .native_classes import Expression
+    if value.kind != MEMORYVIEW:return None
+    if kind is None:
+        site = registry.sites.get((emitter.plan.index, id(node), 'memoryview_source', None))
+        kind = site.kind if site is not None else None
+    if kind is None or getattr(kind.record, 'adapter', None) is not MemoryViewCursor:return None
+    kind.record.emitted = True
+    setup, view = emitter.capture(value)
+    # iter(view) itself fails on a released view.
+    check = emitter.at(f'class_memoryview_len(&({view.code}))', node)
+    return Expression('{' + setup + 'let _=' + check + ';Rc::new(RefCell::new(ClassIteratorState_' + str(kind.index) + '{view:Some((' + view.code + ').clone()),index:0}))}', kind)
+
+
 def runtime(model):
     if not getattr(model, 'native_memoryview_required', False):return ''
     return RUNTIME

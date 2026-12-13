@@ -202,6 +202,10 @@ def ordering(emitter,left,right,node,*,operator=None):
         return f"({emitter.number(left)}).cmp(&({emitter.number(right)}))"
     if a==b and a in {"str","bytes"}:return f"({left.code}).cmp(&({right.code}))"
     if a==b=="none":return "std::cmp::Ordering::Equal"
+    from .native_fractions import FRACTION,RATIONALS,_borrow_rational
+    if FRACTION in {a,b}and {a,b}<=RATIONALS:
+        # Fraction == and < agree with one total order over rationals.
+        return f"NativeFraction::compare({_borrow_rational(emitter,left)},{_borrow_rational(emitter,right)})"
     if isinstance(a,ListType)and isinstance(b,ListType):
         first,second,read_a,read_b,x,y,result,step=(emitter.fresh()for _ in range(8))
         nested=ordering(emitter,_Expression(f"{x}.clone()",a.element),_Expression(f"{y}.clone()",b.element),node,operator=operator)

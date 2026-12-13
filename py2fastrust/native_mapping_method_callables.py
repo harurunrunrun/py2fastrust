@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from .native_types import alternatives,EMPTY
 
 NOARGS_METHODS=frozenset({'clear','copy'})
-METHODS=NOARGS_METHODS | {'__getitem__','get','setdefault','popitem','update','pop','move_to_end'}
+METHODS=NOARGS_METHODS | {'__getitem__','__contains__','get','setdefault','popitem','update','pop','move_to_end'}
 
 
 @dataclass(frozen=True)
@@ -133,7 +133,7 @@ def binding_error(kind,count,keywords,*,direct=False):
     if keywords:return f'TypeError: {owner}.{name}() takes no keyword arguments'
     if name in NOARGS_METHODS:
         return f'TypeError: {owner}.{name}() takes no arguments ({count} given)' if count else None
-    if name=='__getitem__':return None if count==1 else f'TypeError: {owner}.__getitem__() takes exactly one argument ({count} given)'
+    if name in {'__getitem__','__contains__'}:return None if count==1 else f'TypeError: {owner}.{name}() takes exactly one argument ({count} given)'
     if count<1:return f'TypeError: {name} expected at least 1 argument, got {count}'
     if count>2:return f'TypeError: {name} expected at most 2 arguments, got {count}'
     return None
@@ -181,6 +181,11 @@ def analyze_call(model,plan,node,kind,positional,keywords,environment,*,identity
         value=Cell('tuple',(record.key,record.value))
         if not model.namespace.contribute(result,value,node,force=True):model.contribute(result,value,node)
         return Invocation(result)
+    if kind.name=='__contains__':
+        # dict.__contains__ hashes the key (TypeError for an unhashable one).
+        model.exceptions.require(node)
+        model.contribute(result,Cell('bool'),node)
+        return Invocation(result)
     if kind.name=='__getitem__':model.mappings.defaultdicts.analyze_get(plan,node,record,positional[0],environment)
     if kind.name=='setdefault':
         model.mappings.contribute_key(record,positional[0],node)
@@ -221,6 +226,10 @@ def emit_call(emitter,node,kind,record,callee,positional,keywords,wanted):
         copied=emitter.model.mappings.emit_copy(emitter,node,owner,shape(record.result))
         return Expression(emitter.coerce(copied,wanted,node),wanted)
     key=positional[0]
+    if kind.name=='__contains__':
+        held=emitter.fresh()
+        test=emitter.comparison(ast.In(),key,Expression(held,kind.receiver),node)
+        return Expression(emitter.coerce(Expression('{let '+held+'='+owner.code+';'+test+'}','bool'),wanted,node),wanted)
     if kind.name=='__getitem__':return emitter.model.mappings.emit_get(emitter,node,owner,key,wanted)
     default=positional[1]if len(positional)==2 else Expression('()','none')
     if kind.name=='get':return emitter.model.mappings.emit_get(emitter,node,owner,key,wanted,default)

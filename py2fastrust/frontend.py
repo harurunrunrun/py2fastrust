@@ -566,13 +566,13 @@ class _Resolver:
         parent = self.load(parent_name, unit, node) if parent_name else None
         # The parent initializer can recursively import this very child.
         if name in self.modules:return self.modules[name]
-        if parent and not parent.package and not (parent.origin == "builtin" and name in BUILTIN_MODULES):
+        if parent and not parent.package and not (parent.origin in {"builtin", "vendored"} and name in BUILTIN_MODULES):
             self.fail(name, unit, node)
         module = self.find(name)
         if module is not None and module.origin == "frozen":
             self.fail(name, unit, node, f"module {name!r} resolves to a frozen CPython module without a native adapter")
         if module is None:
-            if parent and parent.origin != "builtin":self.fail(name, unit, node)
+            if parent and parent.origin not in {"builtin", "vendored"}:self.fail(name, unit, node)
             if name in VENDORED_MODULES:module = Module(name, "vendored", f"<pytors-stdlib>/{name}.py", False,(),("stdlib",name+".py"))
             elif name in BUILTIN_MODULES:module = Module(name, "builtin", None, name == "string")
             else:self.fail(name, unit, node)

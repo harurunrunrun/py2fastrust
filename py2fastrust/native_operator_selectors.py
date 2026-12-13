@@ -52,6 +52,7 @@ class Member:
     field: object = None
     method: object = None
     missing: bool = False
+    builtin_method: object = None
 
 
 @dataclass
@@ -130,6 +131,9 @@ def _member(provider, node, receiver, name):
         builtin = BUILTIN_TYPES.get(domain(receiver))
         if builtin is not None and not hasattr(builtin, name):
             return Member(Cell(EMPTY), missing=True)
+        bound = _builtin_bound_method(receiver, name)
+        if bound is not None:
+            return Member(model.cell_for_kind(bound), builtin_method=bound)
         raise ClassUnsupported(node, f'operator selector needs an attribute lookup adapter for {name!r} on this receiver',
                                types=(('receiver', receiver),), proof='resolved selector attribute lookup')
 
@@ -168,6 +172,19 @@ def _member(provider, node, receiver, name):
     if field is not None and not model.namespace.contribute(result, field.cell, node, force=True):
         model.contribute(result, field.cell, node)
     return Member(result, owner, member, field)
+
+
+def _builtin_bound_method(receiver, name):
+    """Bound methods of builtin values whose retained payload is the receiver itself."""
+    from .native_int_bit_methods import BitMethod, NAMES as BIT_NAMES, INTEGERS
+    from .native_int_operator_methods import OperatorMethod, NAMES as OPERATOR_NAMES, RECEIVERS
+    from .native_class_text_predicates import _method as text_method
+    if name in BIT_NAMES and receiver in INTEGERS:return BitMethod(name, receiver)
+    if name in OPERATOR_NAMES and receiver in RECEIVERS:return OperatorMethod(name, receiver)
+    if receiver in {'str', 'bytes'}:
+        method = text_method(receiver, name)
+        if method is not None and method.bound:return method
+    return None
 
 
 def analyze_call(provider, plan, node, kind, positional, keywords, environment, *, identity):
@@ -230,6 +247,8 @@ def _read(emitter, node, receiver, lookup):
     def branch(kind, code):
         current = Expression('(' + code + ').clone()', kind)
         selected = lookup.branches[kind]
+        if selected.builtin_method is not None:
+            return emitter.coerce(Expression(current.code, selected.builtin_method), wanted, node)
         if selected.missing:
             message = 'format!(' + _string("AttributeError: '{}' object has no attribute " + repr(lookup.name)) + ',' + _type_name(emitter,current,node) + ')'
             return _error(emitter, node, wanted, message).code

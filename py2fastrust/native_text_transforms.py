@@ -55,8 +55,9 @@ def analyze(model, plan, node, receiver, arguments, keywords):
     from .native_classes import ClassUnsupported, shape
     from .native_types import alternatives
     name = node.func.attr
-    if name in BYTES_NAMES and shape(receiver) == 'bytes':
-        return _analyze_bytes(model, plan, node, name, arguments, keywords)
+    from .native_bytearray import BYTEARRAY
+    if name in BYTES_NAMES and shape(receiver) in {'bytes', BYTEARRAY}:
+        return _analyze_bytes(model, plan, node, name, arguments, keywords, shape(receiver))
     if name not in NAMES or shape(receiver) != 'str':
         return None
     if name in CASES and model.string_mode != 'ascii':
@@ -76,15 +77,17 @@ def analyze(model, plan, node, receiver, arguments, keywords):
     return model.cell(plan, node, 'str')
 
 
-def _analyze_bytes(model, plan, node, name, arguments, keywords):
+def _analyze_bytes(model, plan, node, name, arguments, keywords, receiver='bytes'):
     from .native_classes import ClassUnsupported, shape
     from .native_types import alternatives
-    if _arity_error(name, arguments, keywords, 'bytes') is None:
+    from .native_bytearray import BYTEARRAY, retain
+    owner = 'bytes' if receiver == 'bytes' else 'bytearray'
+    if _arity_error(name, arguments, keywords, owner) is None:
         for index, argument in enumerate(arguments):
             kinds = alternatives(shape(argument))
             if kinds is None or any(kind is None for kind in kinds):
                 return model.cell(plan, node) if not model.final else None
-            expected = INTEGRAL if name in PADDING and index == 0 else frozenset({'bytes'})
+            expected = INTEGRAL if name in PADDING and index == 0 else frozenset({'bytes', BYTEARRAY})
             if not set(kinds) <= expected:
                 raise ClassUnsupported(node, f'this bytes.{name}() argument needs its index or buffer conversion protocol; builtin integers and bytes values are implemented',
                                        types=(('argument', shape(argument)),), proof='bytes transform argument conversion')
@@ -92,17 +95,33 @@ def _analyze_bytes(model, plan, node, name, arguments, keywords):
     if sites is None:
         sites = model.text_transform_sites = {}
     sites[(plan.index, id(node))] = name
-    return model.cell(plan, node, 'bytes')
+    return model.cell(plan, node, 'bytes' if receiver == 'bytes' else retain(model))
+
+
+def _buffer(value):
+    """An owned byte vector of a bytes or bytearray value."""
+    return '(' + value.code + ').clone()' if value.kind == 'bytes' else '(' + value.code + ').0.borrow().clone()'
 
 
 def _emit_bytes(emitter, node, name, receiver, arguments, keywords, wanted):
     from .native_classes import Expression
     from .native_class_builtins import _error
     from .native import _string
-    failure = _arity_error(name, arguments, list(keywords), 'bytes')
+    owner = 'bytes' if receiver.kind == 'bytes' else 'bytearray'
+    failure = _arity_error(name, arguments, list(keywords), owner)
     if failure is not None:
         return _error(emitter, node, wanted, _string(failure) + '.to_owned()')
-    data = '&(' + receiver.code + ')[..]'
+    held = emitter.fresh()
+    setup = 'let ' + held + ':Vec<u8>=' + _buffer(receiver) + ';'
+    converted = []
+    for value in arguments:
+        if getattr(value.kind, '_native_bytearray', False):
+            copy = emitter.fresh()
+            setup += 'let ' + copy + ':Vec<u8>=' + _buffer(value) + ';'
+            value = Expression(copy, 'bytes')
+        converted.append(value)
+    arguments = converted
+    data = '&' + held + '[..]'
     if name in PADDING:
         used = getattr(emitter.model, 'text_transforms_used', None)
         if used is None:
@@ -116,7 +135,9 @@ def _emit_bytes(emitter, node, name, receiver, arguments, keywords, wanted):
         affix = '&(' + arguments[0].code + ')[..]'
         method = 'strip_prefix' if AFFIXES[name] else 'strip_suffix'
         code = f'{{let native_affix_data={data};native_affix_data.{method}({affix}).unwrap_or(native_affix_data).to_vec()}}'
-    return Expression(emitter.coerce(Expression(code, 'bytes'), wanted, node), wanted)
+    if owner == 'bytearray':
+        return Expression(emitter.coerce(Expression('{' + setup + 'class_bytearray_new(' + code + ')}', receiver.kind), wanted, node), wanted)
+    return Expression(emitter.coerce(Expression('{' + setup + code + '}', 'bytes'), wanted, node), wanted)
 
 
 def emit(emitter, node, receiver, arguments, keywords, wanted):
@@ -125,7 +146,7 @@ def emit(emitter, node, receiver, arguments, keywords, wanted):
     from .native import _string
     from .native_unions import project
     name = getattr(emitter.model, 'text_transform_sites', {}).get((emitter.plan.index, id(node)))
-    if name is not None and receiver.kind == 'bytes':
+    if name is not None and (receiver.kind == 'bytes' or getattr(receiver.kind, '_native_bytearray', False)):
         return _emit_bytes(emitter, node, name, receiver, arguments, keywords, wanted)
     if name is None or receiver.kind != 'str':
         return None

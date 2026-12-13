@@ -35,14 +35,15 @@ def analyze(model, plan, node, receiver, arguments, keywords, environment):
         model.iterators.demand(plan, node, Cell(source), environment)
         plans.append(source)
     if len(arguments) == 1 and plans[0] is None:return None
-    if len(receivers) != 1:
+    same_keys = len({shape(kind.record.key) for kind in receivers}) == 1
+    if len(receivers) != 1 and not (name == 'difference' and same_keys):
         raise ClassUnsupported(node, 'set.' + name + ' over a union of sets needs per-alternative tables', types=(('receiver', shape(receiver)),), proof='set difference operand protocol')
     if name == 'difference' and arguments and plans[0] is None:
         raise ClassUnsupported(node, 'set.difference with several operands starting with a set needs set_difference followed by updates; iterable first operands and difference_update are implemented', proof='set difference operand protocol')
     record = None
     if name == 'difference':
         record = model.mappings.record(plan, node, 'set', 'difference_copy')
-        model.mappings.contribute_key(record, receivers[0].record.key, node)
+        for kind in receivers:model.mappings.contribute_key(record, kind.record.key, node)
     _sites(model)[(plan.index, id(node))] = (name, record, plans)
     return model.cell(plan, node, record.kind if record is not None else 'none')
 
@@ -149,7 +150,10 @@ def emit(emitter, node):
     if name == 'difference':
         record.emitted = True
         target = Expression(emitter.fresh(), record.kind)
-        code = ('let ' + target.code + '=Rc::new(RefCell::new(' + emitter.at('(' + receiver.code + ').borrow().copy_set()', node) + '));')
+        from .native_unions import project
+        # Every receiver alternative has the same key layout, so each copy has the result's table type.
+        copied = project(receiver.kind, receiver.code, lambda kind, code: emitter.at('(' + code + ').borrow().copy_set()', node))
+        code = ('let ' + target.code + '=Rc::new(RefCell::new(' + copied + '));')
     else:
         target = Expression(emitter.fresh(), receiver.kind)
         code = 'let ' + target.code + '=(' + receiver.code + ').clone();'

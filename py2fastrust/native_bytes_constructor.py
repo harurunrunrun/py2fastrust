@@ -33,6 +33,55 @@ def _analyze_slot(model,plan,node,value,kind,environment):
     _slot_sites(model)[(plan.index,id(node),kind)]=(member,callback)
 
 
+def _iterated(model,plan,node,value,environment):
+    """bytes(iterable): CPython consumes the iterator (PyBytes_FromObject -> _PyBytes_FromIterator)."""
+    from .native_classes import ClassUnsupported,shape,domain,Cell
+    from .native_types import alternatives,EmptyType
+    from .native_instance_calls import defines_slot
+    from .native_class_iterators import iterator_kind
+    # _PyBytes_FromIterator asks PyObject_LengthHint(x) after iter(x). Only
+    # sources whose hint is unobservable and never negative are implemented.
+    if any(defines_slot(model,kind,slot)for kind in alternatives(shape(value))for slot in('__len__','__length_hint__')):
+        return False
+    for kind in alternatives(shape(value)):
+        record=getattr(kind,'record',None)if iterator_kind(kind)else None
+        owner=getattr(record,'source',None)
+        if owner is not None and isinstance(owner,Cell)and domain(shape(owner))in{'set','frozenset'}:
+            return False
+    try:
+        source=model.iterators.source(plan,node,value,('bytes_constructor',),environment=environment)
+    except ClassUnsupported:
+        return False
+    element=shape(model.iterators.demand(plan,node,model.cell_for_kind(source),environment))
+    if element is None and not model.final:
+        from .native_guard_flow import AnalysisPending
+        raise AnalysisPending()
+    for item in alternatives(element):
+        if isinstance(item,EmptyType)or item in {'int','bool','int_bool'}:continue
+        if getattr(item,'name',None)is not None:
+            raise ClassUnsupported(node,"bytes() item needs this source object's __index__ conversion; custom byte numeric conversion is not implemented",types=(('item',element),),proof='bytes item __index__ protocol')
+    _slot_sites(model)[(plan.index,id(node),'iterated')]=source
+    return True
+
+
+def _emit_iterated(emitter,node,value,source):
+    from .native_classes import Expression
+    from .native_unions import project
+    from .native_types import EmptyType
+    from .native_class_builtins import _type_name
+    cursor=emitter.model.iterators.construct(emitter,node,value,kind=source)
+    setup,cursor=emitter.capture(cursor)
+    pulled=emitter.model.iterators.pull(emitter,node,cursor)
+    numbers,item=emitter.fresh(),emitter.fresh()
+    def number(kind,code):
+        if kind in {'int','bool','int_bool'}:return emitter.number(Expression(code,kind))
+        if isinstance(kind,EmptyType):return 'match '+code+'{}'
+        return emitter.at('Err::<NativeInt,String>(format!("TypeError: \'{}\' object cannot be interpreted as an integer",'+_type_name(emitter,Expression(code,kind),node)+'))',node)
+    converted=project(pulled.kind,item,number)
+    loop=setup+'let mut '+numbers+'=Vec::<NativeInt>::new();while let Some('+item+')=('+pulled.code+'){'+numbers+'.push('+converted+');}'
+    return '{'+loop+emitter.at('class_bytes_items('+numbers+'.iter())',node)+'}'
+
+
 def analyze(model,plan,node,arguments,keywords,factory,environment=None):
     from .native_classes import ClassUnsupported,shape
     from .native_instance_calls import defines_slot
@@ -46,6 +95,7 @@ def analyze(model,plan,node,arguments,keywords,factory,environment=None):
             if _integer_items(kind):continue
             if environment is not None and defines_slot(model,kind,'__bytes__'):
                 _analyze_slot(model,plan,node,arguments[0],kind,environment);continue
+            if environment is not None and len(alternatives(shape(arguments[0])))==1 and _iterated(model,plan,node,arguments[0],environment):continue
             raise ClassUnsupported(node,'bytes() from this value needs its iterable, __bytes__ or __index__ conversion protocol; those object/iterable forms are not implemented by the native bytes constructor',types=(('source',kind),),proof='native bytes source conversion')
     model.native_bytes_constructor_required=True
     return factory('bytes')
@@ -62,6 +112,8 @@ def emit(emitter,node,arguments):
     if isinstance(value.kind,EmptyType):return 'native_empty::<Vec<u8>>('+value.code+')'
     if getattr(value.kind,'_native_bytearray',False):return '{let result=('+value.code+').0.borrow().clone();result}'
     if value.kind=='bytes':return '('+value.code+').clone()'
+    iterated=_slot_sites(emitter.model).get((emitter.plan.index,id(node),'iterated'))
+    if iterated is not None and not _integer_items(value.kind):return _emit_iterated(emitter,node,value,iterated)
     slot=_slot_sites(emitter.model).get((emitter.plan.index,id(node),value.kind))
     if slot is not None:return _emit_slot(emitter,node,value,slot)
     if value.kind in {'int','bool','int_bool'}:return emitter.at('class_bytes_count(&('+emitter.number(value)+'))',node)

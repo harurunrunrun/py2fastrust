@@ -1,6 +1,6 @@
 """Shared mathematical operations over already captured native arguments."""
 from .native import _Expression, _Unsupported, _string
-from .native_types import TupleType, TupleSequenceType, list_type, alternatives
+from .native_types import TupleType, TupleSequenceType, ListType, list_type, alternatives
 from .native_unions import project, union_kind
 
 
@@ -82,7 +82,8 @@ def analyze(model, plan, node, identity, captured_arg_cells, kw_pairs, environme
             if (kind is None or isinstance(kind, EmptyType)) and not model.final:
                 continue
             if identity.name == 'dist':
-                if not all(isinstance(choice, TupleType) and all(_real_kind(field) for field in choice.fields) for choice in alternatives(kind)):
+                if not all(isinstance(choice, TupleType) and all(_real_kind(field) for field in choice.fields)
+                           or isinstance(choice, (TupleSequenceType, ListType)) and all(_real_kind(part) for part in alternatives(choice.element)) for choice in alternatives(kind)):
                     raise ClassUnsupported(node,'math.dist needs each point converted to a sequence of floats; fixed tuples of builtin numbers are implemented',types=((f'argument {index+1}',kind),),proof='math.dist point sequence protocol')
             elif identity.name in REAL_NAMES|PREDICATE_NAMES|NORM_NAMES|BITS_NAMES:
                 if not all(_real_kind(choice)for choice in alternatives(kind)):
@@ -125,6 +126,7 @@ def _index(generator, value, node):
 
 def _real_kind(kind):
     from .native_classes import domain
+    if getattr(kind,'_native_fraction',False):return True
     return domain(kind)in {'int','bool','int_bool','float','none','str','bytes','list','tuple','tuple_sequence','range','dict','set','dict_view','function','deque','globals_dict'}
 
 
@@ -143,6 +145,15 @@ def _real(generator,value,node,name):
         if name=='sqrt':return value.code
         conversion='native_float_integer'if _bits(generator)else'Int::from_f64'
         return generator.at(conversion+'(('+value.code+').'+name+'())',node)
+    if getattr(value.kind,'_native_fraction',False):
+        # Fraction.__float__ divides the exact components; __floor__/__ceil__/__trunc__ stay exact.
+        if name=='sqrt':return generator.at('('+value.code+').to_float()',node)
+        from .native_fractions import _ordinary_integer
+        held=_temporary(generator)
+        if name=='trunc':exact='('+held+').trunc()'
+        elif name=='floor':exact='('+held+').numerator.exact_divmod(&('+held+').denominator).expect("nonzero fraction denominator").0'
+        else:exact='('+held+').numerator.exact_neg().exact_divmod(&('+held+').denominator).expect("nonzero fraction denominator").0.exact_neg()'
+        return '{let '+held+'=('+value.code+').clone();'+_ordinary_integer(generator,exact)+'}'
     if not _real_kind(value.kind):
         raise _Unsupported('math.'+name+' needs its user conversion protocol; only builtin numeric values have a proved direct representation',node=node,types=(('argument',value.kind),),proof='canonical math real-number protocol')
     if hasattr(generator,'model'):
@@ -205,6 +216,13 @@ def emit(generator, node, identity, captured_arg_Expressions, kw_map, wanted=Non
         for value in captured_arg_Expressions:
             point=_temporary(generator)
             def coordinates(kind,text):
+                if isinstance(kind,(TupleSequenceType,ListType)):
+                    # math_dist_impl converts a non-tuple point with PySequence_Tuple first.
+                    owner,item,values=_temporary(generator),_temporary(generator),_temporary(generator)
+                    items=owner+'.borrow().iter()'if isinstance(kind,ListType)else owner+'.iter()'
+                    number=_real(generator,_Expression(item+'.clone()',kind.element),node,'sqrt')
+                    return ('{let '+owner+'=('+text+').clone();let mut '+values+':Vec<f64>=Vec::new();for '+item+' in '+items+'{'
+                            +values+'.push('+number+');}Ok::<Vec<f64>,String>('+values+')}')
                 if not isinstance(kind,TupleType):
                     raise _Unsupported('math.dist needs each point converted to a sequence of floats; fixed tuples of builtin numbers are implemented',node=node,types=(('point',kind),),proof='math.dist point sequence protocol')
                 owner=_temporary(generator)

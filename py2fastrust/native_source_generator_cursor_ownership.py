@@ -150,6 +150,14 @@ class Proof:
             # The constructor owns its materialized pools. The only retained
             # references after construction are the pool elements themselves.
             return set().union(*(self.targets(kind)for kind in record.kind._native_owned_kinds))
+        from .native_itertools import ItertoolsState
+        if adapter is ItertoolsState and record.operation=='itertools_'+str(getattr(record,'tool',None)):
+            # repeat keeps its value; chain/islice/pairwise/cycle keep their input
+            # cursors and sources, and pairwise/cycle also buffer element values.
+            from .native_classes import shape
+            result=set().union(*(self.targets(kind)for kind in record.kind._native_owned_kinds))
+            if record.tool in {'pairwise','cycle'}:result.update(self.targets(shape(record.element)))
+            return result
         from .native_arrays import ArrayCursor, array_kind
         from .native_bytearray import BYTEARRAY, BytearrayCursor
         if adapter is ArrayCursor or adapter is BytearrayCursor:

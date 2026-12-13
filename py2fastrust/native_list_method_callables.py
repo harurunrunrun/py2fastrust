@@ -54,6 +54,9 @@ def acquire(model, plan, node, receiver):
     if not isinstance(node, ast.Attribute) or not supports(shape(receiver), node.attr):return None
     kinds = alternatives(shape(receiver))
     result = model.cell(plan, node)
+    from .native_class_globals import complete
+    # The method kind snapshots its receiver type; wait until that type is final.
+    if not complete(shape(receiver)) and not model.final:return model.remember(plan, node, result)
     for kind in kinds:model.contribute(result, model.cell_for_kind(SequenceItemMethod(kind)), node)
     return model.remember(plan, node, result)
 

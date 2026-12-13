@@ -169,3 +169,38 @@ def compare(operator, left, right, node):
                                proof='builtin bound method identity')
     equal = similar and a.receiver is None and b.receiver is None
     return str(not equal if isinstance(operator, (ast.IsNot, ast.NotEq)) else equal).lower()
+
+
+def _mixed(kind, name):
+    """A union of integers and floats: float has no int bit methods."""
+    from .native_unions import union_kind
+    kinds = alternatives(kind)
+    return (name in NAMES and union_kind(kind) and 'float' in kinds
+            and any(part in INTEGERS for part in kinds) and all(part in INTEGERS or part == 'float' for part in kinds))
+
+
+def analyze_mixed_receiver(model, plan, node, kind, name, arguments, keywords):
+    if not _mixed(kind, name):
+        return None
+    model.exceptions.require(node)
+    valid = not arguments and not keywords
+    return model.cell(plan, node, 'int' if valid else EMPTY)
+
+
+def emit_mixed_receiver(emitter, node, receiver, name, arguments, keywords, wanted):
+    from .native import _string
+    from .native_class_builtins import _error
+    from .native_classes import Expression
+    from .native_unions import project
+    if not _mixed(receiver.kind, name):
+        return None
+
+    def branch(kind, code):
+        if kind == 'float':
+            return _error(emitter, node, wanted, _string(f"AttributeError: 'float' object has no attribute '{name}'") + '.to_owned()').code
+        failure = binding_error(name, len(arguments), keywords)
+        if failure is not None:
+            return _error(emitter, node, wanted, _string(failure) + '.to_owned()').code
+        return emitter.coerce(Expression(value_code(emitter, Expression('(' + code + ').clone()', kind), name), 'int'), wanted, node)
+
+    return project(receiver.kind, receiver.code, branch)

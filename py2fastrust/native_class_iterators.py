@@ -116,7 +116,7 @@ class Iterators:
         if members(self,kind)or mixed_members(self,kind):return True
         sequence_union=len(parts)>1 and any(domain(part)in {'list','tuple','tuple_sequence','range'}for part in parts)
         error_source=for_loop and any(default_noniterable(self.model,part)for part in parts)
-        return sequence_union or error_source or any(isinstance(part,EmptyType)or part in {'str','bytes','stdin','stdin_buffer','stdin_file'}or getattr(part,'_native_bytearray',False)or getattr(part,'_native_array',False)or has_protocol(self.model,part)for part in parts) or needs_cursor(self.model,kind)
+        return sequence_union or error_source or any(isinstance(part,EmptyType)or part in {'str','bytes','stdin','stdin_buffer','stdin_file'}or getattr(part,'_native_bytearray',False)or getattr(part,'_native_memoryview',False)or getattr(part,'_native_array',False)or has_protocol(self.model,part)for part in parts) or needs_cursor(self.model,kind)
 
     def immediate_integer_map(self,plan,node,environment):
         """Retain eager word parsing only for consumers with no saved cursor."""
@@ -158,6 +158,9 @@ class Iterators:
         from .native_bytearray import source_cursor as bytearray_cursor
         bytearray=bytearray_cursor(self,plan,node,value,identity,operation)
         if bytearray is not None:return bytearray
+        from .native_memoryview import source_cursor as memoryview_cursor
+        view=memoryview_cursor(self,plan,node,value,identity,operation)
+        if view is not None:return view
         from .native_arrays import source_cursor
         array=source_cursor(self,plan,node,value,identity,operation)
         if array is not None:return array
@@ -374,6 +377,9 @@ class Iterators:
         from .native_bytearray import construct_cursor as bytearray_cursor
         bytearray=bytearray_cursor(self,emitter,node,source,kind)
         if bytearray is not None:return bytearray
+        from .native_memoryview import construct_cursor as memoryview_cursor
+        view=memoryview_cursor(self,emitter,node,source,kind)
+        if view is not None:return view
         from .native_arrays import construct_cursor
         array=construct_cursor(self,emitter,node,source,kind)
         if array is not None:return array

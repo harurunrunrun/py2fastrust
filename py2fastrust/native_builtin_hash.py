@@ -19,8 +19,9 @@ def _sites(model):
 def _supported(kind):
     """None when supported, False when unresolved, else the rejected kind."""
     from .native_types import TupleType, TupleSequenceType
+    from .native_types import EmptyType
     if kind is None:return False
-    if kind in ('int', 'bool', 'none'):return None
+    if kind in ('int', 'bool', 'none') or isinstance(kind, EmptyType):return None
     if isinstance(kind, TupleType):
         for child in kind.fields:
             result = _supported(child)
@@ -51,7 +52,8 @@ def analyze(model, plan, node, environment):
 
 
 def _roots(kind, roots):
-    from .native_types import TupleType, TupleSequenceType
+    from .native_types import TupleType, TupleSequenceType, EmptyType
+    if isinstance(kind, EmptyType):return
     if kind == 'bool':roots.add('native_cp_hash_integer')
     elif kind in INTEGERS:roots.add('native_cp_hash_native')
     elif kind == 'none':roots.add('native_cp_hash_none')
@@ -61,7 +63,8 @@ def _roots(kind, roots):
 
 
 def _hash(emitter, kind, code, roots):
-    from .native_types import TupleType, TupleSequenceType
+    from .native_types import TupleType, TupleSequenceType, EmptyType
+    if isinstance(kind, EmptyType):return 'match ' + code + '{}'
     if kind == 'bool':
         roots.add('native_cp_hash_integer')
         return 'native_cp_hash_integer((' + code + ') as i128)'

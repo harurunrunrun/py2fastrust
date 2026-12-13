@@ -92,13 +92,24 @@ def maximum(emitter,node,value):
     return project(value.kind,value.code,branch)if union_kind(value.kind)else branch(value.kind,value.code)
 
 
-def emit(emitter,node,receiver,arguments,keywords,wanted,*,collector=None,result_rust_type=None):
+def analyze_descriptor(model,plan,node,name,receiver_kind,arguments,keywords,identity):
+    """A retained str.split/bytes.split method called with a typed receiver."""
+    from .native_classes import Cell
+    _,error=bind(name,arguments,keywords,{'sep':Cell('none'),'maxsplit':Cell('int')})
+    _sites(model)[(plan.index,id(node),identity)]=SplitSite(name,error)
+    element=model.cell(plan,node,identity=('text_split_element',name,identity))
+    model.contribute(element,Cell(receiver_kind),node)
+    return model.cell(plan,node,'list',(element,),identity=identity)
+
+
+def emit(emitter,node,receiver,arguments,keywords,wanted,*,collector=None,result_rust_type=None,identity=None):
     from .native_classes import Expression,ClassUnsupported,domain
     from .native_class_builtins import _error,_type_name
     from .native_unions import union_kind,project
-    site=_sites(emitter.model).get((emitter.plan.index,id(node)))
+    key=(emitter.plan.index,id(node))if identity is None else(emitter.plan.index,id(node),identity)
+    site=_sites(emitter.model).get(key)
     if site is None:return None
-    bound,error=bind(site.name,arguments,list(keywords.items()),{'sep':Expression('()','none'),'maxsplit':Expression(emitter.literal(-1),'int',-1)})
+    bound,error=bind(site.name,arguments,list(keywords.items()if isinstance(keywords,dict)else keywords),{'sep':Expression('()','none'),'maxsplit':Expression(emitter.literal(-1),'int',-1)})
     def failure(message):
         if result_rust_type is None:return _error(emitter,node,wanted,message).code
         return emitter.at(f'Err::<{result_rust_type},String>({message})',node)

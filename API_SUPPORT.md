@@ -1372,6 +1372,8 @@ identities, such as frozen `os`, before searching local module paths.
 | `string.templatelib` | Template literals with typed `strings`, `values`, `interpolations` and interpolation metadata. Module constructors and `convert` are runtime-inventory APIs. |
 | `typing` | `TypeVar`, `ParamSpec`, `TypeVarTuple`, `TypeAliasType`, `Generic`, `Unpack`, `Union`, `ForwardRef`, `NoDefault`, `ParamSpecArgs`/`ParamSpecKwargs`, `get_args`/`get_origin`; the whole module is not supported |
 | `time` | Clock readings, `sleep`, `get_clock_info(name).monotonic` and `.adjustable`, and read-only UTC `gmtime([seconds])` fields including `tm_zone` and `tm_gmtoff` |
+| `fnmatch` | `fnmatch` and `fnmatchcase` on `str` names and patterns, with CPython's `*`, `?`, `[seq]` and `[!seq]` translation (POSIX `normcase` is the identity); bytes patterns and `filter`/`translate` remain unsupported |
+| `collections.abc` | Class names imported for (lazily evaluated) annotations, such as `Callable` and `Iterable`; runtime use of the classes is not supported |
 
 `sorted` and `list.sort` accept source `__bool__` and `__len__` for
 `reverse`. `sorted` consumes the iterable first. `list.sort` checks the

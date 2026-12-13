@@ -192,6 +192,12 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
         from .native_types import alternatives
         from .native_classes import shape,Environment
         result=cell()
+        from .native_stdin_iteration import analyze_next as stdin_next
+        line=stdin_next(model,plan,node,arguments[0])
+        if line is not None:
+            model.contribute(result,line,node)
+            if len(arguments)==2:model.contribute(result,arguments[1],node)
+            return result
         from .native_source_iteration import analyze_next
         direct=analyze_next(model.iterators,plan,node,arguments[0],environment)
         if direct is not None:
@@ -251,7 +257,7 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
         item_kinds=() if item_kind is None or isinstance(item_kind,EmptyType) else _alternatives(item_kind)
         floating_sum=analyze_float_sum(model,node,item_kinds,arguments[1]if len(arguments)==2 else Cell("int"),cell)
         if floating_sum is not None:return floating_sum
-        if len(arguments)==2 and arguments[1].root().tag=="list":
+        if len(arguments)==2 and arguments[1].root().tag in {"list","tuple","tuple_sequence"}:
             # PyNumber_Add(result, item) per element: each step builds a new list;
             # with no elements the start object itself is the result.
             result=cell()
@@ -259,14 +265,30 @@ def analyze(model,plan,node,identity,arguments,keywords,environment,*,factory=No
             from .native_types import ListType,TupleType,TupleSequenceType,alternatives as _kinds
             if not isinstance(item.tag,EmptyType)and item.tag is not None:
                 kinds=_kinds(shape(item))
+                sequences=(ListType,TupleType,TupleSequenceType)if arguments[1].root().tag=="list"else(TupleType,TupleSequenceType)
                 if all(kind in {"int","bool","int_bool","float","none","str"}for kind in kinds):pass
-                elif all(isinstance(kind,(ListType,TupleType,TupleSequenceType))for kind in kinds):
+                elif all(isinstance(kind,sequences)and not getattr(kind,'_native_named_tuple',False)for kind in kinds):
                     self.contribute(result,self.binary(plan,node,ast.Add(),result,item,identity=("sum_sequence_add",)),node)
                 else:
-                    raise ClassUnsupported(node,'summing these items onto a list start needs their reflected __radd__ protocol; list, tuple and builtin scalar items are implemented',
+                    raise ClassUnsupported(node,'summing these items onto a list or tuple start needs their reflected __radd__ protocol; same-family sequence and builtin scalar items are implemented',
                                            types=(('item',shape(item)),),proof='sum sequence item addition protocol')
             return result
-        if not isinstance(item.tag,EmptyType)and item.tag not in {None,"int","bool","int_bool"}:
+        from .native_fractions import FRACTION,RATIONALS
+        if (FRACTION in _alternatives(shape(item))and all(kind in RATIONALS for kind in _alternatives(shape(item)))
+                and(len(arguments)==1 or shape(arguments[1])in{"int","bool","int_bool"})):
+            # PyNumber_Add(total, item) per element: the int start becomes a Fraction at the first Fraction item.
+            result=cell()
+            self.contribute(result,arguments[1]if len(arguments)==2 else Cell("int"),node)
+            self.contribute(result,self.binary(plan,node,ast.Add(),result,item,identity=("sum_rational_add",)),node)
+            return result
+        optional_items=[kind for kind in _alternatives(shape(item))if not isinstance(kind,EmptyType)]
+        if 'none'in optional_items and all(kind in{"int","bool","int_bool","none"}for kind in optional_items):
+            # int + None raises TypeError at the first None item; the total stays an int.
+            model.exceptions.require(node)
+            start=arguments[1]if len(arguments)==2 else Cell("int")
+            if start.root().tag in {None,"int","bool","int_bool"}:return cell("int")
+        if not isinstance(item.tag,EmptyType)and item.tag not in {None,"int","bool","int_bool"}and not(
+                'none'in optional_items and all(kind in{"int","bool","int_bool","none"}for kind in optional_items)):
             from .native_types import alternatives
             if 'float'in alternatives(shape(item)):
                 raise ClassUnsupported(node,'sum of floating values needs its retained float addition and initial-accumulator identity protocol; that typed reducer is not implemented',proof='floating sum addition and result identity')
@@ -388,6 +410,23 @@ def emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=F
                     {**keywords,key:Expression(f"({code}).clone()",kind)},wanted,raw_kind).code)
                 return Expression(code,wanted)
     return _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,owned_list=owned_list)
+
+
+def _sum_optional(emitter,node,total,item,wanted):
+    """total + item for an int-or-None item (int.__add__ then NoneType has no __radd__)."""
+    from .native_unions import project
+    from .native_classes import Expression
+    def branch(kind,code):
+        if kind=='none':
+            return emitter.at(f'Err::<{emitter.rust_type(wanted)},String>("TypeError: unsupported operand type(s) for +: \'int\' and \'NoneType\'".to_owned())',node)
+        value=emitter.numeric.binary(ast.Add(),emitter.scalar(total),emitter.scalar(Expression('('+code+').clone()',kind)),node)
+        return emitter.coerce(value,wanted,node)
+    return project(item.kind,item.code,branch)
+
+
+def _kinds_of(kind):
+    from .native_types import alternatives
+    return alternatives(kind)
 
 
 def _type_name(emitter,value,node):
@@ -666,6 +705,9 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
         return self.model.iterators.construct(self,node,arguments[0],kind=wanted)
     elif name == "next":
         from .native_class_iterators import iterator_kind
+        from .native_stdin_iteration import emit_next as stdin_next
+        line=stdin_next(self,node,arguments,wanted)
+        if line is not None:return line
         from .native_source_iteration import emit_next
         direct=emit_next(self.model.iterators,self,node,arguments,wanted)
         if direct is not None:return direct
@@ -749,7 +791,7 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
         if name=="sum":
             start=arguments[1]if len(arguments)==2 else Expression(self.literal(0),'int',0)
             # The float reducer reads the captured start again; keep it alive.
-            code=f"{{let mut {accumulator}={self.coerce(Expression('('+start.code+').clone()',start.kind,start.constant),wanted,node)};"
+            code=f"{{let mut {accumulator}:{self.rust_type(wanted)}={self.coerce(Expression('('+start.code+').clone()',start.kind,start.constant),wanted,node)};"
             stream=arguments[0]
         elif len(arguments)>1:
             code=f"{{let mut {accumulator}={self.coerce(arguments[0],wanted,node)};"
@@ -767,7 +809,7 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
         if mapped is not None:
             code+=mapped+accumulator+"}"
         elif stream is not None:
-            pull=None
+            pull=None;unrolled=None
             if self.model.iterators.needs_source_cursor(stream.kind):
                 before,stream=self.capture(self.model.iterators.construct(self,node,stream));code+=before
             if domain(stream.kind)=="iterator":
@@ -779,49 +821,77 @@ def _emit(emitter,node,identity,arguments,keywords,wanted,raw_kind,*,owned_list=
             elif domain(stream.kind)=="range":
                 iterator=f"{stream.code}.iter()";kind='int'
             elif domain(stream.kind)=="tuple" and bool(stream.kind.fields):
-                kind=wanted if name!="sum"else'int'
-                values=[self.coerce(Expression(f"{stream.code}.{i}.clone()",old),kind,node)for i,old in enumerate(stream.kind.fields)]
-                iterator="["+",".join(values)+"].into_iter()"
+                fields=stream.kind.fields
+                sequence_start=name=="sum"and all(domain(choice)in{"list","tuple","tuple_sequence"}for choice in _kinds_of(start.kind))
+                if name=="sum"and len(set(fields))==1 and fields[0]not in{"int","bool","int_bool"}:
+                    kind=fields[0]
+                    iterator="["+",".join(f"{stream.code}.{i}.clone()"for i in range(len(fields)))+"].into_iter()"
+                elif sequence_start and not all(field in{"int","bool","int_bool"}for field in fields):
+                    # Concatenating a fixed heterogeneous tuple: one addition step per field.
+                    held=self.fresh();code+=f"let {held}={stream.code};"
+                    unrolled=[(f"{held}.{i}.clone()",field)for i,field in enumerate(fields)]
+                    kind=fields[0]
+                else:
+                    kind=wanted if name!="sum"else'int'
+                    values=[self.coerce(Expression(f"{stream.code}.{i}.clone()",old),kind,node)for i,old in enumerate(stream.kind.fields)]
+                    iterator="["+",".join(values)+"].into_iter()"
             else:raise ClassUnsupported(node)
-            from .native_types import EmptyType
-            from .native_types import alternatives as _alternatives
-            if name=="sum"and domain(start.kind)=="list":
-                if isinstance(kind,EmptyType):action=f"match {member}{{}};"
-                elif all(choice in {"int","bool","int_bool","float","none","str"}for choice in _alternatives(kind)):
-                    # list.__add__ rejects a non-list operand; no scalar defines __radd__ for lists.
-                    name_code=_type_name(self,Expression(member,kind),node)
-                    message='format!("TypeError: can only concatenate list (not \\"{}\\") to list",'+name_code+')'
-                    action=f"{accumulator}={_error(self,node,wanted,message).code};"
-                else:
-                    value=self.binary(ast.Add(),Expression(accumulator+".clone()",wanted),Expression(member,kind),node,wanted,identity=("sum_sequence_add",))
+            def step(kind):
+                nonlocal code
+                from .native_types import EmptyType
+                from .native_types import alternatives as _alternatives
+                if name=="sum"and(domain(start.kind)=="list"or all(domain(choice)in{"tuple","tuple_sequence"}for choice in _alternatives(start.kind))):
+                    if isinstance(kind,EmptyType):action=f"match {member}{{}};"
+                    elif all(choice in {"int","bool","int_bool","float","none","str"}for choice in _alternatives(kind)):
+                        # list.__add__ rejects a non-list operand; no scalar defines __radd__ for lists.
+                        name_code=_type_name(self,Expression(member,kind),node)
+                        family='list'if domain(start.kind)=="list"else'tuple'
+                        message='format!("TypeError: can only concatenate '+family+' (not \\"{}\\") to '+family+'",'+name_code+')'
+                        action=f"{accumulator}={_error(self,node,wanted,message).code};"
+                    else:
+                        value=self.binary(ast.Add(),Expression(accumulator+".clone()",wanted),Expression(member,kind),node,wanted,identity=("sum_sequence_add",))
+                        action=f"{accumulator}={self.coerce(value,wanted,node)};"
+                    ending=accumulator
+                elif name=="sum"and not isinstance(kind,EmptyType)and any(getattr(choice,'_native_fraction',False)for choice in _alternatives(wanted)):
+                    value=self.binary(ast.Add(),Expression(accumulator+".clone()",wanted),Expression(member,kind),node,wanted,identity=("sum_rational_add",))
                     action=f"{accumulator}={self.coerce(value,wanted,node)};"
-                ending=accumulator
-            elif name=="sum"and not isinstance(kind,EmptyType)and({'float','complex'}&set(_alternatives(kind))or start.kind in {'float','complex'}):
-                from .native_float_sum import emit as emit_float_sum
-                setup,action,finish=emit_float_sum(self,node,start,kind,wanted,member,accumulator)
-                code+=setup
-                ending='{'+finish+accumulator+'}'
-            elif name=="sum":
-                ending=accumulator
-                if isinstance(kind,EmptyType):
-                    action=f"match {member}{{}};"
-                    if start.kind=='float':
-                        from .native_float_identity import wrap
-                        # CPython finishes an exact float start as a new float even with no items.
-                        ending=self.coerce(Expression(wrap(self,self.scalar(start).code,node),'float'),wanted,node)
+                    ending=accumulator
+                elif name=="sum"and not isinstance(kind,EmptyType)and({'float','complex'}&set(_alternatives(kind))or start.kind in {'float','complex'}):
+                    from .native_float_sum import emit as emit_float_sum
+                    setup,action,finish=emit_float_sum(self,node,start,kind,wanted,member,accumulator)
+                    code+=setup
+                    ending='{'+finish+accumulator+'}'
+                elif name=="sum":
+                    ending=accumulator
+                    if isinstance(kind,EmptyType):
+                        action=f"match {member}{{}};"
+                        if start.kind=='float':
+                            from .native_float_identity import wrap
+                            # CPython finishes an exact float start as a new float even with no items.
+                            ending=self.coerce(Expression(wrap(self,self.scalar(start).code,node),'float'),wanted,node)
+                    elif 'none'in _alternatives(kind):
+                        action=f"{accumulator}={_sum_optional(self,node,Expression(accumulator+'.clone()',wanted),Expression(member,kind),wanted)};"
+                    else:
+                        value=self.numeric.binary(ast.Add(),self.scalar(Expression(accumulator+".clone()",wanted)),self.scalar(Expression(member,kind)),node)
+                        action=f"{accumulator}={self.coerce(value,wanted,node)};"
                 else:
-                    value=self.numeric.binary(ast.Add(),self.scalar(Expression(accumulator+".clone()",wanted)),self.scalar(Expression(member,kind)),node)
-                    action=f"{accumulator}={self.coerce(value,wanted,node)};"
+                    if isinstance(kind,EmptyType):action=f"match {member}{{}};"
+                    else:
+                        value=self.coerce(Expression(member,kind),wanted,node)
+                        candidate=self.fresh();old=self.fresh()
+                        comparison=self.comparison(ast.Lt()if name=="min"else ast.Gt(),Expression(candidate+".clone()",wanted),Expression(old+".clone()",wanted),node)
+                        action=f"let {candidate}={value};let replace=match &{accumulator}{{Some({old})=>{comparison},None=>true}};if replace{{{accumulator}=Some({candidate});}}"
+                    ending=self.at(f'{accumulator}.ok_or_else(||"ValueError: {name}() iterable argument is empty".to_owned())',node)
+                return action,ending
+            if unrolled is not None:
+                for field_code,field in unrolled:
+                    action,ending=step(field)
+                    code+=f"{{let {member}={field_code};{action}}}"
+                code+=ending+"}"
             else:
-                if isinstance(kind,EmptyType):action=f"match {member}{{}};"
-                else:
-                    value=self.coerce(Expression(member,kind),wanted,node)
-                    candidate=self.fresh();old=self.fresh()
-                    comparison=self.comparison(ast.Lt()if name=="min"else ast.Gt(),Expression(candidate+".clone()",wanted),Expression(old+".clone()",wanted),node)
-                    action=f"let {candidate}={value};let replace=match &{accumulator}{{Some({old})=>{comparison},None=>true}};if replace{{{accumulator}=Some({candidate});}}"
-                ending=self.at(f'{accumulator}.ok_or_else(||"ValueError: {name}() iterable argument is empty".to_owned())',node)
-            if pull is not None:code+=f"loop{{let Some({member})=({pull.code}) else{{break;}};{action}}}{ending}}}"
-            else:code+=f"for {member} in {iterator}{{{action}}}{ending}}}"
+                action,ending=step(kind)
+                if pull is not None:code+=f"loop{{let Some({member})=({pull.code}) else{{break;}};{action}}}{ending}}}"
+                else:code+=f"for {member} in {iterator}{{{action}}}{ending}}}"
     if code is None:
         raise ClassUnsupported(node,f"captured builtin {name!r} needs an iterator/object protocol not implemented by this typed builtin adapter",proof="builtin result/iterator representation")
     if (raw_kind=="str"and name=="input"and getattr(self,'text_view_receiver',None)is node and wanted=='str'

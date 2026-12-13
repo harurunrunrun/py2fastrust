@@ -215,6 +215,8 @@ def _checked_advance(emitter,element,item,node,right):
             compare=_advance(Comparator(emitter),a,b,node,right)
             temporary=emitter.fresh()
             return '{let '+temporary+':fn(&'+emitter.rust_type(a)+',&'+emitter.rust_type(b)+')->bool='+compare+';Ok('+temporary+'(&('+x+'),&('+y+')))}'
+        fraction=_fraction_leaf(emitter,node,a,x,b,y,right)
+        if fraction is not None:return fraction
         da,db=domain(a),domain(b)
         incompatible=(da in sealed and db in sealed and not {da,db}<=numeric
                       and not {da,db}<={'tuple','tuple_sequence'}
@@ -227,6 +229,26 @@ def _checked_advance(emitter,element,item,node,right):
         raise ClassUnsupported(node,'these bisection alternatives need mutable/custom ordering or an identity-aware tuple comparator; no exception-aware adapter for that pair is implemented',types=(('element',a),('item',b)),proof='bisection per-visited-element comparison protocol')
     body=project(element,'(*'+left+')',lambda a,x:project(item,'(*'+right_name+')',lambda b,y:leaf(a,x,b,y)))
     return '|'+left+':&'+emitter.rust_type(element)+','+right_name+':&'+emitter.rust_type(item)+'|->Result<bool,String>{'+body+'}'
+
+
+def _fraction_leaf(emitter,node,a,x,b,y,right):
+    """Fraction against a Fraction, int or float: Fraction._richcmp is a total, non-raising order here."""
+    import ast
+    from .native_fractions import FRACTION,RATIONALS,comparison
+    from .native_classes import Expression
+    from .native_types import TupleType
+    def rational_tuple(kind):
+        return isinstance(kind,TupleType)and all(field in RATIONALS|{'str','bytes','none'}or rational_tuple(field)for field in kind.fields)
+    def holds_fraction(kind):
+        return kind==FRACTION or isinstance(kind,TupleType)and any(holds_fraction(field)for field in kind.fields)
+    if rational_tuple(a)and rational_tuple(b)and(holds_fraction(a)or holds_fraction(b)):
+        first,second=Expression('('+x+').clone()',a),Expression('('+y+').clone()',b)
+        test=emitter.comparison(ast.Lt(),second,first,node)if right else emitter.comparison(ast.Lt(),first,second,node)
+        return 'Ok('+('!('+test+')'if right else test)+')'
+    if FRACTION not in {a,b}or not {a,b}<=RATIONALS|{'float'}:return None
+    first,second=Expression('('+x+')',a),Expression('('+y+')',b)
+    test=comparison(emitter,node,ast.Lt(),second,first)if right else comparison(emitter,node,ast.Lt(),first,second)
+    return 'Ok('+('!('+test+')'if right else test)+')'
 
 
 def runtime(model):

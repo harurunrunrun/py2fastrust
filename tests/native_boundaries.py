@@ -18,6 +18,12 @@ from py2fastrust import TranspileOptions, transpile
 MODES = ("i64", "i128", "bigint")
 
 
+def build_levels(mode):
+    """rustc builds per integer mode: a debug build everywhere (overflow-checked),
+    plus -O once, in i64 mode, for the optimized code paths shared by every mode."""
+    return (False, True) if mode == "i64" else (False,)
+
+
 def _addresses(text):
     """Object reprs carry run-specific addresses in both CPython and native output."""
     return re.sub(r" at 0x[0-9a-f]+>", " at 0x...>", text)
@@ -46,7 +52,7 @@ def converted_or_positioned(test, source, inputs=("",)):
             test.assertLess(len(result.rust_source.encode()), 512 * 1024)
             rust = Path(directory) / (mode + ".rs")
             rust.write_text(result.rust_source)
-            for optimized in (False, True):
+            for optimized in build_levels(mode):
                 binary = rust.with_suffix(".opt" if optimized else ".debug")
                 built = subprocess.run(["rustc", "--edition=2021", *(["-O"] if optimized else []), str(rust), "-o", str(binary)],
                                        capture_output=True, text=True, timeout=180)
